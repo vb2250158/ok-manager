@@ -6,6 +6,10 @@ This repository is the active automation line for the `vb2250158/ok-manager` for
 For game automation work, read `.codex/skills/ok-manager-automation/SKILL.md` first. It is the
 canonical distilled replacement for the old YeYuGamer prompt.
 
+When the user says `完成今天工作` in this workspace, treat it as the standing workflow trigger.
+Run the skill from the current state, in priority order, and report only verified outcomes, missing
+evidence, risks, and recovery points. Do not ask the user to paste the long prompt again.
+
 ## Working rules
 
 - Keep the fork on its existing `main` line and inspect `git status --short` before editing.
