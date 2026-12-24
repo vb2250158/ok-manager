@@ -106,4 +106,10 @@ public sealed class RunCapture
 }
 
 /// <summary>Run report settings; null options turn reports off.</summary>
-public sealed record RunMonitorOptions(TimeSpan Interval, TimeSpan StuckAfter, int KeepReports = 20, int RetentionDays = 7);
+public sealed record RunMonitorOptions(
+    TimeSpan Interval,
+    TimeSpan StuckAfter,
+    int KeepReports = 20,
+    int RetentionDays = 7,
+    bool SaveReplay = true,
+    bool KeepAllFrames = false);

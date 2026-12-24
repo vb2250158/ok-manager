@@ -215,6 +215,36 @@ public sealed class RunReportTests : IDisposable
         Assert.Contains("frames/00050-game.jpg", html);
         var left = Directory.GetFiles(monitor.Capture.FramesDirectory).Length;
         Assert.InRange(left, 5, 99);
+        Assert.True(File.Exists(Path.Combine(monitor.ReportDirectory, "replay.html")));
+        Assert.True(File.Exists(Path.Combine(monitor.ReportDirectory, "evidence.json")));
+    }
+
+    [Fact]
+    public void Finish_WithKeepAllFrames_PreservesEveryScreenshotForReplay()
+    {
+        using var monitor = new RunMonitor(
+            new ScriptManifest { Id = "all", Name = "All frames" },
+            ExecutionSessionMode.MainDesktop,
+            "all.exe",
+            Path.Combine(_tempRoot, "all"),
+            Options with { KeepAllFrames = true },
+            _logs);
+        Directory.CreateDirectory(monitor.Capture.FramesDirectory);
+        var t0 = DateTimeOffset.Now;
+        for (var i = 1; i <= 12; i++)
+        {
+            var frame = Frame(i, t0.AddSeconds(i), RunFrameKinds.Game, 0.5);
+            File.WriteAllBytes(Path.Combine(monitor.Capture.FramesDirectory, frame.FileName), new byte[] { 1 });
+            monitor.AddFrame(frame);
+        }
+
+        monitor.Finish(new ScriptRunResult("all", 0, false));
+
+        Assert.Equal(12, Directory.GetFiles(monitor.Capture.FramesDirectory, "*.jpg").Length);
+        Assert.Contains("evidence.json", Directory.GetFiles(monitor.ReportDirectory).Select(Path.GetFileName));
+        Assert.Contains("replay.html", Directory.GetFiles(monitor.ReportDirectory).Select(Path.GetFileName));
+        var evidence = File.ReadAllText(Path.Combine(monitor.ReportDirectory, "evidence.json"));
+        Assert.Contains("\"FrameCount\": 12", evidence);
     }
 
     [Fact]

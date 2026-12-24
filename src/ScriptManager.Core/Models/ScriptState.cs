@@ -186,7 +186,10 @@ public sealed class AppState : IJsonOnDeserialized
     public RunMonitorOptions? GetRunMonitorOptions() => RunReportEnabled
         ? new RunMonitorOptions(
             TimeSpan.FromSeconds(Math.Clamp(RunReportIntervalSeconds, 3, 600)),
-            TimeSpan.FromMinutes(Math.Clamp(RunReportStuckMinutes, 1, 120)), RetentionDays: ReportRetentionDays)
+            TimeSpan.FromMinutes(Math.Clamp(RunReportStuckMinutes, 1, 120)),
+            RetentionDays: ReportRetentionDays,
+            SaveReplay: true,
+            KeepAllFrames: true)
         : null;
 
     /// <summary>OK-Manager version of the previous start, to announce an update once. Null on first run.</summary>

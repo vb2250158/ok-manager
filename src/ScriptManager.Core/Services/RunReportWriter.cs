@@ -44,7 +44,10 @@ public static class RunReportWriter
         Meta(sb, "运行位置", report.Mode == ExecutionSessionMode.ChildSession ? "子会话" : "主桌面");
         Meta(sb, "退出码", r.WasCancelled ? "—（已停止）" : r.ExitCode.ToString());
         Meta(sb, "截图", ticks.Count == 0 ? "无（没有可截取的窗口）" : $"保留 {ticks.Count} 组");
-        sb.Append("</dl><p class=\"command\"><code>").Append(E(report.Command)).Append("</code></p></header>");
+        sb.Append("</dl><p class=\"command\"><code>").Append(E(report.Command)).Append("</code></p>");
+        if (report.Frames.Count > 0)
+            sb.Append("<p class=\"replay-link\"><a href=\"replay.html\">打开离线截图回放</a> · <a href=\"evidence.json\">查看 evidence.json</a></p>");
+        sb.Append("</header>");
 
         // ---- issues ----
         sb.Append("<section><h2>问题</h2>");
@@ -205,6 +208,7 @@ h1{margin:0 0 12px;font-size:24px}h2{margin:0 0 12px;font-size:18px}.eyebrow{mar
 .good{color:var(--good);background:var(--good-bg)}.warn{color:var(--warn);background:var(--warn-bg)}.bad{color:var(--bad);background:var(--bad-bg)}
 .meta{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px 16px;margin:0}.meta dt{color:var(--muted);font-size:12px}.meta dd{margin:0}
 .command code{display:block;background:var(--code);padding:8px 10px;border-radius:6px;overflow-x:auto;white-space:pre}
+.replay-link{margin:12px 0 0}.replay-link a{color:inherit;font-weight:600}
 .muted{color:var(--muted)}
 .issue{border-top:1px solid var(--line);padding:14px 0}.issue:first-of-type{border-top:0;padding-top:0}
 .issue-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.badge{padding:2px 8px;border-radius:4px;font-size:12px;font-weight:600}

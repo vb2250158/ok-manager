@@ -320,7 +320,9 @@ public sealed partial class RunMonitor : IDisposable
 
         Dispose();
 
-        var kept = SelectFramesToKeep(frames, issues, StartedAt, endedAt, result.WasCancelled, _options.Interval);
+        var kept = _options.KeepAllFrames
+            ? frames.Select(f => f.Sequence).ToHashSet()
+            : SelectFramesToKeep(frames, issues, StartedAt, endedAt, result.WasCancelled, _options.Interval);
         DeleteUnkeptFrames(frames, kept);
 
         var report = new RunReport(
@@ -329,6 +331,8 @@ public sealed partial class RunMonitor : IDisposable
         var path = Path.Combine(ReportDirectory, "report.html");
         Directory.CreateDirectory(ReportDirectory);
         File.WriteAllText(path, RunReportWriter.Render(report), new System.Text.UTF8Encoding(false));
+        if (_options.SaveReplay)
+            RunEvidenceWriter.Write(report, ReportDirectory);
         return path;
     }
 
