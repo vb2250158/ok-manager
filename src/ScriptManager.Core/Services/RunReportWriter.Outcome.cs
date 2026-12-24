@@ -9,6 +9,21 @@ public static partial class RunReportWriter
 
     internal static string ReportMeta(Guid id) => $"<meta name=\"ok-manager-report-id\" content=\"{id:D}\">";
 
+    private static FileInfo? MatchingReport(AppPaths paths, RunHistoryItem item, Guid id)
+    {
+        if (string.IsNullOrEmpty(item.ReportPath) || !Path.IsPathFullyQualified(item.ReportPath)) return null;
+        var report = new FileInfo(item.ReportPath);
+        var dir = report.Directory;
+        if (dir?.Parent is null || report.Name != "report.html" ||
+            !dir.Parent.FullName.Equals(RunMonitor.ReportsRoot(paths), StringComparison.OrdinalIgnoreCase) ||
+            !dir.Name.StartsWith($"{item.ScriptId}~{id:N}-", StringComparison.OrdinalIgnoreCase) ||
+            RunMonitor.ReportScriptId(dir.Name) != item.ScriptId ||
+            (dir.Parent.Attributes & FileAttributes.ReparsePoint) != 0 ||
+            (dir.Attributes & FileAttributes.ReparsePoint) != 0 || !report.Exists ||
+            (report.Attributes & FileAttributes.ReparsePoint) != 0 || report.Length is 0 or > 32 * 1024 * 1024) return null;
+        return report;
+    }
+
     // history.json owns the verdict. Only project a newly persisted observation into its original
     // report. Never update the capture manifest or re-run the claim detector during presentation.
     internal static void AttachOutcome(AppPaths paths, RunHistoryItem item)
@@ -20,15 +35,8 @@ public static partial class RunReportWriter
         string? temporary = null;
         try
         {
-            var report = new FileInfo(item.ReportPath);
-            var dir = report.Directory;
-            if (dir?.Parent is null || report.Name != "report.html" ||
-                !dir.Parent.FullName.Equals(RunMonitor.ReportsRoot(paths), StringComparison.OrdinalIgnoreCase) ||
-                !dir.Name.StartsWith($"{item.ScriptId}~{id:N}-", StringComparison.OrdinalIgnoreCase) ||
-                RunMonitor.ReportScriptId(dir.Name) != item.ScriptId ||
-                (dir.Parent.Attributes & FileAttributes.ReparsePoint) != 0 ||
-                (dir.Attributes & FileAttributes.ReparsePoint) != 0 || !report.Exists ||
-                (report.Attributes & FileAttributes.ReparsePoint) != 0 || report.Length is 0 or > 32 * 1024 * 1024) return;
+            var report = MatchingReport(paths, item, id);
+            if (report?.Directory is not { } dir) return;
 
             var html = File.ReadAllText(report.FullName);
             if (!html.Contains(ReportMeta(id), StringComparison.Ordinal) ||
@@ -67,20 +75,33 @@ public static partial class RunReportWriter
         }
     }
 
-    private static bool HasPostClaimFrame(AppPaths paths, RunHistoryItem item, Guid id)
+    // Background readers must not prevent retention cleanup or atomic report replacement.
+    private static FileStream OpenEvidence(string path) =>
+        File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+
+    private static RunEvidenceManifest? ReadReplay(AppPaths paths, RunHistoryItem item, Guid id)
     {
-        if (string.IsNullOrEmpty(item.PostClaimFile)) return false;
         var directory = DailyClaimVerifier.ReadDirectory(paths, item.ReportPath, item.ScriptId, id);
-        if (directory is null) return false;
-        var evidence = JsonSerializer.Deserialize<RunEvidenceManifest>(File.ReadAllBytes(Path.Combine(directory, "evidence.json")));
-        if (evidence is not { SchemaVersion: 2, Frames: not null, ReplayAvailable: true, MissingFileCount: 0, OmittedFrameCount: 0 } ||
+        if (directory is null) return null;
+        using var input = OpenEvidence(Path.Combine(directory, "evidence.json"));
+        var evidence = JsonSerializer.Deserialize<RunEvidenceManifest>(input);
+        using var replay = new StreamReader(OpenEvidence(Path.Combine(directory, "replay.html")));
+        if (evidence is not { SchemaVersion: 2, Frames: not null } ||
             evidence.ReportId != id || evidence.ScriptId != item.ScriptId ||
-            evidence.FrameCount < 2 || evidence.FrameCount != evidence.Frames.Count ||
+            evidence.FrameCount != evidence.Frames.Count ||
             evidence.StartedAt < item.StartedAt || evidence.StartedAt >= evidence.EndedAt ||
             evidence.EndedAt > evidence.GeneratedAt || evidence.GeneratedAt > item.EndedAt ||
             evidence.ExitCode != item.ExitCode ||
             (item.Completed == true && (!evidence.ProcessSucceeded || evidence.TimedOut || evidence.WasCancelled)) ||
-            !RunEvidenceWriter.ReplayMatches(evidence, File.ReadAllText(Path.Combine(directory, "replay.html")))) return false;
+            !RunEvidenceWriter.ReplayMatches(evidence, replay.ReadToEnd())) return null;
+        return evidence;
+    }
+
+    private static bool HasPostClaimFrame(AppPaths paths, RunHistoryItem item, Guid id)
+    {
+        if (string.IsNullOrEmpty(item.PostClaimFile) || ReadReplay(paths, item, id) is not
+            { FrameCount: >= 2, ReplayAvailable: true, MissingFileCount: 0, OmittedFrameCount: 0 } evidence) return false;
+        var directory = Path.GetDirectoryName(item.ReportPath)!;
         var frame = evidence.Frames.SingleOrDefault(t => t.GameFile == item.PostClaimFile);
         return frame != null && RunEvidenceWriter.TryReadFrame(directory, frame.Sequence, RunFrameKinds.Game,
             item.PostClaimFile, out var digest) && digest == frame.GameSha256;

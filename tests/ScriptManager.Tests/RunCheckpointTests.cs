@@ -4,7 +4,7 @@ using ScriptManager.Core.Services;
 
 namespace ScriptManager.Tests;
 
-public sealed class RunCheckpointTests : IDisposable
+public sealed class RunCheckpointTests : IAsyncLifetime
 {
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("ok-manager-checkpoints-");
     private readonly DateTimeOffset _now = new(new DateTime(2026, 3, 18, 19, 0, 0, DateTimeKind.Local));
@@ -101,5 +101,12 @@ public sealed class RunCheckpointTests : IDisposable
         Assert.Equal(3, latest.Items[2].RunCount);
     }
 
-    public void Dispose() => _root.Delete(recursive: true);
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        await _store.IndexReady;
+        Assert.Empty(_root.EnumerateFiles(".index-*.tmp", SearchOption.AllDirectories));
+        _root.Delete(recursive: true);
+    }
 }

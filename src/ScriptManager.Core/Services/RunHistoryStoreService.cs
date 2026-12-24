@@ -72,21 +72,15 @@ public sealed partial class RunHistoryStoreService
     public async Task<bool> TrySaveCheckpointAsync(RunHistoryEntry live, DateTimeOffset? now = null)
     {
         if (live.Items.Count == 0) return false;
-        var snapshot = new RunHistoryEntry
-        {
-            Id = live.Id,
-            IsQueueRun = live.IsQueueRun,
-            IsIncomplete = true,
-            StartedAt = live.StartedAt,
-            EndedAt = live.Items.Max(item => item.EndedAt),
-            // Older versions do not know IsIncomplete. Never show a partially executed queue as a success.
-            Outcome = RunHistoryOutcome.Cancelled,
-            Summary = Loc.Format("Reports_CheckpointSummary", live.Items.Count),
-            Items = [.. live.Items]
-        };
+        var snapshot = live.Snapshot();
+        snapshot.IsIncomplete = true;
+        snapshot.EndedAt = snapshot.Items.Max(item => item.EndedAt);
+        // Older versions do not know IsIncomplete. Never show a partially executed queue as a success.
+        snapshot.Outcome = RunHistoryOutcome.Cancelled;
+        snapshot.Summary = Loc.Format("Reports_CheckpointSummary", snapshot.Items.Count);
         try
         {
-            await Task.Run(() => AddAsync(snapshot, now)).ConfigureAwait(false);
+            await Task.Run(() => AddSnapshotAsync(snapshot, now, null)).ConfigureAwait(false);
             return true;
         }
         catch (Exception)
@@ -99,7 +93,10 @@ public sealed partial class RunHistoryStoreService
     /// <summary>
     /// Appends a new run entry, prunes entries outside the retention period, and saves atomically.
     /// </summary>
-    public async Task AddAsync(RunHistoryEntry entry, DateTimeOffset? now = null, TimeSpan? maxAge = null)
+    public Task AddAsync(RunHistoryEntry entry, DateTimeOffset? now = null, TimeSpan? maxAge = null)
+        => AddSnapshotAsync(entry.Snapshot(), now, maxAge);
+
+    private async Task AddSnapshotAsync(RunHistoryEntry entry, DateTimeOffset? now, TimeSpan? maxAge)
     {
         var current = now ?? DateTimeOffset.Now;
         var cutoff = current - (maxAge ?? TimeSpan.FromDays(RetentionDays));
@@ -130,6 +127,7 @@ public sealed partial class RunHistoryStoreService
                 if (rows.Count() == 1 && !usedReports.Contains(rows.Key))
                     RunReportWriter.AttachOutcome(_paths, rows.First());
             }
+            QueueIndex(entries);
         }
         finally
         {
@@ -151,12 +149,19 @@ public sealed partial class RunHistoryStoreService
         _ioLock.Wait();
         try
         {
-            var entries = ReadStoredEntries();
+            List<RunHistoryEntry> entries;
+            try { entries = ReadCleanupHistory(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                return; // An unreadable history is not an empty history or an empty index.
+            }
             var kept = entries.Where(e => IsRecent(e, cutoff)).OrderByDescending(e => e.StartedAt).ToList();
             if (kept.Count != entries.Count)
             {
                 WriteStoredEntries(kept);
             }
+            // Also rebuild on startup after a crash, a locked index or report retention cleanup.
+            QueueIndex(kept);
         }
         finally
         {
@@ -235,6 +240,45 @@ public sealed partial class RunHistoryStoreService
         var json = JsonSerializer.Serialize(entries, JsonOptions);
         File.WriteAllText(temp, json, new UTF8Encoding(false));
         File.Move(temp, HistoryFilePath, overwrite: true);
+    }
+
+    // Called in durable write order. Only one background writer runs, and a burst of
+    // checkpoints leaves just the latest pending snapshot. No index I/O holds _ioLock.
+    private readonly object _indexGate = new();
+    private List<RunHistoryEntry>? _pendingIndex;
+    private Task? _indexWriter;
+    internal Task IndexReady { get { lock (_indexGate) return _indexWriter ?? Task.CompletedTask; } }
+
+    private void QueueIndex(List<RunHistoryEntry> entries)
+    {
+        lock (_indexGate)
+        {
+            _pendingIndex = entries;
+            _indexWriter ??= Task.Run(WritePendingIndex);
+        }
+    }
+
+    private void WritePendingIndex()
+    {
+        while (true)
+        {
+            List<RunHistoryEntry> snapshot;
+            lock (_indexGate)
+            {
+                if (_pendingIndex == null)
+                {
+                    _indexWriter = null;
+                    return;
+                }
+                snapshot = _pendingIndex;
+                _pendingIndex = null;
+            }
+            try { RunReportWriter.WriteIndex(_paths, snapshot, () => Volatile.Read(ref _pendingIndex) != null); }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning("Report index not refreshed ({0}).", ex.GetType().Name);
+            }
+        }
     }
 
     private IEnumerable<RunHistoryEntry> DiscoverLegacyReports(DateTimeOffset cutoff, HashSet<string> knownReportPaths)

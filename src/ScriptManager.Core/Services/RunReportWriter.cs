@@ -42,7 +42,7 @@ public static partial class RunReportWriter
           .Append("<title>").Append(name).Append(" 运行报告</title><style>").Append(Css).Append("</style></head><body><main>");
 
         // ---- header ----
-        sb.Append("<header><p class=\"eyebrow\">OK-Manager 运行报告</p><h1>").Append(name).Append("</h1>");
+        sb.Append("<header><p class=\"eyebrow\">OK-Manager 运行报告 · <a href=\"../index.html\">按账号查看进度</a></p><h1>").Append(name).Append("</h1>");
         sb.Append("<div class=\"verdict ").Append(verdictClass).Append("\">").Append(E(verdictText)).Append("</div>");
         sb.Append(' ').Append(PendingClaim);
         sb.Append("<dl class=\"meta\">");

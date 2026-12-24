@@ -63,6 +63,8 @@ public sealed class RunHistoryItem
     public int IssueCount { get; set; }
     public string? ErrorMessage { get; set; }
     public string? ReportPath { get; set; }
+
+    internal RunHistoryItem Snapshot() => (RunHistoryItem)MemberwiseClone();
 }
 
 /// <summary>
@@ -80,4 +82,11 @@ public sealed class RunHistoryEntry
     public RunHistoryOutcome Outcome { get; set; }
     public string Summary { get; set; } = string.Empty;
     public List<RunHistoryItem> Items { get; set; } = new();
+
+    internal RunHistoryEntry Snapshot()
+    {
+        var copy = (RunHistoryEntry)MemberwiseClone();
+        copy.Items = Items.ConvertAll(item => item.Snapshot());
+        return copy;
+    }
 }

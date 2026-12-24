@@ -107,6 +107,7 @@ public sealed partial class RunHistoryStoreService
             keep.AddRange(entries.Where(e => (range == ReportRange.All || !IsRecent(e, cutoff)) &&
                 e.Items.Any(i => i.ReportPath is { } p && failedPaths.Contains(p))));
             if (keep.Count != entries.Count) WriteStoredEntries(keep);
+            QueueIndex(keep);
             return (entries.Count - keep.Count, deleted, failedPaths.Count);
         }
         finally { _ioLock.Release(); }

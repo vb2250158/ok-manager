@@ -70,7 +70,9 @@ public sealed class QueueAttemptTests
 
             var now = Start.AddMinutes(2);
             entry.EndedAt = now;
-            await new RunHistoryStoreService(paths).AddAsync(entry, now);
+            var store = new RunHistoryStoreService(paths);
+            await store.AddAsync(entry, now);
+            await store.IndexReady;
             var history = new RunHistoryStoreService(paths).Load(now);
             var stored = Assert.Single(history);
             Assert.Equal(starts, stored.Items.Select(i => i.AttemptId).Distinct().Count());
@@ -165,6 +167,7 @@ public sealed class QueueAttemptTests
             Assert.Empty(state.ClearedQueueTasks);
             await new StateStoreService(paths).SaveAsync(state);
             Assert.Equal(1, (await store.CleanAsync(ReportRange.All, now)).Entries);
+            await store.IndexReady;
             var loaded = new StateStoreService(paths).Load();
             Assert.Empty(new RunHistoryStoreService(paths).Load(now));
             Assert.Contains("maa", GroupSchedulePlanner.SuccessfulProjects([], Day, loaded));

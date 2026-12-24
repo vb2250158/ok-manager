@@ -152,6 +152,7 @@ public sealed class QueueOutcomeTests : IDisposable
             Items = [new() { ScriptId = id, Status = result.GetHistoryStatus(), TaskName = card.QueueTaskName,
                 ExitCode = result.ExitCode, ReportPath = result.ReportPath, ErrorMessage = result.ErrorMessage }]
         });
+        await store.IndexReady;
         var history = store.Load(now);
         var day = DailyResetSchedule.GetLogicalDate(now);
         list.ApplyDailyRunStatus(DailyResetSchedule.GetLatestItemPerScriptForDay(history, day),

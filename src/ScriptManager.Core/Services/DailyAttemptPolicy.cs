@@ -92,7 +92,7 @@ public static class DailyAttemptPolicy
             DailyResetSchedule.GetLogicalDate(now, s.ResetHour) == s.GameDay).ToList();
     }
 
-    private static DailyAttemptScope? ReadScope(RunHistoryItem item, DateTimeOffset now)
+    internal static DailyAttemptScope? ReadScope(RunHistoryItem item, DateTimeOffset now)
     {
         var started = item.AssistantStartedAt ?? item.StartedAt; // Legacy records predate the helper receipt.
         if (item.RunCount is not > 0 || item.AttemptId is not { } id || id == Guid.Empty ||

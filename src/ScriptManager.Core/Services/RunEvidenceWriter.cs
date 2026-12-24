@@ -127,7 +127,7 @@ public static class RunEvidenceWriter
     internal static bool TryFramePath(string directory, RunFrame frame, out string path)
         => TryFramePath(directory, frame.Sequence, frame.Kind, frame.FileName, out path);
 
-    private static bool TryFramePath(string directory, int sequence, string kind, string fileName, out string path)
+    internal static bool TryFramePath(string directory, int sequence, string kind, string fileName, out string path)
     {
         path = string.Empty;
         if (sequence < 1 || kind is not (RunFrameKinds.Game or RunFrameKinds.App) ||
@@ -174,14 +174,15 @@ public static class RunEvidenceWriter
         }
     }
     internal static bool ReplayMatches(RunEvidenceManifest manifest, string actualHtml)
-        => manifest.SchemaVersion == 2 && actualHtml == RenderReplay(manifest);
+        => manifest.SchemaVersion == 2 && (actualHtml == RenderReplay(manifest) ||
+            actualHtml == RenderReplay(manifest, "\n"));
 
-    private static string RenderReplay(RunEvidenceManifest evidence)
+    private static string RenderReplay(RunEvidenceManifest evidence, string newline = "\r\n")
     {
         var data = JsonSerializer.Serialize(evidence, JsonOptions);
         var title = System.Net.WebUtility.HtmlEncode(evidence.Name);
         var summary = RunReportWriter.CaptureSummary(evidence);
-        return $$"""
+        FormattableString template = $$"""
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="ok-manager-report-id" content="{{evidence.ReportId:D}}">
@@ -251,5 +252,9 @@ if(!ticks.length){
 }
 </script></body></html>
 """;
+        // Earlier builds used the checkout's literal line ending. Format only the
+        // template, never normalize input, embedded JSON, title or any other values.
+        return string.Format(System.Globalization.CultureInfo.InvariantCulture,
+            template.Format.ReplaceLineEndings(newline), template.GetArguments());
     }
 }

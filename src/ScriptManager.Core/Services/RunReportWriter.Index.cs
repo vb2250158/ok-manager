@@ -1,0 +1,220 @@
+using System.Security.Cryptography;
+using System.Text;
+using ScriptManager.Core.Models;
+
+namespace ScriptManager.Core.Services;
+
+public static partial class RunReportWriter
+{
+    private sealed record IndexRow(RunHistoryItem Item, DailyAttemptScope? Scope, bool Incomplete)
+    {
+        public DateTimeOffset Start => Item.AssistantStartedAt ?? Item.StartedAt;
+        public bool HasReceipt => Item.AssistantStartedAt != null;
+        public bool WasClaimed => HasReceipt && Scope != null && RunHistoryEvidence.IsClaimed(Item) &&
+            DailyResetSchedule.GetLogicalDate(Item.EndedAt, Scope.ResetHour) == Scope.GameDay;
+    }
+
+    internal static void WriteIndex(AppPaths paths, List<RunHistoryEntry> entries, Func<bool> superseded)
+    {
+        var root = RunMonitor.ReportsRoot(paths);
+        if ((File.GetAttributes(paths.LogsDirectory) & FileAttributes.ReparsePoint) != 0 ||
+            (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) return;
+        var now = DateTimeOffset.Now;
+        var rows = entries.SelectMany(entry => entry.Items.Select(item =>
+            new IndexRow(item, DailyAttemptPolicy.ReadScope(item, now), entry.IsIncomplete)))
+            .OrderByDescending(row => row.Start).ToList();
+        var repeated = rows.Where(r => r.Item.ReportId != null).GroupBy(r => r.Item.ReportId)
+            .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+        var duplicateAttempts = rows.Where(r => r.Scope != null).GroupBy(r => (r.Scope, r.Item.AttemptId))
+            .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+        var days = rows.GroupBy(row => row.Scope?.GameDay).OrderByDescending(g => g.Key).ToList();
+        var accounts = new Dictionary<(string, string), int>();
+        var targets = rows.Select(r => r.Scope).OfType<DailyAttemptScope>().Distinct()
+            .GroupBy(s => (s.GameDay, s.ScriptId, s.AccountKey)).Where(g => g.Count() > 1)
+            .SelectMany(g => g.Select((scope, i) => (scope, number: i + 1))).ToDictionary(p => p.scope, p => p.number);
+        var html = new StringBuilder();
+        html.Append($$"""
+            <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';base-uri 'none'">
+            <title>账号进度 · OK-Manager</title><style>{{Css}}{{IndexCss}}</style></head><body><main>
+            <header><p class="eyebrow">OK-Manager · 本机运行报告</p><h1>账号进度</h1>
+            <p class="muted">生成于 {{now:yyyy-MM-dd HH:mm:ss zzz}} · <a href="index.html">刷新</a></p>
+            """);
+        if (days.FirstOrDefault(d => !d.Key.HasValue) is { } pending)
+            html.Append($"""<p><a href="#d-unknown">未确认游戏日 · {pending.Count()} 条</a>　其中 {pending.Count(IsPreflightFailure)} 条预检失败</p>""");
+        html.Append("""<nav aria-label="游戏日">""");
+        foreach (var day in days.Where(d => d.Key.HasValue))
+            html.Append($"""<a href="#{DayId(day.Key)}">{day.Key:yyyy-MM-dd}</a>""");
+        html.Append("</nav></header>");
+        if (days.Count == 0) html.Append("<section>暂无运行记录</section>");
+        foreach (var day in days)
+        {
+            html.Append($"""<section id="{DayId(day.Key)}"><h2>{(day.Key is { } d ? $"{d:yyyy-MM-dd} 游戏日" : "未确认游戏日")}</h2>""");
+            html.Append("""<div class="columns"><span>游戏与账号</span><span>最近记录</span><span>助手</span><span>领取核验</span></div>""");
+            // A missing account is not a shared account. Never roll several unknown runs into one.
+            foreach (var group in day.GroupBy(r => (r.Scope, Separate: string.IsNullOrWhiteSpace(r.Scope?.AccountKey) ? r.Item : null)))
+            {
+                if (superseded()) return;
+                var latest = group.First();
+                var item = latest.Item;
+                var alias = "角色未核实";
+                if (latest.Scope?.AccountKey is { } key && !string.IsNullOrWhiteSpace(key))
+                {
+                    var binding = (item.ScriptId, key);
+                    if (!accounts.TryGetValue(binding, out var number))
+                        accounts[binding] = number = accounts.Count + 1;
+                    alias = $"目标账号 {number}";
+                }
+                var name = !string.IsNullOrWhiteSpace(item.ScriptName) ? item.ScriptName : item.ScriptId;
+                var title = E(IndexName(item, name));
+                if (latest.Scope is { } scope)
+                {
+                    if (targets.TryGetValue(scope, out var target)) alias += $" · 任务 {target}";
+                    alias += $" · {scope.ResetHour:00}:00 刷新";
+                }
+                var details = new StringBuilder();
+                var seen = new HashSet<Guid>();
+                bool claimed = false, available = false;
+                foreach (var row in group)
+                {
+                    if (superseded()) return;
+                    if (row.Scope != null && row.Item.AttemptId is { } attempt && !seen.Add(attempt)) continue;
+                    var conflict = repeated.Contains(row.Item.ReportId) || duplicateAttempts.Contains((row.Scope, row.Item.AttemptId));
+                    var (links, original) = conflict ? ("报告归属冲突", false) : IndexLinks(paths, row.Item);
+                    var verified = row.WasClaimed && !conflict;
+                    claimed |= verified;
+                    available |= verified && original;
+                    var receipt = !row.HasReceipt ? "无启动回执" : row.Scope == null ? "有回执，游戏日未核实" : $"第 {row.Item.RunCount} 次";
+                    var state = row.Incomplete ? " · 仅部分记录" : "";
+                    details.Append($"""<div class="attempt"><span>{row.Start:yyyy-MM-dd HH:mm:ss} · {receipt}{state}</span><span>{ProcessText(row)} · {ClaimText(row, verified, original)}</span><span>{links}</span></div>""");
+                }
+                var time = latest.HasReceipt && latest.Scope != null ? $"{latest.Start:HH:mm:ss} · 第 {item.RunCount} 次" : $"{latest.Start:MM-dd HH:mm:ss}";
+                var badge = item.Status == RunHistoryItemStatus.Failed ? "bad" : "muted";
+                html.Append($$"""
+                    <details><summary><span><strong>{{title}}</strong><small>{{alias}}</small></span>
+                    <span>{{time}}{{(latest.Incomplete ? "<small>仅部分记录</small>" : "")}}</span>
+                    <span class="badge {{badge}}">{{ProcessText(latest, compact: true)}}</span>
+                    <span class="badge {{(available ? "good" : "warn")}}">{{ClaimText(latest, claimed, available)}}</span></summary>
+                    {{details}}</details>
+                    """);
+            }
+            html.Append("</section>");
+        }
+        html.Append("""
+            <footer class="muted">展开查看各次记录。账号编号仅区分本页绑定。领取结论来自当次运行历史，原图与回放请按同一次记录核对。</footer>
+            </main></body></html>
+            """);
+        if (superseded()) return;
+        var temp = Path.Combine(root, $".index-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(temp, html.ToString());
+            if (!superseded()) File.Move(temp, Path.Combine(root, "index.html"), overwrite: true);
+        }
+        finally { File.Delete(temp); }
+    }
+
+    private static string DayId(DateOnly? day) => "d-" + (day?.ToString("yyyyMMdd") ?? "unknown");
+
+    private static string IndexName(RunHistoryItem item, string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name) ||
+            item.AccountKey is { Length: > 0 } key && name.Contains(key, StringComparison.OrdinalIgnoreCase) ||
+            item.March7thAccountKey is { Length: > 0 } account && name.Contains(account, StringComparison.OrdinalIgnoreCase))
+            return "匿名项目";
+        return SafeText(name);
+    }
+
+    private static bool IsPreflightFailure(IndexRow row) => !row.HasReceipt &&
+        row.Item.Status == RunHistoryItemStatus.Failed && row.Item.AttemptId != null &&
+        row.Item.RunCount == null && row.Item.ClaimReason == null;
+
+    private static string ProcessText(IndexRow row, bool compact = false) => row.Item.Status switch
+    {
+        RunHistoryItemStatus.Cancelled => "已停止",
+        _ when IsPreflightFailure(row) => "预检失败",
+        _ when !row.HasReceipt => "启动未确认",
+        RunHistoryItemStatus.Succeeded when row.Item.ExitCode == 0 => "助手正常退出",
+        _ when compact => "助手失败",
+        _ => $"助手失败（退出码 {row.Item.ExitCode}）"
+    };
+
+    private static string ClaimText(IndexRow row, bool claimed, bool available)
+    {
+        if (claimed) return available ? "曾核实已领" : "曾核实已领 · 凭据缺失";
+        if (!row.HasReceipt) return "未核验";
+        return RunHistoryEvidence.GetClaimStatus(row.Item) switch
+        {
+            RunClaimStatus.AccountUnknown => "角色未核实",
+            RunClaimStatus.OutsideDailyTask => "非每日任务",
+            _ when row.Item.ScreenshotMatched == true => "画面匹配 · 未确认",
+            _ => "领取未确认"
+        };
+    }
+
+    private static (string Links, bool Original) IndexLinks(AppPaths paths, RunHistoryItem item)
+    {
+        var links = "报告不可用";
+        try
+        {
+            if (item.ReportId is not { } id || id == Guid.Empty || string.IsNullOrEmpty(item.ScriptId) ||
+                IndexName(item, item.ScriptId) != item.ScriptId || MatchingReport(paths, item, id) is not { } report)
+                return (links, false);
+            using (var reader = new StreamReader(OpenEvidence(report.FullName)))
+            {
+                Span<char> header = stackalloc char[512];
+                if (!header[..reader.ReadBlock(header)].Contains(ReportMeta(id), StringComparison.Ordinal)) return (links, false);
+            }
+            var dir = report.Directory!;
+            var leaf = Uri.EscapeDataString(dir.Name);
+            links = $"""<a href="{leaf}/report.html">运行报告</a>""";
+            if (ReadReplay(paths, item, id) is not { FrameCount: > 0 } replay) return (links + " · 无回放", false);
+            var frames = new DirectoryInfo(Path.Combine(dir.FullName, "frames"));
+            if (!frames.Exists) return (links + " · 缺图", false);
+            if ((frames.Attributes & FileAttributes.ReparsePoint) != 0) return ("原图目录异常", false);
+            // Check file metadata only. Never decode a history of JPEGs while updating the index.
+            var files = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var file in frames.EnumerateFiles("*.jpg"))
+            {
+                if ((file.Attributes & FileAttributes.ReparsePoint) != 0) return ("原图路径异常", false);
+                if (file.Length > 0) files.Add(file.Name);
+            }
+            var count = replay.Frames.Count(f => f.GameFile == $"{f.Sequence:D5}-game.jpg" && files.Contains(f.GameFile));
+            if (count == 0) return (links + " · 无游戏帧", false);
+            var label = count == 1 ? "查看单帧" : replay.HasGaps || count < replay.FrameCount ? "回放片段" : "回放";
+            links += $""" · <a href="{leaf}/replay.html">{label}</a>""";
+            if (item.ScreenshotMatched != true || item.PostClaimFile is not { } photo ||
+                replay.Frames.SingleOrDefault(f => f.GameFile == photo) is not { } tick ||
+                !RunEvidenceWriter.TryFramePath(dir.FullName, tick.Sequence, RunFrameKinds.Game, photo, out var path))
+                return (links, false);
+            using var stream = OpenEvidence(path);
+            if (stream.Length is < 16 or > 32 * 1024 * 1024 ||
+                Convert.ToHexStringLower(SHA256.HashData(stream)) != tick.GameSha256) return (links, false);
+            links += $""" · <a href="{leaf}/frames/{photo}">领取后截图</a>""";
+            return (links, count >= 2 && count == replay.Frames.Count(f => f.GameFile != null) &&
+                replay is { ReplayAvailable: true, MissingFileCount: 0, OmittedFrameCount: 0 });
+        }
+        catch (Exception) { return (links + " · 凭据不可用", false); }
+    }
+
+    private const string IndexCss = """
+        a{color:var(--good)}nav,.attempt{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+        header{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+        header h1,header p{grid-column:1;margin:0 0 5px}header nav{grid-column:2;grid-row:1/5;max-width:48vw}
+        nav{flex-wrap:nowrap;overflow:auto;padding:4px 2px}nav a{color:inherit;text-decoration:none;white-space:nowrap;padding:6px 10px;border:1px solid var(--line);border-radius:6px}
+        main:has(section:target) section:not(:target),main:not(:has(section:target)) section:not(:first-of-type){display:none}
+        section{scroll-margin-top:190px}details+details{border-top:1px solid var(--line)}
+        summary,.columns{display:grid;grid-template-columns:minmax(0,1.25fr) 1fr 1fr 1.25fr 12px;gap:10px;align-items:center;padding:12px;overflow-wrap:anywhere}
+        .columns,.attempt{background:var(--bg);border-radius:6px;padding:8px 12px;font-size:13px}
+        small,.columns{color:var(--muted)}small{display:block;margin-top:2px}summary{cursor:pointer}
+        summary::after{content:"⌄"}details[open] summary::after{transform:rotate(180deg)}
+        .badge{justify-self:start}.attempt{justify-content:space-between;margin-bottom:8px}
+        a:focus-visible,summary:focus-visible{outline:2px solid var(--good);outline-offset:-2px}
+        @media(max-width:740px){main{padding:10px}header,section{padding:12px}.columns{display:none}
+        header{display:block}header nav{max-width:100%}
+        summary{grid-template-columns:1fr 1fr 10px;padding:10px 0;gap:6px}summary::after{grid-column:3;grid-row:1/4}
+        summary>span:nth-child(-n+2){grid-column:1/3}summary>span:nth-child(2){font-size:13px}
+        .attempt{align-items:start;flex-direction:column}h1{font-size:22px}}
+        """;
+}

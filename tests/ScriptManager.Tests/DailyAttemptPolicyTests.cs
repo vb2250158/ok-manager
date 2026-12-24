@@ -201,6 +201,7 @@ public sealed class DailyAttemptPolicyTests
             DailyAttemptPolicy.RecordDispatch(row, previous, [], []);
             var store = new RunHistoryStoreService(paths);
             await store.AddAsync(new() { StartedAt = row.StartedAt, EndedAt = row.EndedAt, Items = [row] }, Now);
+            await store.IndexReady;
             var loaded = Assert.Single(Assert.Single(store.Load(Now)).Items);
             Assert.Equal(row.ReportId, loaded.ReportId);
             Assert.Equal(1, loaded.RunCount);

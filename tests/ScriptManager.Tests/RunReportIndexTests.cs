@@ -1,0 +1,251 @@
+using ScriptManager.Core.Models;
+using ScriptManager.Core.Services;
+using System.Text.Json;
+
+namespace ScriptManager.Tests;
+
+public sealed class RunReportIndexTests : IAsyncLifetime
+{
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("ok-index-");
+    private readonly AppPaths _paths;
+    private readonly RunHistoryStoreService _store;
+    private readonly DateTimeOffset _time = new(DateTime.Today.AddDays(-1).AddHours(4).AddMinutes(59));
+    private string Index => Path.Combine(RunMonitor.ReportsRoot(_paths), "index.html");
+
+    public RunReportIndexTests()
+    {
+        _paths = new(_root.FullName);
+        _store = new(_paths);
+    }
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        await _store.IndexReady;
+        Assert.Empty(_root.EnumerateFiles(".index-*.tmp", SearchOption.AllDirectories));
+        _root.Delete(true);
+    }
+
+    private static RunHistoryEntry Entry(params RunHistoryItem[] items) => new()
+    {
+        StartedAt = items.Min(item => item.StartedAt), EndedAt = items.Max(item => item.EndedAt),
+        IsQueueRun = true, Items = [.. items]
+    };
+
+    private static RunHistoryItem Row(DateTimeOffset time, string? key = "private-key", int count = 1) => new()
+    {
+        ScriptId = "demo", ScriptName = "测试项目", AccountKey = key, AttemptId = Guid.NewGuid(),
+        TargetKey = "desktop:MainDesktop", TargetName = "do-not-publish", TaskName = "secret-task",
+        StartedAt = time.AddSeconds(-10), AssistantStartedAt = time, EndedAt = time.AddSeconds(5),
+        ResetHour = 5, GameDay = DailyResetSchedule.GetLogicalDate(time, 5), RunCount = count,
+        Status = RunHistoryItemStatus.Failed, ExitCode = 2, ErrorMessage = "private error @ localhost"
+    };
+
+    private async Task<string> Read()
+    {
+        await _store.IndexReady.WaitAsync(TimeSpan.FromSeconds(8));
+        return File.ReadAllText(Index);
+    }
+
+    [Fact]
+    public async Task ReceiptDateUnknownRoleAndPreflightStaySeparateAcrossCheckpoints()
+    {
+        var before = Row(_time);
+        var after = Row(_time.AddMinutes(1));
+        var unknown = Row(_time.AddMinutes(2), null);
+        var other = Row(_time.AddMinutes(3), "second-key");
+        var failed = new RunHistoryItem
+        {
+            ScriptName = "<img onerror=alert(1)>", StartedAt = _time, EndedAt = _time,
+            AttemptId = Guid.NewGuid(), Status = RunHistoryItemStatus.Failed
+        };
+        var entry = Entry(before, after, other, unknown, failed);
+        Assert.True(await _store.TrySaveCheckpointAsync(entry));
+        var html = await Read();
+        Assert.Contains("仅部分记录", html);
+        Assert.NotEqual(before.GameDay, after.GameDay);
+        Assert.Contains($"{before.GameDay:yyyy-MM-dd} 游戏日", html);
+        Assert.Contains($"{after.GameDay:yyyy-MM-dd} 游戏日", html);
+        Assert.Contains("目标账号 1", html);
+        Assert.Contains("目标账号 2", html);
+        Assert.Contains("角色未核实", html);
+        Assert.Contains("未确认游戏日", html);
+        Assert.Contains("预检失败", html);
+        Assert.Contains("&lt;img", html);
+        foreach (var hidden in new[] { "private-key", "second-key", "do-not-publish", "private error",
+                     "secret-task", "desktop:", "<img ", "<script", "http:", "https:", _root.FullName })
+            Assert.DoesNotContain(hidden, html);
+        await _store.AddAsync(entry);
+        await _store.TrySaveCheckpointAsync(entry);
+        html = await Read();
+        Assert.DoesNotContain("仅部分记录", html);
+        Assert.Equal(5, html.Split("<details>").Length - 1);
+    }
+
+    private RunHistoryItem Claimed()
+    {
+        using var logs = new LogHubService(_paths);
+        var path = RunMonitor.NewReportDirectory(_paths, "demo", DateTimeOffset.Now);
+        using var monitor = new RunMonitor(new ScriptManifest { Id = "demo", Name = "Demo" },
+            ExecutionSessionMode.MainDesktop, "", path, new(TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(5)), logs);
+        Directory.CreateDirectory(monitor.Capture.FramesDirectory);
+        for (var n = 1; n <= 2; n++)
+        {
+            var name = $"{n:D5}-game.jpg";
+            RunReportTests.SaveSample(Path.Combine(monitor.Capture.FramesDirectory, name), n);
+            monitor.AddFrame(new(n, DateTimeOffset.Now, RunFrameKinds.Game, name, 160, 90, .1, ""));
+        }
+        var row = Row(monitor.StartedAt);
+        row.ReportId = monitor.ReportId;
+        row.ReportPath = monitor.Finish(new("demo", 0, false));
+        row.EndedAt = DateTimeOffset.Now;
+        row.Status = RunHistoryItemStatus.Succeeded;
+        row.ErrorMessage = null;
+        row.ExitCode = 0;
+        row.ClaimReason = "verified";
+        row.ScreenshotMatched = row.Completed = true;
+        row.PostClaimFile = "00002-game.jpg";
+        return row;
+    }
+
+    [Fact]
+    public async Task RetryFailureRetainsEarlierVerdictWithoutBorrowingItsEvidence()
+    {
+        var row = Claimed();
+        var retry = Row(row.EndedAt, count: 2);
+        retry.StartedAt = retry.AssistantStartedAt!.Value;
+        retry.EndedAt = DateTimeOffset.Now;
+        await _store.AddAsync(Entry(row, retry));
+        var html = await Read();
+        var directory = Directory.GetParent(row.ReportPath!)!;
+        Assert.Contains("../index.html", File.ReadAllText(row.ReportPath!));
+        Assert.Contains($"{directory.Name}/report.html", html);
+        Assert.Contains($"{directory.Name}/replay.html", html);
+        Assert.Contains($"{directory.Name}/frames/00002-game.jpg", html);
+        var summary = html.Split("</summary>")[0];
+        Assert.Contains("助手失败", summary);
+        Assert.Contains("第 2 次", summary);
+        Assert.Contains("曾核实已领", summary);
+        Assert.DoesNotContain("凭据缺失", summary);
+        Assert.DoesNotContain("领取后截图", html.Split("运行报告</a>")[0]);
+        File.WriteAllText(Path.Combine(directory.FullName, "frames", row.PostClaimFile!), "broken");
+        _store.PruneExpired();
+        html = await Read();
+        Assert.DoesNotContain("领取后截图", html);
+        Assert.Contains("曾核实已领 · 凭据缺失", html);
+        File.Delete(Path.Combine(directory.FullName, "replay.html"));
+        _store.PruneExpired();
+        html = await Read();
+        Assert.DoesNotContain("/replay.html", html);
+        Assert.Contains("/report.html", html);
+        Assert.True(_store.ReadCleanupHistory()[0].Items[0].Completed);
+    }
+
+    [Fact]
+    public async Task MissingOrForeignReportDoesNotHideOtherEntries()
+    {
+        var valid = Claimed();
+        var foreign = Row(_time);
+        foreign.ReportId = Guid.NewGuid();
+        foreign.ReportPath = Path.Combine(_root.FullName, $"demo~{foreign.ReportId:N}-20200101-120000", "report.html");
+        Directory.CreateDirectory(Path.GetDirectoryName(foreign.ReportPath)!);
+        File.WriteAllText(foreign.ReportPath, RunReportWriter.ReportMeta(foreign.ReportId.Value));
+        var malformed = Row(_time.AddMinutes(3));
+        malformed.ReportPath = "X:\\bad\0path\\report.html";
+        malformed.ReportId = Guid.NewGuid();
+        await _store.AddAsync(Entry(foreign, valid, malformed));
+        var html = await Read();
+        Assert.Contains("报告不可用", html);
+        Assert.Contains("领取后截图", html);
+        Assert.DoesNotContain($"{foreign.ReportId:N}", html);
+        Assert.DoesNotContain($"{malformed.ReportId:N}", html);
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(valid.ReportPath!)!, "evidence.json"), "{");
+        _store.PruneExpired();
+        html = await Read();
+        Assert.Contains("凭据不可用", html);
+        Assert.DoesNotContain("领取后截图", html);
+    }
+
+    [Fact]
+    public async Task LockedIndexPreservesPriorSnapshotAndNeverBlocksHistoryOrCleanup()
+    {
+        await _store.AddAsync(Entry(Row(_time)));
+        var first = await Read();
+        using (File.Open(Index, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            await _store.AddAsync(Entry(Row(_time.AddSeconds(10), count: 2)));
+            Assert.Equal(first, await Read());
+            Assert.Equal(2, _store.ReadCleanupHistory().Count);
+        }
+        _store.PruneExpired();
+        Assert.Contains("第 2 次", await Read());
+        Assert.Empty(Directory.GetFiles(RunMonitor.ReportsRoot(_paths), ".index-*.tmp"));
+        var many = Enumerable.Range(1, 500).Select(n => Row(_time.AddSeconds(n), count: n)).ToArray();
+        await _store.AddAsync(Entry(many));
+        await _store.CleanAsync(ReportRange.All, DateTimeOffset.Now);
+        var empty = await Read();
+        Assert.Contains("暂无运行记录", empty);
+        Assert.DoesNotContain("测试项目", empty);
+    }
+
+    [Fact]
+    public async Task DuplicateReportsAndAttemptIdsCannotInflateClaimsOrCounts()
+    {
+        var first = Claimed();
+        var repeated = Row(first.AssistantStartedAt!.Value);
+        repeated.EndedAt = first.EndedAt;
+        repeated.ReportId = first.ReportId;
+        repeated.AttemptId = first.AttemptId;
+        await _store.AddAsync(Entry(first, repeated));
+        var html = await Read();
+        Assert.Contains("报告归属冲突", html);
+        Assert.DoesNotContain("曾核实已领", html);
+        Assert.Single(html.Split("<div class=\"attempt\">").Skip(1));
+        _store.PruneExpired(DateTimeOffset.Now.AddDays(10));
+        Assert.Contains("暂无运行记录", await Read());
+    }
+
+    [Fact]
+    public async Task MutableCallerCannotChangeAnAlreadySubmittedCheckpointOrFinalIndex()
+    {
+        var row = Row(_time);
+        var live = Entry(row);
+        var saving = _store.TrySaveCheckpointAsync(live);
+        row.ScriptName = "changed before return";
+        Assert.True(await saving);
+        Assert.Contains("测试项目", await Read());
+        row.ScriptName = "final";
+        await _store.AddAsync(live);
+        row.ScriptName = "changed after return";
+        live.Items.Clear();
+        Assert.Contains("final", await Read());
+        Assert.Equal("final", _store.ReadCleanupHistory().Single().Items.Single().ScriptName);
+    }
+
+    [Fact]
+    public void ReplayAllowsOnlyConsistentTemplateLineEndingsWithIdenticalValues()
+    {
+        var directory = Path.GetDirectoryName(Claimed().ReportPath!)!;
+        var replay = File.ReadAllText(Path.Combine(directory, "replay.html"));
+        var manifest = JsonSerializer.Deserialize<RunEvidenceManifest>(
+            File.ReadAllText(Path.Combine(directory, "evidence.json")))!;
+        var start = replay.IndexOf("const evidence=", StringComparison.Ordinal);
+        var end = replay.IndexOf(";const ticks=", StringComparison.Ordinal);
+        var other = replay[..start].ReplaceLineEndings("\n") + replay[start..end] +
+            replay[end..].ReplaceLineEndings("\n");
+        Assert.NotEqual(replay, other);
+        Assert.True(RunEvidenceWriter.ReplayMatches(manifest, replay));
+        Assert.True(RunEvidenceWriter.ReplayMatches(manifest, other));
+        foreach (var changed in new[]
+        {
+            replay.Replace("html>\r\n<html", "html>\n<html"),
+            replay.Replace("html>\r\n<html", "html>\r<html"),
+            replay.Replace("00001-game.jpg", "00003-game.jpg"),
+            replay.Replace("Demo", "DEMO"), replay + " ", other + "<script>alert(1)</script>"
+        })
+            Assert.False(RunEvidenceWriter.ReplayMatches(manifest, changed));
+        if (Environment.NewLine == "\r\n")
+            Assert.False(RunEvidenceWriter.ReplayMatches(manifest, other.ReplaceLineEndings("\n")));
+    }
+}

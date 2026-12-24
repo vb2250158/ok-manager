@@ -3,7 +3,7 @@ using ScriptManager.Core.Services;
 
 namespace ScriptManager.Tests;
 
-public sealed class RunHistoryStoreTests : IDisposable
+public sealed class RunHistoryStoreTests : IAsyncLifetime
 {
     private readonly string _tempRoot;
     private readonly AppPaths _paths;
@@ -188,6 +188,7 @@ public sealed class RunHistoryStoreTests : IDisposable
             await store.AddAsync(new RunHistoryEntry { StartedAt = now.AddDays(-days) }, now);
         Assert.Equal(3, store.Load(now).Count);
         Assert.Equal((1, 0, 0), await store.CleanAsync(ReportRange.OneMonth, now));
+        await store.IndexReady;
         Assert.Equal(2, store.Load(now).Count);
         state.ExtendReportRetention = false;
         Assert.Single(store.Load(now));
@@ -380,8 +381,12 @@ public sealed class RunHistoryStoreTests : IDisposable
         Assert.Equal(RunHistoryItemStatus.Succeeded, latest["m7a"].Status);
     }
 
-    public void Dispose()
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
     {
-        try { Directory.Delete(_tempRoot, recursive: true); } catch { }
+        await _store.IndexReady;
+        Assert.Empty(Directory.EnumerateFiles(_tempRoot, ".index-*.tmp", SearchOption.AllDirectories));
+        Directory.Delete(_tempRoot, recursive: true);
     }
 }

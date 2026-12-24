@@ -510,6 +510,7 @@ public sealed class DailyClaimVerifierTests : IDisposable
         var store = new RunHistoryStoreService(_paths);
         var entry = new RunHistoryEntry { StartedAt = item.StartedAt, EndedAt = item.EndedAt, Items = [item] };
         Assert.True(await store.TrySaveCheckpointAsync(entry));
+        await store.IndexReady;
         Assert.Equal(before, (File.ReadAllText(manifest), File.ReadAllText(replay)));
         if (scenario == "cleaned")
         {
@@ -533,6 +534,7 @@ public sealed class DailyClaimVerifierTests : IDisposable
         if (scenario == "cross-run") Assert.DoesNotContain("第 1 次尝试", File.ReadAllText(Path.Combine(directory, "report.html")));
         item.RunCount = 9;
         await store.AddAsync(entry);
+        await store.IndexReady;
         Assert.Equal(html, File.ReadAllText(item.ReportPath!));
     }
 
