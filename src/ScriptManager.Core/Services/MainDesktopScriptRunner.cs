@@ -130,14 +130,16 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
 
             if (!needsElevation)
             {
+                IProcessJob? job = null;
                 try
                 {
-                    var job = _jobFactory.CreateKillOnCloseJob();
+                    job = _jobFactory.CreateKillOnCloseJob();
                     job.AssignProcess(process);
                     active.Job = job;
                 }
                 catch (Exception ex)
                 {
+                    job?.Dispose();
                     _logs.LogWarning(manifest.Id, $"Could not attach process to Windows Job Object: {ex.Message}", "Runner");
                 }
 
@@ -162,6 +164,8 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                 process.BeginErrorReadLine();
             }
 
+            // One registration owns termination. A stop during startup is replayed here once
+            // the process and its job are known, even if cancellation preceded registration.
             using var reg = active.Cts.Token.Register(() => TerminateActive(active, manifest.Id));
 
             // Watch the run from the start: a script may close the game before it exits and leave
@@ -174,6 +178,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
 
             try
             {
+                active.Cts.Token.ThrowIfCancellationRequested();
                 await process.WaitForProcessExitOnlyAsync(active.Cts.Token).ConfigureAwait(false);
 
                 if (active.Job is { ActiveProcessCount: > 0 } job)
@@ -201,10 +206,10 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                         _logs.LogInfo(manifest.Id, $"脚本主进程已退出（退出码 {process.ExitCode}），但仍有存活子进程占用输出流，已结束日志读取并继续队列。", "运行器");
                     }
                 }
+                active.Cts.Token.ThrowIfCancellationRequested();
             }
             catch (OperationCanceledException)
             {
-                TerminateActive(active, manifest.Id);
                 try { await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch { }
                 _logs.LogInfo(manifest.Id, "已终止脚本及其整个进程树。", "运行器");
                 return new ScriptRunResult(manifest.Id, -1, WasCancelled: true) { AssistantStartedAt = started };
@@ -238,7 +243,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
         finally
         {
             if (recorder is not null) await recorder.DisposeAsync().ConfigureAwait(false);
-            _active.TryRemove(manifest.Id, out _);
+            _active.TryRemove(new KeyValuePair<string, ActiveProcess>(manifest.Id, active));
             active.Dispose();
         }
     }
@@ -246,33 +251,32 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
     public Task StopAsync(string scriptId, CancellationToken cancellationToken = default)
     {
         if (_active.TryGetValue(scriptId, out var active))
-        {
-            _logs.LogInfo(scriptId, "Stopping script and child process tree...", "Runner");
-            active.Cts.Cancel();
-            TerminateActive(active, scriptId);
-        }
+            Stop(scriptId, active);
 
         return Task.CompletedTask;
     }
 
-    public async Task StopAllAsync(CancellationToken cancellationToken = default)
+    public Task StopAllAsync(CancellationToken cancellationToken = default)
     {
-        var ids = _active.Keys.ToArray();
-        foreach (var id in ids)
-        {
-            await StopAsync(id, cancellationToken).ConfigureAwait(false);
-        }
+        // A script id can be reused while a previous stop is unwinding.
+        foreach (var (id, active) in _active.ToArray())
+            Stop(id, active);
+        return Task.CompletedTask;
+    }
+
+    private void Stop(string scriptId, ActiveProcess active)
+    {
+        _logs.LogInfo(scriptId, "Stopping script and child process tree...", "Runner");
+        active.Cancel();
     }
 
     private void TerminateActive(ActiveProcess active, string scriptId)
     {
         try
         {
-            if (active.Job is not null)
+            if (active.Job is { } job)
             {
-                active.Job.Terminate(1);
-                active.Job.Dispose();
-                active.Job = null;
+                job.Terminate(1);
             }
             else if (active.Process is { HasExited: false } proc)
             {
@@ -311,13 +315,12 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
 
     public void Dispose()
     {
-        foreach (var kv in _active)
+        // RunAsync owns disposal after its cancellation callback and waits have unwound.
+        foreach (var entry in _active.ToArray())
         {
-            kv.Value.Cts.Cancel();
-            TerminateActive(kv.Value, kv.Key);
-            kv.Value.Dispose();
+            entry.Value.Cancel();
+            _active.TryRemove(entry);
         }
-        _active.Clear();
     }
 
     private sealed class ActiveProcess : IDisposable
@@ -329,6 +332,12 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
         public ActiveProcess(CancellationTokenSource cts)
         {
             Cts = cts;
+        }
+
+        public void Cancel()
+        {
+            try { Cts.Cancel(); }
+            catch (ObjectDisposedException) { /* The run finished after the dictionary lookup. */ }
         }
 
         public void Dispose()
