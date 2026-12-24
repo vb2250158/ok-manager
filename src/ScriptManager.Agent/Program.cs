@@ -451,6 +451,7 @@ internal static class Program
             // the game's launcher open, which is then only known as the game from earlier snapshots.
             var gameTracker = new GameProcessTracker(request.GameProcess, request.WorkingDirectory);
             using var watchCts = CancellationTokenSource.CreateLinkedTokenSource(managed.Cts.Token);
+            var drained = false;
             if (managed.Job is { } watchedJob)
                 _ = gameTracker.Watch(watchedJob, watchCts.Token);
 
@@ -503,7 +504,7 @@ internal static class Program
                         job.KeepProcessesOnClose(); // the script left the game or a background service (adb) running
                 }
 
-                var drained = await process.DrainOutputAndCancelAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+                drained = await process.DrainOutputAndCancelAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
                 if (!drained)
                 {
                     await send(new AgentMessage
@@ -534,7 +535,8 @@ internal static class Program
                 watchCts.Cancel();
             }
 
-            var ticket = close != null && process.ExitCode == 0 ? Guid.NewGuid().ToString("N") : null;
+            var release = close?.TryAcceptFailureProof(process.ExitCode, drained) == true;
+            var ticket = close != null && (process.ExitCode == 0 || release) ? Guid.NewGuid().ToString("N") : null;
             if (ticket != null) ClientWindows[scriptId] = (ticket, close!);
             return new AgentMessage
             {
@@ -542,6 +544,7 @@ internal static class Program
                 ScriptId = scriptId,
                 RequestId = ticket,
                 ClientIdle = close?.Idle,
+                IdleAfterFailure = release,
                 ExitCode = process.ExitCode,
                 WasCancelled = false
             };

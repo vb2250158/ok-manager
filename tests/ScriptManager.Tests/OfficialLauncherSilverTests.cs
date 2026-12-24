@@ -40,11 +40,11 @@ public sealed class OfficialLauncherSilverTests
         {
             File.WriteAllText(file, "fixture");
             var pin = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file)));
-            Assert.True(MatchesSilverDigest(file, pin.ToLowerInvariant()));
-            Assert.False(MatchesSilverDigest(file, null));
-            Assert.False(MatchesSilverDigest(file, pin[..63]));
+            Assert.True(MatchesLauncherDigest(file, pin.ToLowerInvariant()));
+            Assert.False(MatchesLauncherDigest(file, null));
+            Assert.False(MatchesLauncherDigest(file, pin[..63]));
             File.AppendAllText(file, "new release");
-            Assert.False(MatchesSilverDigest(file, pin));
+            Assert.False(MatchesLauncherDigest(file, pin));
         }
         finally { File.Delete(file); }
     }

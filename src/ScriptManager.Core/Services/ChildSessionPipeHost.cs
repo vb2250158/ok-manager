@@ -513,6 +513,7 @@ public sealed class ChildSessionPipeHost : IDisposable
                     tcs.Complete(new ScriptRunResult(msg.ScriptId, msg.ExitCode, msg.WasCancelled, msg.Message)
                     {
                         ClientIdle = msg.ClientIdle == true,
+                        IdleAfterFailure = msg.IdleAfterFailure == true,
                         RequestClose = msg.RequestId is { } ticket
                             ? token => CloseClaimedClientAsync(msg.ScriptId, ticket, token) : null
                     });

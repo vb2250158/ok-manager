@@ -60,7 +60,7 @@ public enum AgentMessageType
     /// </summary>
     SessionCursor,
 
-    /// <summary>One-time acknowledgement of a verified claim for a client started by this agent.</summary>
+    /// <summary>One-time release request for a client started by this agent.</summary>
     CloseClaimedClient,
     ClientCloseResult
 }
@@ -81,6 +81,7 @@ public sealed class AgentMessage
     public string? RequestId { get; set; }
     public DateTimeOffset? CloseBefore { get; set; }
     public bool? ClientIdle { get; set; }
+    public bool? IdleAfterFailure { get; set; }
 
     /// <summary>SendShortcut: one of <see cref="ChildSessionShortcuts"/>.</summary>
     public string? Shortcut { get; set; }

@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 
 namespace ScriptManager.Core.Services;
 
@@ -29,13 +28,6 @@ public static partial class OfficialLauncher
         profile.UiLauncherPath is { } ui && Path.GetFileName(ui).Equals("SilverPalaceLauncherCN.exe", StringComparison.OrdinalIgnoreCase) &&
         Path.GetFullPath(ui).Equals(window.Image, StringComparison.OrdinalIgnoreCase) && Validate("ok-spa", profile) == null;
 
-    internal static bool MatchesSilverDigest(string path, string? expected)
-    {
-        if (expected is not { Length: 64 }) return false;
-        using var source = File.OpenRead(path);
-        return Convert.ToHexString(SHA256.HashData(source)).Equals(expected, StringComparison.OrdinalIgnoreCase);
-    }
-
     // Last-input ticks wrap at 32 bits. Only a change within the synchronous cursor move
     // can replace the idle baseline. The full hover interval must then remain quiet.
     internal static bool IsMoveTick(uint previous, uint current, uint before, uint after) =>
@@ -57,13 +49,13 @@ public static partial class OfficialLauncher
         }
     }
 
-    private static bool TryClickSilver(SilverButton button, CancellationToken token)
+    private static bool TryClickSilver(SilverButton button, CancellationToken token, Action? starting = null)
     {
         var window = button.Window;
         var hwnd = window.Handle;
         var lastInput = InputTick();
         if (unchecked((uint)Environment.TickCount - lastInput) < 4200) return false;
-        if (!MatchesSilverDigest(window.Image, button.Profile.UiLauncherSha256))
+        if (!MatchesLauncherDigest(window.Image, button.Profile.UiLauncherSha256))
             throw new InvalidOperationException("白银之城启动器指纹缺失或已更改，请核对官方安装版本。");
 
         bool Unobstructed() => IsWindowEnabled(hwnd) && GetLastActivePopup(hwnd) == hwnd && !IsIconic(hwnd) &&
@@ -75,8 +67,20 @@ public static partial class OfficialLauncher
         SilverButton? ReadVisible()
         {
             // A ready or pending client, different UI, popup, changed process, or new input invalidates the click.
-            var current = Inspect(button.Profile).Silver;
-            return current == button && IsOriginalOwner(window) && Unobstructed() && OwnsButton() ? current : null;
+            var current = Inspect(button.Profile);
+            if (current.Silver is not { } next)
+                throw new InvalidOperationException($"白银之城启动器未点击，{current.Reason}。");
+            if (!IsOriginalOwner(window) || next.Window != window)
+                throw new InvalidOperationException("白银之城启动器进程或窗口已更换，未点击。");
+            if (next != button)
+                throw new InvalidOperationException("白银之城开始按钮已移动，未点击。");
+            if (!Unobstructed())
+                throw new InvalidOperationException("白银之城启动器出现弹窗或桌面输入发生变化，未点击。");
+            if (GetForegroundWindow() != hwnd)
+                throw new InvalidOperationException("白银之城启动器未获得前台，未点击。");
+            if (!OwnsButton())
+                throw new InvalidOperationException("白银之城开始按钮被其他窗口遮挡，未点击。");
+            return next;
         }
 
         void Pause(int milliseconds)
@@ -120,7 +124,8 @@ public static partial class OfficialLauncher
                     throw new InvalidOperationException("桌面输入已变化，未点击。");
                 lastInput = updated;
             }, () => GetCursorPos(out var p) ? (p.X, p.Y) : throw new InvalidOperationException("无法读取光标位置。"),
-                () => mouse_event(2, 0, 0, 0, 0), () => mouse_event(4, 0, 0, 0, 0), token);
+                () => { starting?.Invoke(); mouse_event(2, 0, 0, 0, 0); },
+                () => mouse_event(4, 0, 0, 0, 0), token);
             return true;
         }
         finally

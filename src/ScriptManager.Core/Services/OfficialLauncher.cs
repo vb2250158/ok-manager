@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using ScriptManager.Core.Models;
@@ -10,7 +11,8 @@ public sealed record OfficialLauncherProfile(
     string[]? Arguments = null, string? ClientTitle = null, string? SelectedGame = null,
     string StartButton = "开始游戏", string UpdateButton = "更新", int TimeoutSeconds = 180,
     string? HelperPath = null, string[]? HelperArguments = null, string? HelperWorkingDirectory = null,
-    bool CloseStartedClient = false, string? UiLauncherSha256 = null);
+    bool CloseStartedClient = false, string? UiLauncherSha256 = null, string? StartupUpdateProbeSha256 = null,
+    bool MatchHoyoButtonPair = false);
 
 public static partial class OfficialLauncher
 {
@@ -163,10 +165,23 @@ public static partial class OfficialLauncher
             return "官方启动器参数不匹配。";
         if (profile.SelectedGame != game.SelectedGame)
             return "共用启动器必须绑定当前游戏页。";
+        if (profile.StartupUpdateProbeSha256 is { } digest &&
+            (id != "okww" || profile.UiLauncherPath is not { } host || !Matches(host, "launcher_main.exe") ||
+             !IsDigest(digest) || !IsDigest(profile.UiLauncherSha256)))
+            return "鸣潮启动更新检查需要新版官方启动器及已核实的窗口程序和检查脚本指纹。";
         if (profile.StartButton is not ("开始游戏" or "启动游戏" or "进入游戏" or "开始" or "启动") ||
             profile.UpdateButton is not ("更新" or "更新游戏" or "立即更新" or "开始更新") ||
             profile.TimeoutSeconds is < 1 or > 1800)
             return "请检查官方启动器的按钮名称和等待时限。";
         return null;
+    }
+
+    private static bool IsDigest(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
+
+    internal static bool MatchesLauncherDigest(string path, string? expected)
+    {
+        if (!IsDigest(expected)) return false;
+        using var source = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(source)).Equals(expected, StringComparison.OrdinalIgnoreCase);
     }
 }

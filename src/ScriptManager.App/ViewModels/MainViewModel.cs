@@ -1426,6 +1426,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     DailyAttemptScope? requested = null;
                     void OnDispatch()
                     {
+                        if (target.Kind == ExecutionTargetKind.Desktop && OfficialLauncher.CommitWarning(script.Id) is { } warning)
+                            _logHub.LogWarning(script.Id, warning, "官方启动器");
                         // Freeze the requested account before launch. The helper's receipt determines the day.
                         targetStartedAt = DateTimeOffset.Now;
                         requested = ScopeFor(target, targetStartedAt);
@@ -1548,9 +1550,13 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         ReportId = result.ReportId,
                         ReportPath = result.ReportPath
                     });
+                    Task<string?>? release = null;
                     if (DailyAttemptPolicy.RecordReceipt(row, requested, result,
                         AttemptHistory(), AppState.ClearedAttempts) is { } scope)
                     {
+                        // A failure proof expires quickly. Check it before reading a potentially long replay.
+                        if (itemStatus == RunHistoryItemStatus.Failed)
+                            release = result.CloseClaimedClientAsync(row, scriptCt);
                         var claim = await Task.Run(() => DailyAttemptPolicy.VerifySafely(row, item => VerifyClaim(item, scope)));
                         row.Completed = claim.Completed;
                         row.ScreenshotMatched = claim.ScreenshotMatched;
@@ -1558,7 +1564,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         row.PostClaimFile = claim.PostClaimFile;
                     }
                     AppendResult(row);
-                    if (await result.CloseClaimedClientAsync(row, scriptCt) is { } closeStatus)
+                    if (await (release ?? result.CloseClaimedClientAsync(row, scriptCt)) is { } closeStatus)
                         _logHub.LogInfo(script.Id, closeStatus, "官方启动器");
 
                     if (result.WasCancelled || wasTimeout)

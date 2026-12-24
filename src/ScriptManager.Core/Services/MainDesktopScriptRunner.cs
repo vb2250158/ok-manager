@@ -168,6 +168,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
             // the game's launcher open, which is then only known as the game from earlier snapshots.
             var gameTracker = new GameProcessTracker(manifest.GameWindow?.Process, workingDir);
             using var watchCts = CancellationTokenSource.CreateLinkedTokenSource(active.Cts.Token);
+            var drained = false;
             if (active.Job is { } watchedJob)
                 _ = gameTracker.Watch(watchedJob, watchCts.Token);
 
@@ -194,7 +195,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
 
                 if (!needsElevation)
                 {
-                    var drained = await process.DrainOutputAndCancelAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+                    drained = await process.DrainOutputAndCancelAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
                     if (!drained)
                     {
                         _logs.LogInfo(manifest.Id, $"脚本主进程已退出（退出码 {process.ExitCode}），但仍有存活子进程占用输出流，已结束日志读取并继续队列。", "运行器");
@@ -216,7 +217,12 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
             var exitCode = process.ExitCode;
             _logs.LogInfo(manifest.Id, $"进程已退出，退出码 {exitCode}。", "运行器");
             return new ScriptRunResult(manifest.Id, exitCode, WasCancelled: false)
-                { AssistantStartedAt = started, ClientIdle = close?.Idle == true, RequestClose = close == null ? null : close.CloseAsync };
+            {
+                AssistantStartedAt = started,
+                ClientIdle = close?.Idle == true,
+                IdleAfterFailure = close?.TryAcceptFailureProof(exitCode, drained) == true,
+                RequestClose = close == null ? null : close.CloseAsync
+            };
         }
         catch (OperationCanceledException) when (active.Cts.IsCancellationRequested)
         {

@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
 
@@ -11,7 +10,8 @@ public static partial class OfficialLauncher
     internal enum Step { Wait, Launch, Restore, Select, Update, Start, Ready }
     internal sealed record Window(int Pid, nint Handle, long Created, string Image);
     internal sealed record Observation(Step Step, Action? Invoke = null, Window? Client = null,
-        string Reason = "等待官方启动器或游戏窗口", SilverButton? Silver = null);
+        string Reason = "等待官方启动器或游戏窗口", SilverButton? Silver = null, Window? LauncherOwner = null,
+        HoyoPair? Pair = null);
 
     /// <summary>Runs on the same Windows session as the helper. Only the helper receives the verified window.</summary>
     public static async Task<CloseRequest?> PrepareHelperAsync(string id, OfficialLauncherProfile? profile,
@@ -32,17 +32,21 @@ public static partial class OfficialLauncher
         {
             // A nonresponsive UIA provider must not hold the manager's queue. Recheck the token before every action.
             var startedHere = false;
-            var worker = Task.Run(() => WaitForClientAsync(() => Inspect(profile),
+            StartupOrigin? origin = null;
+            var window = await ObserveWithDeadlineAsync(() => WaitForClientAsync(() => Inspect(profile),
                 ct => Task.Delay(1000, ct), message => Volatile.Write(ref reason, message), token,
-                () => startedHere = true), token);
-            var window = await worker.WaitAsync(token).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            helper.Environment["OK_MANAGER_SCRIPT_ID"] = id;
-            helper.Environment["OK_MANAGER_CLIENT_PID"] = window.Pid.ToString(CultureInfo.InvariantCulture);
-            helper.Environment["OK_MANAGER_CLIENT_HWND"] = window.Handle.ToInt64().ToString(CultureInfo.InvariantCulture);
-            helper.Environment["OK_MANAGER_CLIENT_CREATED"] = window.Created.ToString(CultureInfo.InvariantCulture);
-            helper.Environment["OK_MANAGER_CLIENT_IMAGE"] = window.Image;
-            return startedHere && profile.CloseStartedClient ? new CloseRequest(window) : null;
+                () => startedHere = true, starting: host => origin = new(host, DateTime.UtcNow.ToFileTimeUtc())),
+                token).ConfigureAwait(false);
+            if (startedHere && profile.StartupUpdateProbeSha256 != null)
+            {
+                Volatile.Write(ref reason, "等待鸣潮启动更新或登录画面");
+                window = await InspectStartupAsync(profile, helper, origin, window, token).ConfigureAwait(false);
+            }
+            token.ThrowIfCancellationRequested();
+            foreach (var (key, value) in ClientEnvironment(id, window)) helper.Environment[key] = value;
+            return startedHere && profile.CloseStartedClient && IsNewClient(id, origin, window)
+                ? new CloseRequest(window, SupportsFailureRelease(id) && HasLaunchOrigin(origin!, window))
+                : null;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -50,12 +54,16 @@ public static partial class OfficialLauncher
         }
     }
 
+    internal static Task<Window> ObserveWithDeadlineAsync(Func<Task<Window>> poll, CancellationToken token) =>
+        Task.Run(poll, token).WaitAsync(token);
+
     internal static async Task<Window> WaitForClientAsync(Func<Observation> inspect,
         Func<CancellationToken, Task> delay, Action<string> status, CancellationToken token, Action? started = null,
-        Func<SilverButton, CancellationToken, bool>? press = null)
+        Func<SilverButton, CancellationToken, bool>? press = null, Action<Window>? starting = null)
     {
         var sent = new HashSet<Step>();
         Window? previous = null;
+        HoyoPair? previousPair = null;
         while (true)
         {
             token.ThrowIfCancellationRequested();
@@ -72,9 +80,12 @@ public static partial class OfficialLauncher
             if (current.Step == Step.Ready && current.Client is { } window && window == previous)
                 return window;
             previous = current.Client;
-            if (current.Silver is { } button && !sent.Contains(Step.Start))
+            var stable = current.Pair == null || previousPair == current.Pair;
+            previousPair = current.Pair;
+            if (!stable) status("复核米哈游启动器当前页和重叠按钮");
+            else if (current.Silver is { } button && !sent.Contains(Step.Start))
             {
-                if ((press ?? TryClickSilver)(button, token))
+                if (press == null ? TryClickSilver(button, token, () => starting?.Invoke(button.Window)) : press(button, token))
                 {
                     sent.Add(Step.Start);
                     started?.Invoke();
@@ -83,7 +94,10 @@ public static partial class OfficialLauncher
             }
             else if (current.Invoke != null && !sent.Contains(Step.Start) && sent.Add(current.Step))
             {
+                if (current.Step == Step.Start && current.LauncherOwner is { } host) starting?.Invoke(host);
+                token.ThrowIfCancellationRequested();
                 current.Invoke();
+                token.ThrowIfCancellationRequested();
                 if (current.Step == Step.Start) started?.Invoke();
             }
             await delay(token).ConfigureAwait(false);
@@ -221,6 +235,7 @@ public static partial class OfficialLauncher
         var otherPage = false;
         var tabs = new List<Action>();
         var starts = new List<Action>();
+        var hoyo = IsHoyoPage(profile, window) ? new List<AutomationElement>() : null;
         var updates = new List<Action>();
         var login = false;
         var silver = Path.GetFileName(profile.ClientPath).Equals(Games["ok-spa"].Client, StringComparison.OrdinalIgnoreCase);
@@ -293,6 +308,7 @@ public static partial class OfficialLauncher
                     continue;
             }
             if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern)) continue;
+            if (name == profile.StartButton) hoyo?.Add(target);
             (name == profile.UpdateButton ? updates : starts).Add(((InvokePattern)pattern).Invoke);
         }
         if (kuro != null && !login && !kuro.Ready(GameGpuPreferenceService.QueryImagePath))
@@ -301,7 +317,11 @@ public static partial class OfficialLauncher
             return silverUpdateVisible
                 ? new(Step.Wait, Reason: "等待白银之城启动器完成更新")
                 : new(Step.Start, Reason: "等待白银之城游戏窗口出现", Silver: silverButton);
-        return ChooseAction(activePage && !otherPage, login, tabs, updates, starts);
+        if (activePage && !otherPage && !login && updates.Count == 0 && hoyo?.Count is 2 or 4 &&
+            MatchHoyoButtons(profile, window, hoyo.Select(ReadHoyoButton).ToArray()) is { } pair)
+            return new(Step.Start, starts[0], Reason: "等待米哈游游戏窗口出现", LauncherOwner: window, Pair: pair);
+        var choice = ChooseAction(activePage && !otherPage, login, tabs, updates, starts);
+        return choice.Step == Step.Start ? choice with { LauncherOwner = window } : choice;
     }
 
     internal static bool IsApStartGroup(string? className) =>
@@ -326,30 +346,52 @@ public static partial class OfficialLauncher
     public sealed class CloseRequest
     {
         private Window? _window;
-        internal CloseRequest(Window window) => _window = window;
+        private readonly bool _verifiedOrigin;
+        private volatile ReleaseProof? _proof;
+        private ReleaseProof? _accepted;
+        internal CloseRequest(Window window, bool verifiedOrigin = false)
+        {
+            _window = window;
+            _verifiedOrigin = verifiedOrigin;
+        }
         private volatile bool _idle;
         public bool Idle => _idle;
 
         // The marker only certifies the helper's final idle screen, never completion or a reward.
         public void ObserveOutput(string? line)
         {
-            if (!string.IsNullOrWhiteSpace(line)) _idle = line == "OK_MANAGER_CLIENT_IDLE";
+            if (string.IsNullOrWhiteSpace(line)) return;
+            _idle = line == "OK_MANAGER_CLIENT_IDLE";
+            _proof = _verifiedOrigin ? ReleaseProof.Parse(line) : null;
+        }
+
+        public bool TryAcceptFailureProof(int exitCode, bool drained)
+        {
+            _accepted = drained && exitCode is 1 or 2 ? _proof : null;
+            return _accepted != null;
         }
 
         public async Task<string> CloseAsync(CancellationToken token)
         {
             var expected = Interlocked.Exchange(ref _window, null);
             if (expected == null) return "已处理关窗请求。";
+            var proof = _accepted;
             return await CloseWindowAsync(expected, () => FindWindow(expected.Image, null, out _),
                 () => IsWindowEnabled(expected.Handle) && GetLastActivePopup(expected.Handle) == expected.Handle &&
                     GetWindowThreadProcessId(expected.Handle, out var owner) != 0 && owner == expected.Pid &&
+                    (proof == null || ReferenceEquals(proof, _proof) &&
+                        GetAsyncKeyState(1) >= 0 && GetAsyncKeyState(2) >= 0 && GetAsyncKeyState(4) >= 0 &&
+                        proof.Matches(GetTickCount64(), InputTick(),
+                            GetForegroundWindow() == expected.Handle && !IsIconic(expected.Handle))) &&
+                    !token.IsCancellationRequested &&
                     PostMessageW(expected.Handle, 0x0010 /* WM_CLOSE */, 0, 0),
-                ct => Task.Delay(200, ct), token).ConfigureAwait(false);
+                ct => Task.Delay(200, ct), token, () => OriginalProcessExited(expected)).ConfigureAwait(false);
         }
     }
 
     internal static async Task<string> CloseWindowAsync(Window expected, Func<Window?> inspect,
-        Func<bool> requestClose, Func<CancellationToken, Task> delay, CancellationToken token)
+        Func<bool> requestClose, Func<CancellationToken, Task> delay, CancellationToken token,
+        Func<bool>? processExited = null)
     {
         token.ThrowIfCancellationRequested();
         if (inspect() != expected) return "原游戏窗口已退出或归属变化，未请求关窗。";
@@ -358,7 +400,7 @@ public static partial class OfficialLauncher
         for (var attempt = 0; attempt < 15; attempt++)
         {
             await delay(token).ConfigureAwait(false);
-            if (inspect() != expected) return "本次启动的游戏窗口已关闭或切换。";
+            if (processExited?.Invoke() ?? inspect() != expected) return "本次启动的游戏进程已关闭。";
         }
         return "游戏未在 3 秒内关闭，保留现场并继续队列。";
     }

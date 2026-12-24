@@ -539,14 +539,24 @@ public sealed record ScriptRunResult(
 
     internal Func<CancellationToken, Task<string>>? RequestClose { get; init; }
     internal bool ClientIdle { get; init; }
+    internal bool IdleAfterFailure { get; init; }
 
     public async Task<string?> CloseClaimedClientAsync(RunHistoryItem item, CancellationToken token)
     {
-        if (RequestClose == null || token.IsCancellationRequested ||
-            GetHistoryStatus() != RunHistoryItemStatus.Succeeded || item.Status != RunHistoryItemStatus.Succeeded ||
-            ReportId == null || ReportId != item.ReportId || ScriptId != item.ScriptId ||
-            (!ClientIdle && (item.Completed != true || item.ScreenshotMatched != true || string.IsNullOrWhiteSpace(item.PostClaimFile))))
+        if (RequestClose == null || token.IsCancellationRequested || WasCancelled || TimedOut || PreflightFailed ||
+            string.Equals(ScriptId, "ok-nte", StringComparison.OrdinalIgnoreCase) ||
+            ReportId == null || ReportId == Guid.Empty || ReportId != item.ReportId || ScriptId != item.ScriptId)
             return null;
+        var success = GetHistoryStatus() == RunHistoryItemStatus.Succeeded && item.Status == RunHistoryItemStatus.Succeeded &&
+            (ClientIdle || item.Completed == true && item.ScreenshotMatched == true && !string.IsNullOrWhiteSpace(item.PostClaimFile));
+        // An ordinary failed run can release its own verified idle window. Its failure and reward status stay intact.
+        var release = IdleAfterFailure && OfficialLauncher.SupportsFailureRelease(ScriptId) &&
+            ExitCode is 1 or 2 && item.ExitCode == ExitCode && item.Status == RunHistoryItemStatus.Failed &&
+            item.AttemptId is { } attempt && attempt != Guid.Empty && item.RunCount > 0 &&
+            !string.IsNullOrWhiteSpace(item.AccountKey) &&
+            AssistantStartedAt is { } started && item.AssistantStartedAt == started &&
+            started >= item.StartedAt && started <= item.EndedAt;
+        if (!success && !release) return null;
         try { return await RequestClose(token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return null; }
         catch (Exception) { return "未确认游戏窗口关闭，保留现场并继续队列。"; }
