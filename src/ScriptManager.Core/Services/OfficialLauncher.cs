@@ -10,7 +10,7 @@ public sealed record OfficialLauncherProfile(
     string[]? Arguments = null, string? ClientTitle = null, string? SelectedGame = null,
     string StartButton = "开始游戏", string UpdateButton = "更新", int TimeoutSeconds = 180,
     string? HelperPath = null, string[]? HelperArguments = null, string? HelperWorkingDirectory = null,
-    bool CloseStartedClient = false);
+    bool CloseStartedClient = false, string? UiLauncherSha256 = null);
 
 public static partial class OfficialLauncher
 {

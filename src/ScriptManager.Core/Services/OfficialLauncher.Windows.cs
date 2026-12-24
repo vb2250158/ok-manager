@@ -11,7 +11,7 @@ public static partial class OfficialLauncher
     internal enum Step { Wait, Launch, Restore, Select, Update, Start, Ready }
     internal sealed record Window(int Pid, nint Handle, long Created, string Image);
     internal sealed record Observation(Step Step, Action? Invoke = null, Window? Client = null,
-        string Reason = "等待官方启动器或游戏窗口");
+        string Reason = "等待官方启动器或游戏窗口", SilverButton? Silver = null);
 
     /// <summary>Runs on the same Windows session as the helper. Only the helper receives the verified window.</summary>
     public static async Task<CloseRequest?> PrepareHelperAsync(string id, OfficialLauncherProfile? profile,
@@ -51,7 +51,8 @@ public static partial class OfficialLauncher
     }
 
     internal static async Task<Window> WaitForClientAsync(Func<Observation> inspect,
-        Func<CancellationToken, Task> delay, Action<string> status, CancellationToken token, Action? started = null)
+        Func<CancellationToken, Task> delay, Action<string> status, CancellationToken token, Action? started = null,
+        Func<SilverButton, CancellationToken, bool>? press = null)
     {
         var sent = new HashSet<Step>();
         Window? previous = null;
@@ -71,7 +72,16 @@ public static partial class OfficialLauncher
             if (current.Step == Step.Ready && current.Client is { } window && window == previous)
                 return window;
             previous = current.Client;
-            if (current.Invoke != null && !sent.Contains(Step.Start) && sent.Add(current.Step))
+            if (current.Silver is { } button && !sent.Contains(Step.Start))
+            {
+                if ((press ?? TryClickSilver)(button, token))
+                {
+                    sent.Add(Step.Start);
+                    started?.Invoke();
+                }
+                else status("等待桌面输入空闲，尚未点击白银之城开始游戏");
+            }
+            else if (current.Invoke != null && !sent.Contains(Step.Start) && sent.Add(current.Step))
             {
                 current.Invoke();
                 if (current.Step == Step.Start) started?.Invoke();
@@ -180,6 +190,9 @@ public static partial class OfficialLauncher
         var starts = new List<Action>();
         var updates = new List<Action>();
         var login = false;
+        var silver = Path.GetFileName(profile.ClientPath).Equals(Games["ok-spa"].Client, StringComparison.OrdinalIgnoreCase);
+        SilverButton? silverButton = null;
+        var silverUpdateVisible = false;
         foreach (AutomationElement element in root.FindAll(TreeScope.Descendants, Condition.TrueCondition))
         {
             var control = element.Current;
@@ -188,6 +201,8 @@ public static partial class OfficialLauncher
             if (control.IsPassword || name is "扫码登录" or "手机号登录" or "短信验证码" or "密码登录" or
                 "输入验证码" or "立即登录" or "重新登录")
                 login = true;
+            if (silver && name is "登录" or "验证码" or "购买" or "支付" or "确认支付" or "同意" or "确定")
+                return new(Step.Wait, Reason: "等待白银之城启动器对话框关闭");
             if (name is "服务器维护中" or "游戏维护中" or "停服维护中" or "维护中" or "正在维护")
                 throw new InvalidOperationException("游戏维护中，已跳过该项。");
             if (control.ControlType == ControlType.Button && name is "确认支付" or "购买" or "同意" or "确定")
@@ -212,7 +227,19 @@ public static partial class OfficialLauncher
                     else if (control.IsEnabled) tabs.Add(item.Select);
                 }
             }
+            if (silver && name == profile.UpdateButton) silverUpdateVisible = true;
             if (!control.IsEnabled || (name != profile.StartButton && name != profile.UpdateButton)) continue;
+            if (silver && name == profile.StartButton)
+            {
+                // The Qt text provider reports Invoke success even when the launcher does nothing.
+                var rect = control.BoundingRectangle;
+                if (silverButton != null || control.ControlType != ControlType.Text || control.ProcessId != window.Pid ||
+                    !IsSilverLabel(profile, window, root.Current.ClassName, root.Current.FrameworkId, name, control.ClassName) ||
+                    rect.IsEmpty)
+                    return new(Step.Wait, Reason: "等待白银之城唯一可见的开始游戏按钮");
+                silverButton = new(profile, window, (int)rect.X, (int)rect.Y, (int)rect.Width, (int)rect.Height);
+                continue;
+            }
             var target = element;
             if (control.ControlType == ControlType.Text && name == profile.StartButton &&
                 Path.GetFileName(profile.ClientPath).Equals("AzurPromilia.exe", StringComparison.OrdinalIgnoreCase))
@@ -232,6 +259,10 @@ public static partial class OfficialLauncher
             if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern)) continue;
             (name == profile.UpdateButton ? updates : starts).Add(((InvokePattern)pattern).Invoke);
         }
+        if (silverButton != null && !login)
+            return silverUpdateVisible
+                ? new(Step.Wait, Reason: "等待白银之城启动器完成更新")
+                : new(Step.Start, Reason: "等待白银之城游戏窗口出现", Silver: silverButton);
         return ChooseAction(activePage && !otherPage, login, tabs, updates, starts);
     }
 
