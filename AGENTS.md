@@ -3,6 +3,9 @@
 This repository is the active automation line for the `vb2250158/ok-manager` fork of
 [`ok-oldking/ok-manager`](https://github.com/ok-oldking/ok-manager).
 
+For game automation work, read `.codex/skills/ok-manager-automation/SKILL.md` first. It is the
+canonical distilled replacement for the old YeYuGamer prompt.
+
 ## Working rules
 
 - Keep the fork on its existing `main` line and inspect `git status --short` before editing.
