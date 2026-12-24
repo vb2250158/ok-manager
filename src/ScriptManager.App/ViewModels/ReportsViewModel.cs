@@ -25,6 +25,7 @@ public sealed partial class RunHistoryItemViewModel : ViewModelBase
     public bool HasTaskName => !string.IsNullOrWhiteSpace(_item.TaskName);
     public string TimeRangeText => $"{_item.StartedAt.ToLocalTime():HH:mm:ss} – {_item.EndedAt.ToLocalTime():HH:mm:ss}";
     public string DurationText => FormatDuration(_item.EndedAt - _item.StartedAt);
+    public string TimingText => $"{TimeRangeText} · {DurationText}";
     public int IssueCount => _item.IssueCount;
     public bool HasIssues => _item.IssueCount > 0;
     public string IssueBadgeText => _item.IssueCount > 0 ? Loc.Format("Reports_IssueFound", _item.IssueCount) : Loc.Get("Reports_NoIssues");
@@ -32,6 +33,22 @@ public sealed partial class RunHistoryItemViewModel : ViewModelBase
     public bool HasErrorMessage => !string.IsNullOrWhiteSpace(_item.ErrorMessage);
     public string? ReportPath => _item.ReportPath;
     public bool HasReport => !string.IsNullOrWhiteSpace(_item.ReportPath) && File.Exists(_item.ReportPath);
+
+    public string AttemptText => _item.RunCount is > 0 && _item.GameDay is { } day
+        ? Loc.Format("Reports_GameDayAttempt", day.ToString("O"), _item.RunCount)
+        : string.Empty;
+
+    private RunClaimStatus ClaimStatus => RunHistoryEvidence.GetClaimStatus(_item);
+    public bool IsClaimed => ClaimStatus == RunClaimStatus.Verified;
+    public bool IsClaimUnverified => ClaimStatus is RunClaimStatus.Unverified or RunClaimStatus.AccountUnknown;
+    public string ClaimText => Loc.Get(ClaimStatus switch
+    {
+        RunClaimStatus.Verified => "Reports_ClaimVerified",
+        RunClaimStatus.Unverified => "Reports_ClaimUnverified",
+        RunClaimStatus.AccountUnknown => "Reports_ClaimAccountUnknown",
+        RunClaimStatus.OutsideDailyTask => "Reports_ClaimOutsideDailyTask",
+        _ => "Reports_ClaimUnchecked"
+    });
 
     public bool IsSucceeded => _item.Status == RunHistoryItemStatus.Succeeded;
     public bool IsFailed => _item.Status == RunHistoryItemStatus.Failed;
@@ -93,11 +110,11 @@ public sealed partial class RunHistoryEntryViewModel : ViewModelBase
     public string DurationText => RunHistoryItemViewModel.FormatDuration(Entry.EndedAt - Entry.StartedAt);
     public string SummaryText => Entry.Summary;
 
-    public bool IsSucceeded => Entry.Outcome == RunHistoryOutcome.Succeeded;
-    public bool IsFailed => Entry.Outcome is RunHistoryOutcome.Failed or RunHistoryOutcome.PartialFailed;
-    public bool IsCancelled => Entry.Outcome == RunHistoryOutcome.Cancelled;
+    public bool IsSucceeded => !Entry.IsIncomplete && Entry.Outcome == RunHistoryOutcome.Succeeded;
+    public bool IsFailed => !Entry.IsIncomplete && Entry.Outcome is RunHistoryOutcome.Failed or RunHistoryOutcome.PartialFailed;
+    public bool IsCancelled => !Entry.IsIncomplete && Entry.Outcome == RunHistoryOutcome.Cancelled;
 
-    public string OutcomeBadgeText => Entry.Outcome switch
+    public string OutcomeBadgeText => Entry.IsIncomplete ? Loc.Get("Reports_Incomplete") : Entry.Outcome switch
     {
         RunHistoryOutcome.Succeeded => Loc.Get("Reports_OutcomeSucceeded"),
         RunHistoryOutcome.PartialFailed => Loc.Get("Reports_OutcomePartialFailed"),

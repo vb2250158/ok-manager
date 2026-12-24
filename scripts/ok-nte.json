@@ -39,7 +39,7 @@
   "installDirectory": "installed/ok-nte",
   "executable": "ok-nte.exe",
   "arguments": "",
-  "queueArguments": "-t DailyRoutineTask -e --auto-start true",
+  "queueArguments": "-t DailyRoutineTask -e",
   "workingDirectory": "",
   "outputEncoding": "utf-8",
   "isOkScript": true,

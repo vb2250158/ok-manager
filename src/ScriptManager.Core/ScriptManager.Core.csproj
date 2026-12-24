@@ -8,6 +8,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="ScriptManager.Tests" />
+    <!-- Windows JPEG decoding and UI Automation for the official launchers. -->
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
     <PackageReference Include="MailKit" Version="5.0.0" />
     <PackageReference Include="SharpCompress" Version="0.50.12" />
   </ItemGroup>

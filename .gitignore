@@ -59,3 +59,9 @@ dist/
 
 # Local issue/PR reviews
 /.reviews/
+
+# Local account templates and launcher settings (bin/ and dist/ already covered)
+/custom/attach-only/
+/custom/claim-profiles/
+/custom/official-launchers/
+/custom/run-video.json

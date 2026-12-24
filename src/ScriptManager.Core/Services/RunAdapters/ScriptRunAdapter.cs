@@ -118,6 +118,12 @@ public sealed class ScriptRunAdapterRegistry
                 prepared = new PreparedScriptRun(manifest, finalArgs);
             }
 
+            if (isQueueRun && target.EmulatorInstance is null && OfficialLauncher.Supports(manifest.Id))
+            {
+                var original = prepared;
+                prepared = new PreparedScriptRun(original.Manifest.ForOfficialClient(), original.ArgumentsOverride, original.Dispose);
+            }
+
             if (steamCleanup is null)
                 return prepared;
 

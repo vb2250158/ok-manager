@@ -18,6 +18,69 @@ public sealed class ParallelQueueTests
     private readonly List<Project> _started = [];
     private bool _connected = true;
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManualQueueIsolatesMalformedTaskAndOtherFailuresAndContinuesOnce(bool parallel)
+    {
+        var visited = new HashSet<string>();
+        var failures = new List<string>();
+        var started = new List<string>();
+        var completed = new List<string>();
+        string[] ids = ["m7a", "broken", "timeout", "next"];
+        string[] Pending() => ids.Where(id => !visited.Contains(id)).ToArray();
+        Task Run(string id) => ParallelQueue.RunManualProjectAsync(new(id, "daily"), visited, async () =>
+        {
+            started.Add(id);
+            if (id == "m7a")
+            {
+                var list = March7thTaskService.ParseTasks("""[{"id":"daily","name":"\ud800"}]""");
+                if (list.Count == 0) throw new InvalidOperationException("missing task");
+            }
+            await Task.Yield();
+            if (id == "broken") throw new IOException("bad helper");
+            if (id == "timeout") throw new OperationCanceledException("local timeout");
+            completed.Add(id);
+        }, (project, _) => failures.Add(project.Id), CancellationToken.None);
+
+        if (parallel)
+            await ParallelQueue.RunAsync(MainDesktop | Emulator, Pending,
+                id => id == "broken" ? Emulator : MainDesktop, Run, () => true,
+                _ => Task.FromResult(true), CancellationToken.None);
+        else
+            foreach (var id in ids) await Run(id);
+        await Run("m7a"); // A repeated selection in this run may not count a second failure.
+        Assert.Empty(Pending());
+        Assert.Equal(ids.Order(), started.Order());
+        Assert.Equal(new[] { "broken", "m7a", "timeout" }, failures.Order());
+        Assert.Equal(new[] { "next" }, completed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManualStopLeavesPendingProjectsForTheCancellationPass(bool parallel)
+    {
+        using var stop = new CancellationTokenSource();
+        var visited = new HashSet<string>();
+        var started = new List<string>();
+        string[] ids = ["m7a", "next"];
+        Task Run(string id) => ParallelQueue.RunManualProjectAsync(new(id, null), visited, () =>
+        {
+            started.Add(id);
+            stop.Cancel();
+            stop.Token.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        }, (_, _) => Assert.Fail("User stop is not a project failure"), stop.Token);
+        if (parallel)
+            await ParallelQueue.RunAsync(MainDesktop | Emulator, () => ids, _ => MainDesktop, Run, () => true,
+                _ => Task.FromResult(true), stop.Token);
+        else
+            foreach (var id in ids) await Run(id);
+        Assert.Equal(new[] { "m7a" }, started);
+        Assert.Empty(visited);
+    }
+
     private Task Dispatch(QueueEnvironment selection, CancellationToken ct = default, Func<Task<bool>>? connect = null)
         => ParallelQueue.RunAsync(selection, () => _waiting, p => p.Environments,
             p =>

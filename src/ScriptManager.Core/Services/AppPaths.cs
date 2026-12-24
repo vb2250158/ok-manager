@@ -10,6 +10,7 @@ public sealed record ResolvedScriptLaunch(
     string? Error = null)
 {
     public string DisplayArguments { get; init; } = Arguments;
+    internal OfficialLauncherProfile? OfficialLauncher { get; init; }
 }
 
 public sealed class AppPaths
@@ -120,6 +121,9 @@ public sealed class AppPaths
             effectiveArgs = March7thQueueArguments.Resolve(ResolveInstallDirectory(manifest), effectiveArgs, manifest.March7thAccount);
         }
         var launcherPath = ResolveExecutablePath(manifest);
+        if (OfficialLauncher.IsClient(launcherPath))
+            return new ResolvedScriptLaunch(launcherPath, "", ResolveWorkingDirectory(manifest),
+                Error: "助手路径指向游戏本体。请绑定助手并通过官方启动器打开游戏。");
 
         if (manifest.Source.Type == DownloadSourceType.Custom)
         {
@@ -154,6 +158,19 @@ public sealed class AppPaths
         if (March7thQueueArguments.IsUid(manifest.March7thAccount))
             return launch with { DisplayArguments = effectiveArgs.Replace($"--account {manifest.March7thAccount}", "--account ***") };
         return launch;
+    }
+
+    internal ResolvedScriptLaunch ResolveSessionLaunch(ScriptManifest manifest, string? argumentsOverride)
+    {
+        try
+        {
+            var launch = ResolveLaunch(manifest, argumentsOverride);
+            return OfficialLauncher.Prepare(BaseDirectory, manifest, launch);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            return new ResolvedScriptLaunch("", "", BaseDirectory, Error: $"无法准备助手运行环境。{ex.Message}");
+        }
     }
 
     /// <summary>The launch's own variables with the manifest's added; the manifest's win on a clash.</summary>

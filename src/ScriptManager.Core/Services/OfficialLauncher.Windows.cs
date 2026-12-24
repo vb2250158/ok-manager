@@ -1,0 +1,312 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Windows.Automation;
+
+namespace ScriptManager.Core.Services;
+
+public static partial class OfficialLauncher
+{
+    internal enum Step { Wait, Launch, Restore, Select, Update, Start, Ready }
+    internal sealed record Window(int Pid, nint Handle, long Created, string Image);
+    internal sealed record Observation(Step Step, Action? Invoke = null, Window? Client = null,
+        string Reason = "等待官方启动器或游戏窗口");
+
+    /// <summary>Runs on the same Windows session as the helper. Only the helper receives the verified window.</summary>
+    public static async Task<CloseRequest?> PrepareHelperAsync(string id, OfficialLauncherProfile? profile,
+        ProcessStartInfo helper, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (IsClient(helper.FileName)) throw new InvalidOperationException("助手路径指向游戏本体。");
+        if (profile == null) return null;
+        if (Validate(id, profile) is { } error) throw new InvalidOperationException(error);
+        if (helper.UseShellExecute)
+            throw new InvalidOperationException("助手需要管理员权限，请以管理员身份运行 OK-Manager。");
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(profile.TimeoutSeconds));
+        var token = timeout.Token;
+        var reason = "等待官方启动器或游戏窗口";
+        try
+        {
+            // A nonresponsive UIA provider must not hold the manager's queue. Recheck the token before every action.
+            var startedHere = false;
+            var worker = Task.Run(() => WaitForClientAsync(() => Inspect(profile),
+                ct => Task.Delay(1000, ct), message => Volatile.Write(ref reason, message), token,
+                () => startedHere = true), token);
+            var window = await worker.WaitAsync(token).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            helper.Environment["OK_MANAGER_SCRIPT_ID"] = id;
+            helper.Environment["OK_MANAGER_CLIENT_PID"] = window.Pid.ToString(CultureInfo.InvariantCulture);
+            helper.Environment["OK_MANAGER_CLIENT_HWND"] = window.Handle.ToInt64().ToString(CultureInfo.InvariantCulture);
+            helper.Environment["OK_MANAGER_CLIENT_CREATED"] = window.Created.ToString(CultureInfo.InvariantCulture);
+            helper.Environment["OK_MANAGER_CLIENT_IMAGE"] = window.Image;
+            return startedHere && profile.CloseStartedClient ? new CloseRequest(window) : null;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"{Volatile.Read(ref reason)}超时，已跳过该项。");
+        }
+    }
+
+    internal static async Task<Window> WaitForClientAsync(Func<Observation> inspect,
+        Func<CancellationToken, Task> delay, Action<string> status, CancellationToken token, Action? started = null)
+    {
+        var sent = new HashSet<Step>();
+        Window? previous = null;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            Observation current;
+            try { current = inspect(); }
+            catch (FileNotFoundException) when (sent.Contains(Step.Update))
+            {
+                // Self-updates may temporarily replace the executable. Never fall back to the game binary.
+                current = new(Step.Wait, Reason: "等待官方启动器完成自更新");
+            }
+            token.ThrowIfCancellationRequested();
+            status(current.Reason);
+            // Discard a splash window, a client that exited, or an HWND recycled between observations.
+            if (current.Step == Step.Ready && current.Client is { } window && window == previous)
+                return window;
+            previous = current.Client;
+            if (current.Invoke != null && !sent.Contains(Step.Start) && sent.Add(current.Step))
+            {
+                current.Invoke();
+                if (current.Step == Step.Start) started?.Invoke();
+            }
+            await delay(token).ConfigureAwait(false);
+        }
+    }
+
+    private static Observation Inspect(OfficialLauncherProfile profile)
+    {
+        var client = FindWindow(profile.ClientPath, profile.ClientTitle, out var running);
+        if (client != null) return new(Step.Ready, Client: client, Reason: "复核游戏窗口");
+        if (running) return new(Step.Wait, Reason: "等待已运行的游戏窗口就绪");
+        var launcher = FindWindow(profile.LauncherPath, null, out _);
+        if (profile.UiLauncherPath is { } ui)
+            launcher = FindWindow(ui, null, out _) ?? launcher;
+        if (launcher != null)
+        {
+            if (IsIconic(launcher.Handle))
+                return new(Step.Restore, () => ShowWindowAsync(launcher.Handle, 4 /* SW_SHOWNOACTIVATE */));
+            try
+            {
+                var state = InspectControls(profile, launcher);
+                // A real HYP shortcut can select a game in a window already showing another game.
+                // Recheck the selected page before touching any start/update button.
+                if (state.Step != Step.Select || state.Invoke != null || profile.Arguments is not { Length: > 0 })
+                    return state;
+            }
+            catch (Exception ex) when (ex is ElementNotAvailableException or COMException)
+            {
+                return new(Step.Wait, Reason: "等待官方启动器完成刷新");
+            }
+        }
+        if (!File.Exists(profile.LauncherPath))
+            throw new FileNotFoundException("找不到官方启动器，请修复安装或更新绑定。");
+        var start = new ProcessStartInfo(profile.LauncherPath)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = Path.GetDirectoryName(profile.LauncherPath)!
+        };
+        foreach (var argument in profile.Arguments ?? []) start.ArgumentList.Add(argument);
+        return new(Step.Launch, () =>
+        {
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("官方启动器未启动。");
+        });
+    }
+
+    private static Window? FindWindow(string expectedPath, string? title, out bool running)
+    {
+        using var self = Process.GetCurrentProcess();
+        running = false;
+        Window? match = null;
+        var ambiguous = false;
+        var fullPath = Path.GetFullPath(expectedPath);
+        foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(fullPath)))
+        {
+            using (process)
+            {
+                try
+                {
+                    if (process.SessionId != self.SessionId ||
+                        !string.Equals(GameGpuPreferenceService.QueryImagePath(process.Id), fullPath, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    running = true;
+                    var hwnd = process.MainWindowHandle;
+                    if (hwnd == 0 || !IsWindowVisible(hwnd) || GetWindowThreadProcessId(hwnd, out var pid) == 0 || pid != process.Id ||
+                        (!string.IsNullOrWhiteSpace(title) && !process.MainWindowTitle.Contains(title, StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    var candidate = new Window(process.Id, hwnd, process.StartTime.ToFileTimeUtc(), fullPath);
+                    ambiguous |= match != null;
+                    match = candidate;
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+                {
+                    // The process exited between enumeration and inspecting its window.
+                }
+            }
+        }
+        if (ambiguous) throw new InvalidOperationException("同一会话有多个匹配窗口，无法确定助手应连接的游戏。");
+        return match;
+    }
+
+    // A shared launcher may display both games in a sidebar. A visible label does not identify the active game.
+    internal static bool IsGamePage(string game, string? address)
+    {
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
+            uri.UserInfo.Length != 0 || !uri.IsDefaultPort ||
+            uri.Host != "hyp-api.mihoyo.com" || uri.AbsolutePath != "/hypfe/index.html") return false;
+        var route = uri.Fragment.Split('?')[0];
+        return (game, route) is ("绝区零", "#/nap_cn") or ("崩坏：星穹铁道", "#/hkrpg_cn");
+    }
+
+    private static Observation InspectControls(OfficialLauncherProfile profile, Window window)
+    {
+        // Chromium launchers may expose only their native container through FromHandle.
+        var root = profile.SelectedGame == null ? AutomationElement.FromHandle(window.Handle) :
+            AutomationElement.RootElement.FindFirst(TreeScope.Children, new AndCondition(
+                new PropertyCondition(AutomationElement.ProcessIdProperty, window.Pid),
+                new PropertyCondition(AutomationElement.NativeWindowHandleProperty, (int)window.Handle)));
+        if (root == null || root.Current.ProcessId != window.Pid || root.Current.NativeWindowHandle != (int)window.Handle ||
+            root.Current.IsOffscreen || !root.Current.IsEnabled)
+            return new(Step.Wait);
+        var activePage = profile.SelectedGame == null;
+        var otherPage = false;
+        var tabs = new List<Action>();
+        var starts = new List<Action>();
+        var updates = new List<Action>();
+        var login = false;
+        foreach (AutomationElement element in root.FindAll(TreeScope.Descendants, Condition.TrueCondition))
+        {
+            var control = element.Current;
+            if (control.IsOffscreen) continue;
+            var name = control.Name.Trim();
+            if (control.IsPassword || name is "扫码登录" or "手机号登录" or "短信验证码" or "密码登录" or
+                "输入验证码" or "立即登录" or "重新登录")
+                login = true;
+            if (name is "服务器维护中" or "游戏维护中" or "停服维护中" or "维护中" or "正在维护")
+                throw new InvalidOperationException("游戏维护中，已跳过该项。");
+            if (control.ControlType == ControlType.Button && name is "确认支付" or "购买" or "同意" or "确定")
+                return new(Step.Wait, Reason: "等待官方启动器对话框关闭");
+            if (System.Text.RegularExpressions.Regex.IsMatch(name,
+                    @"^(?:正在)?(?:更新|下载|校验|解压|安装|检查)(?:中|进度|[ .…0-9%])"))
+                return new(Step.Wait, Reason: "等待官方更新完成");
+            if (profile.SelectedGame is { } selected)
+            {
+                if (control.ControlType == ControlType.Document)
+                {
+                    var value = element.TryGetCurrentPattern(ValuePattern.Pattern, out var patternValue)
+                        ? ((ValuePattern)patternValue).Current.Value : null;
+                    activePage |= name == selected || IsGamePage(selected, name) || IsGamePage(selected, value);
+                    var other = selected == "绝区零" ? "崩坏：星穹铁道" : "绝区零";
+                    otherPage |= name == other || IsGamePage(other, name) || IsGamePage(other, value);
+                }
+                if (name.Replace(':', '：') == selected && element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var tab))
+                {
+                    var item = (SelectionItemPattern)tab;
+                    if (item.Current.IsSelected) activePage = true;
+                    else if (control.IsEnabled) tabs.Add(item.Select);
+                }
+            }
+            if (!control.IsEnabled || (name != profile.StartButton && name != profile.UpdateButton)) continue;
+            var target = element;
+            if (control.ControlType == ControlType.Text && name == profile.StartButton &&
+                Path.GetFileName(profile.ClientPath).Equals("AzurPromilia.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                // The AP launcher exposes the label as Text and the action as a Group five ancestors up.
+                for (var depth = 0; depth < 7; depth++)
+                {
+                    target = TreeWalker.RawViewWalker.GetParent(target);
+                    if (target == null || target.Current.ProcessId != window.Pid) break;
+                    if (IsApStartGroup(target.Current.ClassName) && target.Current.ControlType == ControlType.Group)
+                        break;
+                }
+                if (target == null || target.Current.ProcessId != window.Pid || !IsApStartGroup(target.Current.ClassName) ||
+                    target.Current.ControlType != ControlType.Group || !target.Current.IsEnabled || target.Current.IsOffscreen)
+                    continue;
+            }
+            if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern)) continue;
+            (name == profile.UpdateButton ? updates : starts).Add(((InvokePattern)pattern).Invoke);
+        }
+        return ChooseAction(activePage && !otherPage, login, tabs, updates, starts);
+    }
+
+    internal static bool IsApStartGroup(string? className) =>
+        className?.StartsWith("LaunchGameBtn_launchGameBtn_container_full__", StringComparison.Ordinal) == true;
+
+    internal static Observation ChooseAction(bool activePage, bool login, List<Action> tabs, List<Action> updates, List<Action> starts)
+    {
+        if (login)
+            throw new InvalidOperationException("官方启动器需要登录，已跳过该项。");
+        if (!activePage)
+            return tabs.Count == 1 ? new(Step.Select, tabs[0]) :
+                new(Step.Select, Reason: "等待共用启动器选中当前游戏");
+        // Never click a generic confirmation, payment, or account button, or guess coordinates.
+        if (updates.Count == 1 && starts.Count == 0)
+            return new(Step.Update, updates[0], Reason: "等待官方更新完成");
+        if (starts.Count == 1 && updates.Count == 0)
+            return new(Step.Start, starts[0], Reason: "等待游戏窗口出现");
+        return new(Step.Wait, Reason: "等待唯一可操作的官方更新或开始按钮");
+    }
+
+    /// <summary>Single use in the owning session after a verified claim or a confirmed idle screen.</summary>
+    public sealed class CloseRequest
+    {
+        private Window? _window;
+        internal CloseRequest(Window window) => _window = window;
+        private volatile bool _idle;
+        public bool Idle => _idle;
+
+        // The marker only certifies the helper's final idle screen, never completion or a reward.
+        public void ObserveOutput(string? line)
+        {
+            if (!string.IsNullOrWhiteSpace(line)) _idle = line == "OK_MANAGER_CLIENT_IDLE";
+        }
+
+        public async Task<string> CloseAsync(CancellationToken token)
+        {
+            var expected = Interlocked.Exchange(ref _window, null);
+            if (expected == null) return "已处理关窗请求。";
+            return await CloseWindowAsync(expected, () => FindWindow(expected.Image, null, out _),
+                () => IsWindowEnabled(expected.Handle) && GetLastActivePopup(expected.Handle) == expected.Handle &&
+                    GetWindowThreadProcessId(expected.Handle, out var owner) != 0 && owner == expected.Pid &&
+                    PostMessageW(expected.Handle, 0x0010 /* WM_CLOSE */, 0, 0),
+                ct => Task.Delay(200, ct), token).ConfigureAwait(false);
+        }
+    }
+
+    internal static async Task<string> CloseWindowAsync(Window expected, Func<Window?> inspect,
+        Func<bool> requestClose, Func<CancellationToken, Task> delay, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (inspect() != expected) return "原游戏窗口已退出或归属变化，未请求关窗。";
+        token.ThrowIfCancellationRequested();
+        if (!requestClose()) return "游戏窗口已切换或有对话框，保留现场。";
+        for (var attempt = 0; attempt < 15; attempt++)
+        {
+            await delay(token).ConfigureAwait(false);
+            if (inspect() != expected) return "本次启动的游戏窗口已关闭或切换。";
+        }
+        return "游戏未在 3 秒内关闭，保留现场并继续队列。";
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(nint hwnd);
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindowAsync(nint hwnd, int command);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(nint hwnd);
+    [DllImport("user32.dll")]
+    private static extern nint GetLastActivePopup(nint hwnd);
+    [DllImport("user32.dll")]
+    private static extern bool PostMessageW(nint hwnd, uint message, nint wParam, nint lParam);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(nint hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
+}

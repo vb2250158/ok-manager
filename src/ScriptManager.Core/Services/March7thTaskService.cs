@@ -38,7 +38,8 @@ public static partial class March7thTaskService
                     tasks.Add(new March7thTask(taskId, label));
             }
         }
-        catch (JsonException)
+        // JsonDocument accepts escaped lone surrogates until GetString decodes them.
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return [];
         }
@@ -69,7 +70,7 @@ public static partial class March7thTaskService
             }
             return new(Flag(accounts, "enabled"), Flag(accounts, "effective"), rows);
         }
-        catch (JsonException) { return null; }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return null; }
 
         static bool Flag(JsonElement row, string key) =>
             row.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;

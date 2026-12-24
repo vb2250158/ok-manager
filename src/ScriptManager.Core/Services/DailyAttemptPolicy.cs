@@ -1,0 +1,105 @@
+using ScriptManager.Core.Models;
+
+namespace ScriptManager.Core.Services;
+
+/// <summary>Filters for one explicit queue run, independent of scheduler success and process exit.</summary>
+public static class DailyAttemptPolicy
+{
+    public static DailyAttemptScope Resolve(AppPaths paths, string scriptId, string? taskName, string targetKey,
+        string? march7thAccountKey, int defaultResetHour, DateTimeOffset now)
+    {
+        var hour = DailyClaimVerifier.ResolveResetHour(paths, scriptId, defaultResetHour);
+        var account = DailyClaimVerifier.ResolveAccountKey(paths, scriptId, targetKey, march7thAccountKey);
+        return new(scriptId, taskName, targetKey, account, DailyResetSchedule.GetLogicalDate(now, hour), hour);
+    }
+
+    // RunCount is a snapshot, not an accumulator. Recompute from unique dispatches even when
+    // the pending queue and the latest saved history temporarily contain the same item.
+    public static int Count(DailyAttemptScope scope, IEnumerable<RunHistoryItem> items,
+        IEnumerable<ClearedAttempt>? cleared, DateTimeOffset now) =>
+        items.Where(item => ReadScope(item, now) == scope)
+            .Select(item => item.AttemptId!.Value)
+            .Concat((cleared ?? []).Where(c => c?.Scope == scope && c.AttemptId != Guid.Empty).Select(c => c.AttemptId))
+            .Distinct().Count();
+
+    public static bool ShouldSkip(QueueRunOptions? options, DailyAttemptScope scope,
+        IEnumerable<RunHistoryItem> history, IEnumerable<ClearedAttempt>? cleared, DateTimeOffset now,
+        Func<RunHistoryItem, DailyClaimResult> verify)
+    {
+        if (options is not { Filtered: true } || string.IsNullOrWhiteSpace(scope.AccountKey) ||
+            scope.GameDay != DailyResetSchedule.GetLogicalDate(now, scope.ResetHour)) return false;
+        if (options.SkipIfRan is > 0 && Count(scope, history, cleared, now) >= options.SkipIfRan) return true;
+        if (!options.SkipIfDone) return false;
+
+        foreach (var item in history)
+        {
+            if (ReadScope(item, now) != scope || item.ReportId is not { } reportId || reportId == Guid.Empty ||
+                string.IsNullOrWhiteSpace(item.ReportPath) || item.Status != RunHistoryItemStatus.Succeeded ||
+                item.ExitCode != 0 || DailyResetSchedule.GetLogicalDate(item.EndedAt, scope.ResetHour) != scope.GameDay)
+                continue;
+            // Never trust a cached completion flag after report cleanup, a profile change or a broken replay.
+            var claim = VerifySafely(item, verify);
+            if (claim.Completed && claim.ScreenshotMatched && !string.IsNullOrWhiteSpace(claim.PostClaimFile))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>The official launcher may spend minutes updating across the game reset.
+    /// Keep the original row time for report identity and date the attempt by the process receipt.</summary>
+    public static DailyAttemptScope? RecordReceipt(RunHistoryItem item, DailyAttemptScope? requested,
+        ScriptRunResult result, IEnumerable<RunHistoryItem> history, IEnumerable<ClearedAttempt>? cleared)
+    {
+        if (requested is null || result.PreflightFailed) return null;
+        if (result.AssistantStartedAt is not { } started || started < item.StartedAt || started > item.EndedAt ||
+            item.ScriptId != result.ScriptId || item.ScriptId != requested.ScriptId ||
+            item.TaskName != requested.TaskName || item.TargetKey != requested.TargetKey)
+        {
+            item.ClaimReason = "dispatch-unverified";
+            return null;
+        }
+        item.AssistantStartedAt = started;
+        var scope = requested with { GameDay = DailyResetSchedule.GetLogicalDate(started, requested.ResetHour) };
+        RecordDispatch(item, scope, history, cleared);
+        return scope;
+    }
+
+    public static void RecordDispatch(RunHistoryItem item, DailyAttemptScope scope,
+        IEnumerable<RunHistoryItem> history, IEnumerable<ClearedAttempt>? cleared)
+    {
+        item.AccountKey = scope.AccountKey;
+        item.GameDay = scope.GameDay;
+        item.ResetHour = scope.ResetHour;
+        item.RunCount = 1;
+        item.RunCount = Count(scope, history.Append(item), cleared, item.EndedAt);
+    }
+
+    public static DailyClaimResult VerifySafely(RunHistoryItem item, Func<RunHistoryItem, DailyClaimResult> verify)
+    {
+        if (string.IsNullOrWhiteSpace(item.AccountKey)) return new(false, false, "account-unknown");
+        try { return verify(item); }
+        catch (Exception) { return new(false, false, "verification-error"); }
+    }
+
+    internal static List<ClearedAttempt> PreserveCounts(IEnumerable<RunHistoryEntry> entries,
+        IEnumerable<ClearedAttempt>? previous, DateTimeOffset now)
+    {
+        var attempts = new HashSet<ClearedAttempt>(previous ?? []);
+        foreach (var item in entries.SelectMany(entry => entry.Items))
+            if (ReadScope(item, now) is { } scope)
+                attempts.Add(new(item.AttemptId!.Value, scope));
+        return attempts.Where(a => a?.Scope is { } s &&
+            DailyResetSchedule.GetLogicalDate(now, s.ResetHour) == s.GameDay).ToList();
+    }
+
+    private static DailyAttemptScope? ReadScope(RunHistoryItem item, DateTimeOffset now)
+    {
+        var started = item.AssistantStartedAt ?? item.StartedAt; // Legacy records predate the helper receipt.
+        if (item.RunCount is not > 0 || item.AttemptId is not { } id || id == Guid.Empty ||
+            string.IsNullOrWhiteSpace(item.TargetKey) || item.StartedAt == default ||
+            started < item.StartedAt || started > item.EndedAt || item.EndedAt > now ||
+            item.ResetHour is not (>= 0 and <= 23) || item.GameDay is not { } day ||
+            day != DailyResetSchedule.GetLogicalDate(started, item.ResetHour.Value)) return null;
+        return new(item.ScriptId, item.TaskName, item.TargetKey, item.AccountKey, day, item.ResetHour.Value);
+    }
+}

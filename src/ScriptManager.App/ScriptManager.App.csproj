@@ -16,6 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="..\..\tools\export-run-video.py" Link="tools\export-run-video.py" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\scripts\*.json" Link="scripts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\scripts\icons\*.*" Link="scripts\icons\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
@@ -35,15 +36,18 @@
   <ItemGroup>
     <ProjectReference Include="..\ScriptManager.Core\ScriptManager.Core.csproj" />
     <ProjectReference Include="..\ScriptManager.Win32\ScriptManager.Win32.csproj" />
-    <ProjectReference Include="..\ScriptManager.Agent\ScriptManager.Agent.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" />
+    <ProjectReference Include="..\ScriptManager.Agent\ScriptManager.Agent.csproj" ReferenceOutputAssembly="false"
+                      OutputItemType="ChildSessionAgentAssembly" SkipGetTargetFrameworkProperties="true" />
   </ItemGroup>
 
-  <Target Name="CopyChildSessionAgent" AfterTargets="Build">
+  <Target Name="CopyChildSessionAgent" AfterTargets="Build" Condition="'@(ChildSessionAgentAssembly)' != ''">
+    <!-- Follow this build's project reference, including custom output paths. A previous
+         RID build or publish beneath that directory is a separate deployment. -->
     <PropertyGroup>
-      <AgentOutputDir>$(MSBuildProjectDirectory)\..\ScriptManager.Agent\bin\$(Configuration)\net10.0-windows10.0.19041.0\</AgentOutputDir>
+      <AgentOutputDir>@(ChildSessionAgentAssembly->'%(RootDir)%(Directory)')</AgentOutputDir>
     </PropertyGroup>
     <ItemGroup>
-      <AgentFiles Include="$(AgentOutputDir)**\*.*" />
+      <AgentFiles Include="$(AgentOutputDir)**\*.*" Exclude="$(AgentOutputDir)win-*\**;$(AgentOutputDir)publish\**" />
     </ItemGroup>
     <Copy SourceFiles="@(AgentFiles)" DestinationFolder="$(OutDir)agent\%(RecursiveDir)" SkipUnchangedFiles="true" />
   </Target>

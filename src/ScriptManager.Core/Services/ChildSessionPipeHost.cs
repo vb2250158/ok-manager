@@ -15,7 +15,31 @@ public sealed class ChildSessionPipeHost : IDisposable
 {
     private readonly LogHubService _logs;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<ScriptRunResult>> _pendingRuns = new(StringComparer.OrdinalIgnoreCase);
+    internal sealed class PendingRun
+    {
+        private readonly TaskCompletionSource<ScriptRunResult> _result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<ScriptRunResult> Task => _result.Task;
+        public bool Started { get; set; }
+        public DateTimeOffset? StartedAt { get; set; }
+        private int _stopping;
+
+        public async Task LimitStopAsync(string id, TimeSpan grace)
+        {
+            if (Interlocked.Exchange(ref _stopping, 1) != 0) return;
+            try { await Task.WaitAsync(grace).ConfigureAwait(false); }
+            catch (TimeoutException)
+            {
+                // Keep only this ID registered until its exit or disconnect, so a late reply cannot finish a retry.
+                Complete(new ScriptRunResult(id, -1, true, "子会话尚未确认停止，保留该项并继续队列。"));
+            }
+        }
+        public void Complete(ScriptRunResult result) => _result.TrySetResult(result with
+            { PreflightFailed = !Started, AssistantStartedAt = StartedAt });
+    }
+
+    private readonly ConcurrentDictionary<string, PendingRun> _pendingRuns = new(StringComparer.OrdinalIgnoreCase);
+    private TaskCompletionSource<bool> _officialLauncherSupport = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _pendingClose = new();
     private readonly ConcurrentDictionary<string, RunCapture> _captures = new(StringComparer.OrdinalIgnoreCase);
 
     private NamedPipeServerStream? _server;
@@ -58,6 +82,7 @@ public sealed class ChildSessionPipeHost : IDisposable
         StopListening();
 
         PipeName = pipeName;
+        _officialLauncherSupport = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _sessionCts = new CancellationTokenSource();
         _connectedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -116,21 +141,26 @@ public sealed class ChildSessionPipeHost : IDisposable
         string workingDirectory,
         CancellationToken cancellationToken = default,
         RunCapture? capture = null,
-        IReadOnlyDictionary<string, string>? environmentVariables = null)
+        IReadOnlyDictionary<string, string>? environmentVariables = null,
+        OfficialLauncherProfile? officialLauncher = null)
     {
         if (!IsAgentConnected)
         {
-            return new ScriptRunResult(manifest.Id, -1, false, "Child Session runner agent is not connected.");
+            return new ScriptRunResult(manifest.Id, -1, false, "Child Session runner agent is not connected.") { PreflightFailed = true };
         }
 
-        var tcs = new TaskCompletionSource<ScriptRunResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = new PendingRun();
         if (!_pendingRuns.TryAdd(manifest.Id, tcs))
         {
-            return new ScriptRunResult(manifest.Id, -1, false, $"Script '{manifest.Id}' is already running in Child Session.");
+            return new ScriptRunResult(manifest.Id, -1, false, $"Script '{manifest.Id}' is already running in Child Session.") { PreflightFailed = true };
         }
 
         try
         {
+            // Older agents ignore unknown payload fields. Do not send a launch they might run without its preflight.
+            if (officialLauncher != null &&
+                !await _officialLauncherSupport.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false))
+                throw new InvalidOperationException("子会话代理不支持官方启动器，请更新代理并重新连接。");
             if (capture is not null)
             {
                 // The agent captures inside the child session and saves the files where the host can read them.
@@ -146,11 +176,12 @@ public sealed class ChildSessionPipeHost : IDisposable
                 ScriptId = manifest.Id,
                 Executable = executablePath,
                 Arguments = arguments,
+                OfficialLauncher = officialLauncher,
                 WorkingDirectory = workingDirectory,
                 EnvironmentVariables = environmentVariables is { Count: > 0 }
                     ? new Dictionary<string, string>(environmentVariables, StringComparer.OrdinalIgnoreCase)
                     : null,
-                OutputEncoding = manifest.OutputEncoding,
+                OutputEncoding = officialLauncher == null ? manifest.OutputEncoding : "utf-8",
                 RequiresAdmin = manifest.RequiresAdmin,
                 CaptureDirectory = capture?.FramesDirectory,
                 CaptureIntervalMs = capture is null ? 0 : (int)capture.Interval.TotalMilliseconds,
@@ -170,7 +201,8 @@ public sealed class ChildSessionPipeHost : IDisposable
         catch (Exception ex)
         {
             _pendingRuns.TryRemove(manifest.Id, out _);
-            return new ScriptRunResult(manifest.Id, -1, false, ex.Message);
+            return new ScriptRunResult(manifest.Id, -1, cancellationToken.IsCancellationRequested, ex.Message)
+                { PreflightFailed = !tcs.Started, AssistantStartedAt = tcs.StartedAt };
         }
         finally
         {
@@ -182,8 +214,28 @@ public sealed class ChildSessionPipeHost : IDisposable
     public bool IsScriptRunning(string scriptId) => _pendingRuns.ContainsKey(scriptId);
     public bool HasRunningScripts => !_pendingRuns.IsEmpty;
 
+    private async Task<string> CloseClaimedClientAsync(string id, string ticket, CancellationToken token)
+    {
+        var response = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_pendingClose.TryAdd(ticket, response)) return "已发送关窗请求。";
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            await SendAsync(new AgentMessage
+            {
+                Type = AgentMessageType.CloseClaimedClient, ScriptId = id, RequestId = ticket,
+                CloseBefore = DateTimeOffset.UtcNow.AddSeconds(1)
+            }, timeout.Token).ConfigureAwait(false);
+            return await response.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+        }
+        finally { _pendingClose.TryRemove(ticket, out _); }
+    }
+
     public async Task StopScriptAsync(string scriptId, CancellationToken cancellationToken = default)
     {
+        if (_pendingRuns.TryGetValue(scriptId, out var pending))
+            _ = pending.LimitStopAsync(scriptId, TimeSpan.FromSeconds(6));
         if (!IsAgentConnected) return;
         await SendAsync(new AgentMessage
         {
@@ -194,6 +246,8 @@ public sealed class ChildSessionPipeHost : IDisposable
 
     public async Task StopAllScriptsAsync(CancellationToken cancellationToken = default)
     {
+        foreach (var (id, pending) in _pendingRuns)
+            _ = pending.LimitStopAsync(id, TimeSpan.FromSeconds(6));
         if (!IsAgentConnected) return;
         await SendAsync(new AgentMessage { Type = AgentMessageType.StopAll }, cancellationToken).ConfigureAwait(false);
     }
@@ -380,6 +434,7 @@ public sealed class ChildSessionPipeHost : IDisposable
         finally
         {
             _connectedTcs?.TrySetResult(false);
+            _officialLauncherSupport.TrySetResult(false);
             AgentPid = null;
             AgentSessionId = null;
 
@@ -387,7 +442,7 @@ public sealed class ChildSessionPipeHost : IDisposable
             {
                 if (_pendingRuns.TryRemove(kv.Key, out var tcs))
                 {
-                    tcs.TrySetResult(new ScriptRunResult(kv.Key, -1, WasCancelled: true, ErrorMessage: "Child Session agent disconnected."));
+                    tcs.Complete(new ScriptRunResult(kv.Key, -1, WasCancelled: true, ErrorMessage: "Child Session agent disconnected."));
                 }
             }
 
@@ -400,6 +455,7 @@ public sealed class ChildSessionPipeHost : IDisposable
         switch (msg.Type)
         {
             case AgentMessageType.Pong:
+                _officialLauncherSupport.TrySetResult(msg.SupportsOfficialLauncher == true);
                 var isFirstPong = AgentPid is null;
                 AgentPid = msg.AgentPid;
                 AgentSessionId = msg.SessionId;
@@ -440,6 +496,11 @@ public sealed class ChildSessionPipeHost : IDisposable
                 break;
 
             case AgentMessageType.ScriptStarted:
+                if (msg.ScriptId is not null && _pendingRuns.TryGetValue(msg.ScriptId, out var pending))
+                {
+                    pending.Started = true;
+                    pending.StartedAt = msg.AssistantStartedAt;
+                }
                 if (msg.ScriptId is not null && _captures.TryGetValue(msg.ScriptId, out var started))
                     started.OnStarted?.Invoke();
                 _logs.LogInfo(msg.ScriptId ?? "child-session", msg.Message ?? "Started in Child Session.", "ChildAgent");
@@ -449,12 +510,18 @@ public sealed class ChildSessionPipeHost : IDisposable
                 if (!string.IsNullOrWhiteSpace(msg.ScriptId) &&
                     _pendingRuns.TryRemove(msg.ScriptId, out var tcs))
                 {
-                    tcs.TrySetResult(new ScriptRunResult(
-                        msg.ScriptId,
-                        msg.ExitCode,
-                        msg.WasCancelled,
-                        msg.Message));
+                    tcs.Complete(new ScriptRunResult(msg.ScriptId, msg.ExitCode, msg.WasCancelled, msg.Message)
+                    {
+                        ClientIdle = msg.ClientIdle == true,
+                        RequestClose = msg.RequestId is { } ticket
+                            ? token => CloseClaimedClientAsync(msg.ScriptId, ticket, token) : null
+                    });
                 }
+                break;
+
+            case AgentMessageType.ClientCloseResult:
+                if (msg.RequestId != null && _pendingClose.TryGetValue(msg.RequestId, out var response))
+                    response.TrySetResult(msg.Message ?? "未确认游戏窗口关闭。");
                 break;
 
             case AgentMessageType.Frame:
@@ -479,7 +546,7 @@ public sealed class ChildSessionPipeHost : IDisposable
                 if (!string.IsNullOrWhiteSpace(msg.ScriptId) &&
                     _pendingRuns.TryRemove(msg.ScriptId, out var errTcs))
                 {
-                    errTcs.TrySetResult(new ScriptRunResult(msg.ScriptId, -1, false, msg.Message));
+                    errTcs.Complete(new ScriptRunResult(msg.ScriptId, -1, false, msg.Message));
                 }
                 break;
         }
@@ -487,6 +554,7 @@ public sealed class ChildSessionPipeHost : IDisposable
 
     public void StopListening()
     {
+        _officialLauncherSupport.TrySetResult(false);
         try { _sessionCts?.Cancel(); } catch { }
         try { _writer?.Dispose(); } catch { }
         try { _reader?.Dispose(); } catch { }

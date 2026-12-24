@@ -356,9 +356,9 @@ public sealed class ChildSessionController : IChildSessionController, IDisposabl
             {
                 await ConnectInternalAsync(showPreview: false, cancellationToken).ConfigureAwait(false);
             }
-            catch (BlankPasswordBlockedException) when (BlankPasswordConsentHandler is not null)
+            catch (BlankPasswordBlockedException) when (!IsAutomaticQueue && BlankPasswordConsentHandler is not null)
             {
-                // Passwordless account: ask right away instead of failing the run with a warning.
+                // Only an interactive run can ask for permission to change the logon policy.
                 if (!await BlankPasswordConsentHandler().ConfigureAwait(false))
                     throw;
                 await ConnectInternalAsync(showPreview: false, cancellationToken).ConfigureAwait(false);

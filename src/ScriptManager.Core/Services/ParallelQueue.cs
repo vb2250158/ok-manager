@@ -5,6 +5,21 @@ namespace ScriptManager.Core.Services;
 /// <summary>Dispatches whole projects, keeping each project's targets and timeout together.</summary>
 public static class ParallelQueue
 {
+    /// <summary>One failure boundary for manual serial, parallel and single-project runs.</summary>
+    public static async Task RunManualProjectAsync(PlannedProject project, ISet<string> visited,
+        Func<Task> run, Action<PlannedProject, Exception> projectFailed, CancellationToken ct)
+    {
+        // Claim synchronously, including when a preflight fails before the first await.
+        if (ct.IsCancellationRequested || !visited.Add(project.Id)) return;
+        try { await run(); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The outer cancellation pass records unstarted projects exactly once.
+            visited.Remove(project.Id);
+        }
+        catch (Exception error) { projectFailed(project, error); }
+    }
+
     public static QueueEnvironment RequiredEnvironments(IEnumerable<ExecutionTarget> targets)
     {
         var result = QueueEnvironment.None;

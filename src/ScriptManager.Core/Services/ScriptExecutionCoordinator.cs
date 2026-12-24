@@ -37,14 +37,14 @@ public sealed class ScriptExecutionCoordinator
         {
             var err = $"脚本「{manifest.Name}」不支持在子会话中运行。";
             _logs.LogError(manifest.Id, err, "调度器");
-            return new ScriptRunResult(manifest.Id, -1, false, err);
+            return new ScriptRunResult(manifest.Id, -1, false, err) { PreflightFailed = true };
         }
 
         if (!_runners.TryGetValue(mode, out var runner))
         {
             var err = $"未注册「{mode}」模式对应的执行器。";
             _logs.LogError(manifest.Id, err, "调度器");
-            return new ScriptRunResult(manifest.Id, -1, false, err);
+            return new ScriptRunResult(manifest.Id, -1, false, err) { PreflightFailed = true };
         }
 
         var monitor = StartMonitor(manifest, mode, argumentsOverride);
@@ -84,7 +84,7 @@ public sealed class ScriptExecutionCoordinator
                 result = result with { ExitCode = result.ExitCode == 0 ? -1 : result.ExitCode, WasCancelled = false, ErrorMessage = error };
             }
         }
-        else if (completion is { Token.IsCancellationRequested: true } && result.WasCancelled &&
+        else if (!result.PreflightFailed && completion is { Token.IsCancellationRequested: true } && result.WasCancelled &&
                  !cancellationToken.IsCancellationRequested)
         {
             _logs.LogInfo(manifest.Id, "已按完成标志结束脚本，本次运行视为成功。", "调度器");
@@ -212,7 +212,7 @@ public sealed class ScriptExecutionCoordinator
 
         try
         {
-            var launch = _paths.ResolveLaunch(manifest, argumentsOverride);
+            var launch = _paths.ResolveSessionLaunch(manifest, argumentsOverride);
             var command = $"\"{launch.ExecutablePath}\" {launch.DisplayArguments}".TrimEnd();
             var dir = RunMonitor.NewReportDirectory(_paths, manifest.Id, DateTimeOffset.Now);
             return new RunMonitor(manifest, mode, command, dir, options, _logs, _paths.ResolveInstallDirectory(manifest));
@@ -234,10 +234,19 @@ public sealed class ScriptExecutionCoordinator
             _logs.LogInfo(manifest.Id, $"运行报告（{summary}）: {path}", RunMonitor.LogSource);
             if (_reportOptions?.Invoke() is { } options)
             {
-                RunMonitor.PruneOldReports(_paths!, manifest.Id, options.KeepReports);
-                RunMonitor.DeleteExpiredReports(_paths!, maxAge: TimeSpan.FromDays(options.RetentionDays));
+                try
+                {
+                    RunMonitor.PruneOldReports(_paths!, manifest.Id, options.KeepReports);
+                    RunMonitor.DeleteExpiredReports(_paths!, maxAge: TimeSpan.FromDays(options.RetentionDays));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // A busy or inaccessible older run must not orphan the report just written.
+                    _logs.LogWarning(manifest.Id, $"清理旧运行报告失败: {ex.Message}", RunMonitor.LogSource);
+                }
             }
-            return result with { ReportPath = path, IssueCount = issues.Count };
+            _ = RunVideoExporter.Shared.ScheduleAsync(_paths!, path, monitor.ReportId, manifest.Id, _logs);
+            return result with { ReportPath = path, ReportId = monitor.ReportId, IssueCount = issues.Count };
         }
         catch (Exception ex)
         {

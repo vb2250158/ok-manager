@@ -355,13 +355,20 @@ internal static partial class Translations
         ["Reports_QueueRun"] = "队列运行",
         ["Reports_SingleRun"] = "单项运行",
         ["Reports_QueueRunTitle"] = "队列运行 · {0} 个项目",
-        ["Reports_OutcomeSucceeded"] = "已完成",
+        ["Reports_OutcomeSucceeded"] = "执行完成",
         ["Reports_OutcomePartialFailed"] = "部分失败",
         ["Reports_OutcomeFailed"] = "失败",
         ["Reports_OutcomeCancelled"] = "已停止",
-        ["Reports_ItemSucceeded"] = "成功",
-        ["Reports_ItemFailed"] = "失败",
-        ["Reports_ItemCancelled"] = "已取消",
+        ["Reports_ItemSucceeded"] = "脚本成功",
+        ["Reports_ItemFailed"] = "执行失败",
+        ["Reports_ItemCancelled"] = "执行已取消",
+        ["Reports_GameDayAttempt"] = "游戏日 {0} · 第 {1} 次尝试",
+        ["Reports_ClaimVerified"] = "本次已核实领取每日奖励",
+        ["Reports_ClaimUnverified"] = "每日奖励领取未确认",
+        ["Reports_ClaimAccountUnknown"] = "账号未确认，领奖待核实",
+        ["Reports_ClaimOutsideDailyTask"] = "此任务未配置每日核验",
+        ["Reports_ClaimUnchecked"] = "未核验领奖",
+        ["Reports_Unavailable"] = "报告不可用",
         ["Reports_IssueFound"] = "发现 {0} 个问题",
         ["Reports_NoIssues"] = "无问题",
         ["Reports_DayRuns"] = "{0} 次运行",
@@ -677,6 +684,10 @@ internal static partial class Translations
         ["Main_ExecFailed"] = "执行失败。",
         ["Main_QueueTimeoutMsg"] = "运行超过 {0} 分钟，已终止并跳过。",
         ["Main_QueueStopped"] = "队列已停止。",
+        ["Main_QueueFilteredTarget"] = "按本次命令行条件跳过 {0}。",
+        ["Main_QueueFilteredCount"] = "本次按条件跳过 {0} 个目标。",
+        ["Reports_Incomplete"] = "未结束",
+        ["Reports_CheckpointSummary"] = "已保存 {0} 个目标的记录，尚无整轮结果。",
         ["Main_QueueAllDone"] = "队列已全部执行完成。",
         ["Main_QueuePartialFailed"] = "队列执行完成，部分项目失败。",
         ["Main_QueueStopping"] = "正在停止当前队列任务...",

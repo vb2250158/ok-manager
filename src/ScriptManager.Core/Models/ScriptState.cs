@@ -165,6 +165,7 @@ public sealed class AppState : IJsonOnDeserialized
     // Daily plans remember any complete success, even if a later attempt failed.
     public List<string> ClearedSuccessfulProjects { get; set; } = [];
     public List<CompletedQueueTask> ClearedQueueTasks { get; set; } = [];
+    public List<ClearedAttempt> ClearedAttempts { get; set; } = [];
 
 
     /// <summary>Seconds between run report screenshots.</summary>
@@ -254,6 +255,7 @@ public sealed class AppState : IJsonOnDeserialized
         ClearedProgressAt = source.ClearedProgressAt;
         ClearedSuccessfulProjects = [.. source.ClearedSuccessfulProjects];
         ClearedQueueTasks = [.. source.ClearedQueueTasks];
+        ClearedAttempts = [.. source.ClearedAttempts ?? []];
         RunReportIntervalSeconds = source.RunReportIntervalSeconds;
         RunReportStuckMinutes = source.RunReportStuckMinutes;
         DailyResetHour = Math.Clamp(source.DailyResetHour, 0, 23);

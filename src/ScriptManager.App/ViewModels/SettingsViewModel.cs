@@ -108,7 +108,7 @@ public partial class SettingsViewModel : ViewModelBase
         new ThemeOption("Light", Loc.Get("Settings_ThemeLight"))
     };
 
-    private static IReadOnlyList<NumberOption> BuildReportIntervals() => new[] { 5, 10, 15, 30, 60 }
+    private static IReadOnlyList<NumberOption> BuildReportIntervals() => new[] { 3, 5, 10, 15, 30, 60 }
         .Select(s => new NumberOption(s, Loc.Format("Settings_EveryNSeconds", s))).ToArray();
 
     private static IReadOnlyList<NumberOption> BuildStuckMinuteOptions() => new[] { 2, 3, 5, 10, 15, 30 }

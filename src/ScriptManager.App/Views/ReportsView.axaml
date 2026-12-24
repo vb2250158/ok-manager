@@ -5,6 +5,15 @@
              x:Class="ScriptManager.App.Views.ReportsView"
              x:DataType="vm:ReportsViewModel">
 
+    <UserControl.Styles>
+        <Style Selector="Button.item-report">
+            <Setter Property="Content" Value="{Binding [Reports_ViewReport], Source={x:Static loc:Loc.Instance}}" />
+        </Style>
+        <Style Selector="Button.item-report:disabled">
+            <Setter Property="Content" Value="{Binding [Reports_Unavailable], Source={x:Static loc:Loc.Instance}}" />
+        </Style>
+    </UserControl.Styles>
+
     <DockPanel LastChildFill="True" Margin="24,20">
         <!-- 顶部栏 -->
         <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,16">
@@ -150,29 +159,23 @@
                                                                         <StackPanel Spacing="3" VerticalAlignment="Center">
                                                                             <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="4">
                                                                                 <Border Classes="badge status-pill"
-                                                                                        Classes.ok="{Binding IsSucceeded}"
                                                                                         Classes.err="{Binding IsFailed}"
-                                                                                        Classes.muted-pill="{Binding IsCancelled}"
                                                                                         VerticalAlignment="Center">
                                                                                     <TextBlock Text="{Binding StatusText}" FontSize="11" FontWeight="SemiBold" />
                                                                                 </Border>
                                                                                 <TextBlock Text="{Binding ScriptName}"
                                                                                            FontWeight="SemiBold"
+                                                                                           TextWrapping="Wrap"
                                                                                            VerticalAlignment="Center" />
                                                                                 <Border Classes="badge"
                                                                                         VerticalAlignment="Center"
                                                                                         IsVisible="{Binding HasTaskName}">
-                                                                                    <TextBlock Text="{Binding TaskName}" FontSize="11" />
+                                                                                    <TextBlock Text="{Binding TaskName}" FontSize="11" TextWrapping="Wrap" />
                                                                                 </Border>
                                                                                 <TextBlock Text="{Binding TargetName}"
                                                                                            Classes="muted"
                                                                                            VerticalAlignment="Center" />
-                                                                                <TextBlock Text="·" Classes="muted" VerticalAlignment="Center" />
-                                                                                <TextBlock Text="{Binding TimeRangeText}"
-                                                                                           Classes="muted"
-                                                                                           VerticalAlignment="Center" />
-                                                                                <TextBlock Text="·" Classes="muted" VerticalAlignment="Center" />
-                                                                                <TextBlock Text="{Binding DurationText}"
+                                                                                <TextBlock Text="{Binding TimingText}"
                                                                                            Classes="muted"
                                                                                            VerticalAlignment="Center" />
                                                                                 <Border Classes="badge status-pill warn"
@@ -180,6 +183,19 @@
                                                                                         IsVisible="{Binding HasIssues}">
                                                                                     <TextBlock Text="{Binding IssueBadgeText}" FontSize="11" FontWeight="SemiBold" />
                                                                                 </Border>
+                                                                            </WrapPanel>
+
+                                                                            <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="4">
+                                                                                <Border Classes="badge status-pill"
+                                                                                        Classes.ok="{Binding IsClaimed}"
+                                                                                        Classes.warn="{Binding IsClaimUnverified}"
+                                                                                        VerticalAlignment="Center">
+                                                                                    <TextBlock Text="{Binding ClaimText}" FontSize="11" FontWeight="SemiBold" />
+                                                                                </Border>
+                                                                                <TextBlock Text="{Binding AttemptText}"
+                                                                                           IsVisible="{Binding AttemptText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                                                                           Classes="muted"
+                                                                                           VerticalAlignment="Center" />
                                                                             </WrapPanel>
 
                                                                             <TextBlock Text="{Binding ErrorMessage}"
@@ -190,7 +206,7 @@
                                                                         </StackPanel>
 
                                                                         <Button Grid.Column="1"
-                                                                                Content="{Binding [Reports_ViewReport], Source={x:Static loc:Loc.Instance}}"
+                                                                                Classes="item-report"
                                                                                 VerticalAlignment="Center"
                                                                                 IsEnabled="{Binding HasReport}"
                                                                                 Command="{Binding $parent[UserControl].((vm:ReportsViewModel)DataContext).OpenItemReportCommand}"

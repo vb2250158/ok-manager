@@ -9,7 +9,32 @@ Click "Start Queue" to run the queued projects in card order. Selections persist
 - **In queue** controls the manual queue. Task plans keep their own project selections. With the switch off, you can still choose tasks and targets. Changes save automatically.
 - Queued projects always stay at the top of the list; drag cards to reorder them within their group.
 
+### Rerun or filter the manual queue
+
+Choose one PowerShell command in the installation directory. Filters apply only to that request.
+
+```powershell
+.\ScriptManager.App.exe --run-queue
+.\ScriptManager.App.exe --run-queue --skip-if-ran 2
+.\ScriptManager.App.exe --run-queue --skip-if-done
+```
+
+- Reruns are allowed by default. Counts are separate for each project, task, target, account and logical day. The local `ResetHour` in `custom/claim-profiles/<project-id>.json` can override the global reset hour. Both use PC local time.
+- `--skip-if-ran N` skips at N attempts, where N is a positive integer. Run task and queue runs count once per attempt and target, including failures and cancellations after dispatch. Opening the UI, preflight failures and skipped targets do not count. Cleaning reports preserves today's counts.
+- `--skip-if-done` rechecks account identity, daily task, post-claim game screenshot and replay from the same run. Missing evidence, crossing a reset, an exit code of zero, cached success or cleaned reports cannot prove a claim. Combining both filters skips on either condition. Use only `--skip-if-done` when verified claims are required.
+- A binding selects the intended account. Neither filter uses unknown identities, unseparated account rotations or legacy history without a verifiable scope to skip. The plan page's project-success filter remains independent.
+
+Check `AttemptId`, `TargetKey`, `AccountKey`, `GameDay` and `RunCount` in `Items` under `logs/reports/history.json`. Process status is separate from the verification snapshot in `Completed`, `ScreenshotMatched` and `ClaimReason`. Next to the HTML file in `ReportPath`, review `evidence.json`, `replay.html` and `frames/<PostClaimFile>`. A skip appears in the queue log without creating a run report.
+
+`StartedAt` includes launcher checks and updates. `AssistantStartedAt` is the helper's actual start time. For a 05:00 reset, an update beginning at 04:59 and a helper starting at 05:01 count on the new day. If the helper runs across a reset, the attempt stays on its start day and cannot certify a claim. New runs without a valid start receipt do not increase the count.
+
+The manager saves progress in the background after each target. If the app exits mid-run, reopen Run Reports to see the last saved targets. `IsIncomplete=true` means the final outcome is unknown. Later writes update the same entry `Id`, so attempts are counted only once.
+
+Invalid filters return `2`. When a manager is already open, `0` acknowledges delivery only. A busy or empty queue cannot start another run. Queue commands leave the existing manager window in the background. On `1`, check the running version and logs for a missing or incompatible acknowledgement. A fresh launch stays open. Exit codes never confirm a reward. Always invoke a version that supports these options, as older executables may ignore unknown arguments.
+
 ### March 7th Assistant
+
+This fork's [official launcher mode (Chinese)](../official-launcher.md) supports only the single account currently signed in on the local PC client. Choose the currently logged-in account. Explicit account selection, rotation and other options that pass `--account` are unsupported in this mode. The following describes the upstream task and account settings.
 
 Use **Open UI** to complete first-run setup. Open the task dropdown on the project card to load the tasks supported by your installed version and connection mode through the [March 7th Assistant CLI](https://github.com/moesnow/March7thAssistant/blob/main/assets/docs/Agent.md). Choose the default full run or an individual task such as Daily Training. Manual and queued runs share your selection.
 
@@ -44,13 +69,15 @@ Select **Run task plans**, then **New plan**. Name and enable each plan separate
 - **Timeline** starts each row at the specified minute without waiting for earlier rows. For example, run OK-WW at 09:00, OK-AP and OK-NTE together at 11:00, and MAA and ALAS together at both 12:00 and 18:00.
 - **Sequence** starts the entire flow at each enabled time or with **Run now**. Reorder steps with the arrows. All tasks in a step run together. The next step waits for all of them to finish. Stopping the queue cancels subsequent steps.
 
-Switch on each new time after configuring it. Missed times are skipped, including when a manual queue or standalone run is busy. Plans can overlap. Tasks sharing a project or emulator instance run one at a time. Put scripts that need exclusive desktop input in separate steps.
+Switch on each new time after configuring it. Missed times are skipped, including when a manual queue or standalone run is busy. If only an update check is in progress, the manager checks again every 15 seconds within the scheduled minute and skips the slot if the last check is still busy. An exception in one project records a failure and later steps continue.
 
-Choose to run every time or skip projects that already succeeded on all targets in a queue since the daily reset. Manual starts ignore the daily limit. Existing groups migrate to sequences.
+Plans can overlap. Tasks sharing a project or emulator instance run one at a time. Official launcher tasks in the same Windows session also run one at a time. Put other scripts that need exclusive desktop input in separate steps. Automatic runs record Child Session logon or environment errors. Connect manually to review repair prompts.
+
+Choose to run every time or skip projects that already succeeded on all targets in a queue since the daily reset. The local project profile's `ResetHour` takes precedence over the global reset hour. It only determines which day a run belongs to. For a game that resets at 05:00, enable a slot at or after 05:00 to run after the reset. Queue success and reward verification are tracked separately. Manual starts ignore the daily limit. Existing groups migrate to sequences.
 
 All targets must succeed in the same attempt. For example, if one of two emulators fails at 08:00 and both succeed on retry at 12:00, the 18:00 slot skips the project. Partial successes from different attempts do not add up. The attempt start time determines the day. Restarting the manager or clearing reports preserves daily completion.
 
-Expand the settings below the plans for Windows startup, wake timers and power actions. Windows wake timers can wake a sleeping or hibernating computer. Scheduled power actions wait for the last active time of the day and all running tasks to finish.
+Expand the settings below the plans for Windows startup, wake timers and power actions. Windows wake timers can wake a sleeping or hibernating computer. Scheduled startup requires an enabled, unfired slot within the configured lead time or the current minute. Exiting after a run on the previous game day leaves the next morning's schedule active. Scheduled power actions wait for the last active time of the day and all running tasks to finish.
 
 ### Parallel execution
 

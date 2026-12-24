@@ -19,6 +19,13 @@ public enum RunHistoryItemStatus
     Cancelled
 }
 
+/// <summary>A dispatch is counted only once within this exact target and game day.</summary>
+public sealed record DailyAttemptScope(
+    string ScriptId, string? TaskName, string TargetKey, string? AccountKey, DateOnly GameDay, int ResetHour);
+
+/// <summary>Minimal count metadata preserved when the user cleans reports. No claim or file references.</summary>
+public sealed record ClearedAttempt(Guid AttemptId, DailyAttemptScope Scope);
+
 /// <summary>
 /// Persisted record of a single app (or target) execution within a queue run or standalone run.
 /// </summary>
@@ -35,6 +42,20 @@ public sealed class RunHistoryItem
     public string TargetName { get; set; } = string.Empty;
     public string? TaskName { get; set; }
     public string? March7thAccountKey { get; set; }
+    // AccountKey is a private, opaque target binding, never proof of a claim.
+    public string? AccountKey { get; set; }
+    public Guid? ReportId { get; set; }
+    public DateOnly? GameDay { get; set; }
+    public int? ResetHour { get; set; }
+    // Null for UI opens, preflight failures and legacy rows. Claim flags are
+    // observations at write time; --skip-if-done rechecks the report on disk.
+    public int? RunCount { get; set; }
+    public bool? Completed { get; set; }
+    public bool? ScreenshotMatched { get; set; }
+    public string? ClaimReason { get; set; }
+    public string? PostClaimFile { get; set; }
+    // StartedAt includes launcher checks and updates. Only this receipt dates actual helper execution.
+    public DateTimeOffset? AssistantStartedAt { get; set; }
     public DateTimeOffset StartedAt { get; set; }
     public DateTimeOffset EndedAt { get; set; }
     public RunHistoryItemStatus Status { get; set; }
@@ -52,6 +73,8 @@ public sealed class RunHistoryEntry
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public bool IsQueueRun { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsIncomplete { get; set; }
     public DateTimeOffset StartedAt { get; set; }
     public DateTimeOffset EndedAt { get; set; }
     public RunHistoryOutcome Outcome { get; set; }

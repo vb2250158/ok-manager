@@ -18,6 +18,7 @@ namespace ScriptManager.Agent;
 internal static class Program
 {
     private static readonly ConcurrentDictionary<string, ManagedScriptProcess> ActiveScripts = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, (string Ticket, OfficialLauncher.CloseRequest Request)> ClientWindows = new();
     private static readonly SemaphoreSlim WriteLock = new(1, 1);
     private static volatile IReadOnlyList<GameWindowFitRule> _syncedGameWindowRules = Array.Empty<GameWindowFitRule>();
     private static StreamWriter? _writer;
@@ -110,7 +111,12 @@ internal static class Program
                         break;
 
                     case AgentMessageType.StartScript:
-                        _ = Task.Run(() => StartScriptAsync(msg, cts.Token), cts.Token);
+                        // Register before reading a possible StopScript sent immediately after StartScript.
+                        _ = StartScriptAsync(msg, cts.Token);
+                        break;
+
+                    case AgentMessageType.CloseClaimedClient:
+                        _ = Task.Run(() => CloseClaimedClientAsync(msg, cts.Token), cts.Token);
                         break;
 
                     case AgentMessageType.StopScript:
@@ -218,6 +224,24 @@ internal static class Program
         return 0;
     }
 
+    private static async Task CloseClaimedClientAsync(AgentMessage message, CancellationToken token)
+    {
+        // Never accept PID/HWND arguments over the pipe. Only consume the agent's own, single-use ticket.
+        var status = "关窗请求已失效，保留现场。";
+        if (message.ScriptId is { } id && message.CloseBefore > DateTimeOffset.UtcNow &&
+            !ActiveScripts.ContainsKey(id) && ClientWindows.TryGetValue(id, out var owned) &&
+            message.RequestId == owned.Ticket && ClientWindows.TryRemove(new(id, owned)))
+        {
+            try { status = await owned.Request.CloseAsync(token).ConfigureAwait(false); }
+            catch (Exception) { status = "未确认原游戏窗口关闭，保留现场。"; }
+        }
+        await SendAsync(new AgentMessage
+        {
+            Type = AgentMessageType.ClientCloseResult, ScriptId = message.ScriptId,
+            RequestId = message.RequestId, Message = status
+        }, token).ConfigureAwait(false);
+    }
+
     internal static async Task StartScriptAsync(AgentMessage request, CancellationToken agentToken,
         Func<CancellationToken, Task<bool>>? waitForDesktop = null, Func<AgentMessage, Task>? send = null)
     {
@@ -262,6 +286,8 @@ internal static class Program
 
         // The host may immediately retry on receipt of ScriptExited. Release the
         // registration and resources before publishing that single terminal result.
+        ClientWindows.TryRemove(scriptId, out _);
+        await Task.Yield();
         var result = await RunRegisteredAsync(request, scriptId, executable, arguments, workingDir,
             managed, waitForDesktop, send).ConfigureAwait(false);
         await send(result).ConfigureAwait(false);
@@ -316,11 +342,15 @@ internal static class Program
                     psi.Environment[key] = value;
             }
 
+            var close = await OfficialLauncher.PrepareHelperAsync(scriptId, request.OfficialLauncher, psi, managed.Cts.Token)
+                .ConfigureAwait(false);
             var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
             managed.Process = process;
 
             process.OutputDataReceived += (_, e) =>
             {
+                managed.Recorder?.ObserveOutput(e.Data);
+                close?.ObserveOutput(e.Data);
                 if (e.Data is not null)
                 {
                     startup?.Observe(e.Data);
@@ -353,6 +383,7 @@ internal static class Program
 
             try
             {
+                managed.Cts.Token.ThrowIfCancellationRequested();
                 if (!process.Start())
                 {
                     return new AgentMessage
@@ -378,6 +409,7 @@ internal static class Program
                 };
             }
 
+            var startedAt = ScriptRunResult.ProcessStartedAt(process);
             try
             {
                 var job = new JobObject();
@@ -397,17 +429,18 @@ internal static class Program
             }
 
             try { process.StandardInput.Close(); } catch { }
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
 
             if (!string.IsNullOrWhiteSpace(request.CaptureDirectory))
             {
-                StartCapture(request, managed, process.Id);
+                StartCapture(request, managed, process.Id, request.OfficialLauncher is null ? null : psi);
             }
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
 
             await send(new AgentMessage
             {
                 Type = AgentMessageType.ScriptStarted,
+                AssistantStartedAt = startedAt,
                 ScriptId = scriptId,
                 Message = $"Started PID {process.Id} in Child Session #{Process.GetCurrentProcess().SessionId}."
             }).ConfigureAwait(false);
@@ -501,10 +534,14 @@ internal static class Program
                 watchCts.Cancel();
             }
 
+            var ticket = close != null && process.ExitCode == 0 ? Guid.NewGuid().ToString("N") : null;
+            if (ticket != null) ClientWindows[scriptId] = (ticket, close!);
             return new AgentMessage
             {
                 Type = AgentMessageType.ScriptExited,
                 ScriptId = scriptId,
+                RequestId = ticket,
+                ClientIdle = close?.Idle,
                 ExitCode = process.ExitCode,
                 WasCancelled = false
             };
@@ -539,7 +576,8 @@ internal static class Program
     }
 
     /// <summary>Screenshots the script's window and the game window in this session for the host's run report.</summary>
-    private static void StartCapture(AgentMessage request, ManagedScriptProcess managed, int rootProcessId)
+    private static void StartCapture(AgentMessage request, ManagedScriptProcess managed, int rootProcessId,
+        ProcessStartInfo? officialHelper)
     {
         var scriptId = request.ScriptId ?? "unknown";
         var game = new GameWindowSpec { Process = request.GameProcess, Title = request.GameTitle };
@@ -575,7 +613,7 @@ internal static class Program
                 LogLevel = LogLevelKind.Warning,
                 LogSource = RunMonitor.LogSource,
                 Message = warning
-            }));
+            }), officialHelper: officialHelper);
         managed.Recorder.Start();
     }
 
@@ -851,6 +889,7 @@ internal static class Program
         return SendAsync(new AgentMessage
         {
             Type = AgentMessageType.Pong,
+            SupportsOfficialLauncher = true,
             AgentPid = current.Id,
             SessionId = (uint)current.SessionId,
             IsElevated = ChildSessionEnvironmentService.IsAdministrator(),

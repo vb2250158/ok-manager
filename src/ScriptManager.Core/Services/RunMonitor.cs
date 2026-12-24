@@ -56,6 +56,7 @@ public sealed partial class RunMonitor : IDisposable
     private readonly MaaTaskProgress? _maaProgress;
     private DateTimeOffset? _lastOutputAt;
     private DateTimeOffset? _lastScreenActivityAt;
+    private int _lastCapture;
     private bool _finished;
 
     public RunMonitor(
@@ -71,6 +72,10 @@ public sealed partial class RunMonitor : IDisposable
         Mode = mode;
         Command = command;
         ReportDirectory = reportDirectory;
+        var reportFolder = Path.GetFileName(Path.TrimEndingDirectorySeparator(reportDirectory));
+        if (reportFolder.Length > 49 && reportFolder[^16] == '-' && reportFolder[^49] == '~' &&
+            Guid.TryParseExact(reportFolder.AsSpan().Slice(reportFolder.Length - 48, 32), "N", out var reportId))
+            ReportId = reportId;
         _options = options;
         _logs = logs;
         StartedAt = DateTimeOffset.Now;
@@ -97,6 +102,7 @@ public sealed partial class RunMonitor : IDisposable
     public ExecutionSessionMode Mode { get; }
     public string Command { get; }
     public string ReportDirectory { get; }
+    public Guid ReportId { get; } = Guid.NewGuid();
     public DateTimeOffset StartedAt { get; }
     public RunCapture Capture { get; }
 
@@ -173,6 +179,8 @@ public sealed partial class RunMonitor : IDisposable
         lock (_gate)
         {
             if (_finished) return;
+            _lastCapture = Math.Max(_lastCapture, frame.Sequence);
+            if (frame.Kind == RunFrameKinds.Gap) return;
             _frames.Add(frame);
 
             // Judge "stuck" on the game when it is captured, else on the project's own window.
@@ -302,14 +310,14 @@ public sealed partial class RunMonitor : IDisposable
                 issue.End = endedAt;
             }
 
-            if (!result.WasCancelled && (result.ExitCode != 0 || result.ErrorMessage is not null))
+            if (result.GetHistoryStatus() == RunHistoryItemStatus.Failed)
             {
                 _issues.Add(new RunIssue
                 {
                     Kind = RunIssueKind.Failed,
                     Start = endedAt,
                     End = endedAt,
-                    Message = result.ErrorMessage ?? $"退出码 {result.ExitCode}"
+                    Message = result.ErrorMessage ?? (result.TimedOut ? "运行超时" : $"退出码 {result.ExitCode}")
                 });
             }
 
@@ -323,17 +331,20 @@ public sealed partial class RunMonitor : IDisposable
         var kept = _options.KeepAllFrames
             ? frames.Select(f => f.Sequence).ToHashSet()
             : SelectFramesToKeep(frames, issues, StartedAt, endedAt, result.WasCancelled, _options.Interval);
-        DeleteUnkeptFrames(frames, kept);
+        // Discard only the recorder's own numbered files. A bad pipe message must not delete a file
+        // outside this attempt, even when the caller explicitly opted into thinning.
+        if (!_options.KeepAllFrames)
+            DeleteUnkeptFrames(frames, kept);
 
         var report = new RunReport(
             Manifest, Mode, Command, StartedAt, endedAt, result,
-            frames.Where(f => kept.Contains(f.Sequence)).ToList(), issues, lines);
-        var path = Path.Combine(ReportDirectory, "report.html");
-        Directory.CreateDirectory(ReportDirectory);
-        File.WriteAllText(path, RunReportWriter.Render(report), new System.Text.UTF8Encoding(false));
-        if (_options.SaveReplay)
-            RunEvidenceWriter.Write(report, ReportDirectory);
-        return path;
+            frames.Where(f => kept.Contains(f.Sequence)).ToList(), issues, lines)
+        {
+            ReportId = ReportId,
+            CaptureCount = _lastCapture,
+            OmittedFrameCount = frames.Select(f => f.Sequence).Distinct().Count() - kept.Count
+        };
+        return RunEvidenceWriter.WriteReport(report, ReportDirectory, _options.SaveReplay);
     }
 
     /// <summary>
@@ -413,13 +424,25 @@ public sealed partial class RunMonitor : IDisposable
     {
         foreach (var frame in frames.Where(f => !keep.Contains(f.Sequence)))
         {
-            try { File.Delete(Path.Combine(Capture.FramesDirectory, frame.FileName)); } catch { }
+            if (RunEvidenceWriter.TryFramePath(ReportDirectory, frame, out var path))
+                try { File.Delete(path); } catch { }
         }
     }
 
-    /// <summary>Report folder for a run starting now: logs/reports/&lt;id&gt;-&lt;yyyyMMdd-HHmmss&gt;.</summary>
+    /// <summary>Keep the legacy timestamp suffix for history, export and retention. Same-second retries are distinct.</summary>
     public static string NewReportDirectory(AppPaths paths, string scriptId, DateTimeOffset startedAt)
-        => Path.Combine(ReportsRoot(paths), $"{scriptId}-{startedAt.ToLocalTime():yyyyMMdd-HHmmss}");
+    {
+        if (string.IsNullOrWhiteSpace(scriptId) || scriptId.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new ArgumentException("Invalid script ID.", nameof(scriptId));
+        return Path.Combine(ReportsRoot(paths), $"{scriptId}~{Guid.NewGuid():N}-{startedAt.ToLocalTime():yyyyMMdd-HHmmss}");
+    }
+
+    internal static string ReportScriptId(string folderName)
+    {
+        var owner = folderName[..^16];
+        return owner.Length > 33 && owner[^33] == '~' && Guid.TryParseExact(owner.AsSpan()[^32..], "N", out _)
+            ? owner[..^33] : owner;
+    }
 
     public static string ReportsRoot(AppPaths paths) => Path.Combine(paths.LogsDirectory, "reports");
 
@@ -454,16 +477,17 @@ public sealed partial class RunMonitor : IDisposable
     {
         var root = ReportsRoot(paths);
         if (!Directory.Exists(root)) return;
-        var prefix = scriptId + "-";
         var old = Directory.EnumerateDirectories(root)
             .Where(d =>
             {
                 var name = Path.GetFileName(d);
-                // <id>-yyyyMMdd-HHmmss: avoid matching another id that starts with this one.
-                return name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                       && name.Length == prefix.Length + 15;
+                return name.Length > 16 && name[^16] == '-' &&
+                       DateTime.TryParseExact(name[^15..], "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture,
+                           DateTimeStyles.None, out _) &&
+                       ReportScriptId(name).Equals(scriptId, StringComparison.OrdinalIgnoreCase);
             })
-            .OrderByDescending(d => Path.GetFileName(d), StringComparer.Ordinal)
+            .OrderByDescending(d => d[^15..], StringComparer.Ordinal)
+            .ThenByDescending(Directory.GetLastWriteTimeUtc)
             .Skip(Math.Max(1, keep));
         foreach (var dir in old)
         {
@@ -488,4 +512,9 @@ public sealed record RunReport(
     ScriptRunResult Result,
     IReadOnlyList<RunFrame> Frames,
     IReadOnlyList<RunIssue> Issues,
-    IReadOnlyList<LogEntry> LogLines);
+    IReadOnlyList<LogEntry> LogLines)
+{
+    public Guid ReportId { get; init; } = Guid.NewGuid();
+    public int CaptureCount { get; init; }
+    public int OmittedFrameCount { get; init; }
+}

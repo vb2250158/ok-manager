@@ -103,7 +103,7 @@ public static class GameGpuPreferenceService
         }
     }
 
-    private static string? QueryImagePath(int pid)
+    internal static string? QueryImagePath(int pid)
     {
         const uint processQueryLimitedInformation = 0x1000;
         var handle = OpenProcess(processQueryLimitedInformation, false, (uint)pid);

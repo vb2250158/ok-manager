@@ -2,10 +2,31 @@ using ScriptManager.Core.Models;
 
 namespace ScriptManager.Core.Services;
 
+public enum ScheduledAvailability { Ready, CheckingUpdate, Busy }
+
 /// <summary>Plans triggered in the same local minute share a queue and cancellation token.</summary>
 public sealed record ScheduledBatch(DateTime Slot, IReadOnlyList<ScheduleGroup> Groups)
 {
     public string Names => string.Join(" · ", Groups.Select(g => g.Name).Distinct());
+
+    public ScheduledAvailability Availability(DateTime now, bool queueBusy, IEnumerable<ScriptRunState> scripts)
+    {
+        if (queueBusy) return ScheduledAvailability.Busy;
+        var checking = false;
+        foreach (var state in scripts)
+        {
+            if (state == ScriptRunState.CheckingUpdate) checking = true;
+            else if (state is not (ScriptRunState.Idle or ScriptRunState.Error)) return ScheduledAvailability.Busy;
+        }
+        if (!checking) return ScheduledAvailability.Ready;
+        // Only a metadata check may yield to another poll in this same minute.
+        return now + GroupSchedulePlanner.PollInterval < Slot.AddMinutes(1)
+            ? ScheduledAvailability.CheckingUpdate : ScheduledAvailability.Busy;
+    }
+
+    internal static bool IsDue(ScheduledRunTime time, DateTime slot) =>
+        time.ActiveTimeOfDay == slot.TimeOfDay && time.Days.Contains(slot.DayOfWeek) &&
+        time.LastFiredSlot != ScheduledRunPlanner.FormatSlot(slot);
 
     public IReadOnlyList<PlanFlow> BuildFlows(Func<string, bool> completedToday, Func<string, bool> available)
     {
@@ -18,8 +39,7 @@ public sealed record ScheduledBatch(DateTime Slot, IReadOnlyList<ScheduleGroup> 
             IEnumerable<PlanTasks> steps = plan.Mode switch
             {
                 PlanMode.Sequence => plan.Steps,
-                PlanMode.Timeline => plan.ActiveTimes().Where(t => t.ActiveTimeOfDay == Slot.TimeOfDay && t.Days.Contains(Slot.DayOfWeek)
-                    && t.LastFiredSlot != ScheduledRunPlanner.FormatSlot(Slot))
+                PlanMode.Timeline => plan.ActiveTimes().Where(t => IsDue(t, Slot))
                     .Select(t => t.Tasks),
                 _ => plan.ProjectIds.Select(id => new PlanTasks { Projects = { [id] = null } })
             };
@@ -51,20 +71,20 @@ public sealed record ScheduledBatch(DateTime Slot, IReadOnlyList<ScheduleGroup> 
 
     public void MarkFired()
     {
-        foreach (var time in Groups.SelectMany(g => g.ActiveTimes()).Where(t => t.ActiveTimeOfDay == Slot.TimeOfDay))
+        foreach (var time in Groups.SelectMany(g => g.ActiveTimes()).Where(t => IsDue(t, Slot)))
             time.LastFiredSlot = ScheduledRunPlanner.FormatSlot(Slot);
     }
 }
 
 public static class GroupSchedulePlanner
 {
+    public static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(15);
+
     public static ScheduledBatch? FindDue(SchedulingSettings settings, DateTime now)
     {
         // Ticks may arrive seconds late. Never replay an earlier minute after launch or resume.
         var slot = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, now.Kind);
-        var due = settings.Groups.Where(plan => plan.ActiveTimes().Any(t =>
-            t.ActiveTimeOfDay == slot.TimeOfDay && t.Days.Contains(slot.DayOfWeek) &&
-            t.LastFiredSlot != ScheduledRunPlanner.FormatSlot(slot))).ToList();
+        var due = settings.Groups.Where(plan => plan.ActiveTimes().Any(t => ScheduledBatch.IsDue(t, slot))).ToList();
         return due.Count == 0 ? null : new ScheduledBatch(slot, due);
     }
 
@@ -93,16 +113,36 @@ public static class GroupSchedulePlanner
     }
 
     public static HashSet<string> SuccessfulProjects(IEnumerable<RunHistoryEntry> history, DateOnly day, int resetHour)
+        => SuccessfulAttempts(history).Where(a => DailyResetSchedule.GetLogicalDate(a.Start, resetHour) == day)
+            .Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Native once-per-day plans count full queue successes, independently of reward evidence.</summary>
+    public static HashSet<string> SuccessfulProjects(IEnumerable<RunHistoryEntry> history, DateTimeOffset now,
+        AppState state, Func<string, int> resetHourFor)
     {
         var completed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hours = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        void Check(string id, DateTimeOffset start)
+        {
+            if (start == default || start > now || string.IsNullOrWhiteSpace(id) || completed.Contains(id)) return;
+            if (!hours.TryGetValue(id, out var hour)) hours[id] = hour = resetHourFor(id);
+            if (DailyResetSchedule.GetLogicalDate(start, hour) == DailyResetSchedule.GetLogicalDate(now, hour))
+                completed.Add(id);
+        }
+
+        foreach (var (id, start) in SuccessfulAttempts(history)) Check(id, start);
+        if (state.ClearedProgressAt is { } cleared)
+            foreach (var id in state.ClearedSuccessfulProjects) Check(id, cleared);
+        return completed;
+    }
+
+    private static IEnumerable<(string Id, DateTimeOffset Start)> SuccessfulAttempts(IEnumerable<RunHistoryEntry> history)
+    {
         foreach (var entry in history.Where(e => e.IsQueueRun))
         foreach (var result in QueueAttempt.Results(entry.Items))
         {
-            var start = result.StartedAt == default ? entry.StartedAt : result.StartedAt;
-            if (result.Status == RunHistoryItemStatus.Succeeded &&
-                DailyResetSchedule.GetLogicalDate(start, resetHour) == day)
-                completed.Add(result.ScriptId);
+            if (result.Status == RunHistoryItemStatus.Succeeded)
+                yield return (result.ScriptId, result.StartedAt == default ? entry.StartedAt : result.StartedAt);
         }
-        return completed;
     }
 }

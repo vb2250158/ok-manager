@@ -1,11 +1,12 @@
-# YeYuGamer 迁移说明
+# 从 YeYuGamer 迁移
 
-YeYuGamer 已标记为废弃。它保留历史文档、日志、截图和录像供审计，不再承载新的代码、提示词、每日运行或维护任务。
+YeYuGamer 已废弃。开发、执行与测试以 [OK-Manager fork](https://github.com/vb2250158/ok-manager) 为准，上游为 [ok-oldking/ok-manager](https://github.com/ok-oldking/ok-manager)。旧工作区保留任务入口和历史证据，旧助手清单、调度脚本、服务及数据库不参与运行。
 
-活动主线是本仓库的 `vb2250158/ok-manager` fork，远端上游为 `ok-oldking/ok-manager`。维护前先核对 fork 与 upstream 的提交差异、工作树和实际运行版本，再修改源码并验证运行入口。
+## 迁移检查
 
-旧目录中的提示词和报告不删除，因为它们是历史证据。新任务只能使用 `docs/prompts/ok-manager-operator.md` 和 `docs/automation-workflow.md`。新的报告按 OK-Manager 的 `report.html`、`replay.html`、`evidence.json` 和截图结构保存，不能继续在旧目录追加流水账。
+1. 核实主机和实际运行的可执行文件。比较源码提交、构建版本、登录启动项、快捷方式与正在使用的配置目录。保留私有配置、未发布修改和原始证据的可恢复副本，逐项验证可读性。
+2. 按任务动作、参数和工作目录核对旧引用，覆盖启动项、间接调用和巡检。逐项核对归档和停用状态。只读巡检和应用自启不能证明定时队列已启用。
+3. 通过当前管理器核对游戏安装、脚本来源、启用账号、官方启动方式和各项计划。查看 [队列说明](queue.md) 与 [操作入口](prompts/ok-manager-operator.md)。旧运行次数、旧数据库记录和模拟报告不折算为新系统的已领取状态。
+4. 分别验证构建、隔离回放、日常启动入口、实际派发和 [领取证据](run-evidence.md)。缺少任一层时说明具体缺口。恢复时回退至已核验版本及同一份配置，避免另起一条旧链。
 
-Yeyu 机上的旧 `D:\Game\Tools\catalog\tools.json` 和 `toolctl.py` 已改为只读遗留入口。清单带有 `lifecycle.status=deprecated`，旧编排器会明确拒绝执行并指向 `D:\Game\Automation\ok-manager`。旧 `\YeYuGamer\` 计划任务以及根目录的 `AgentStartVenvHost`、`Probe0405_Daily` 已导出到 `D:\Game\Temp\YeYuGamer-scheduled-tasks-archive-20261224` 后删除，旧路径动作复核为 0，避免两套调度链再次并行。
-
-迁移完成的标准是源码测试、离线模拟、实际启动入口和证据文件分别通过。任一层未验证，都必须如实标注未验证范围。
+机器信息、账号、私有路径、模板与真实运行产物保存在授权环境。公共仓库只提供通用流程和可复现的脱敏测试。

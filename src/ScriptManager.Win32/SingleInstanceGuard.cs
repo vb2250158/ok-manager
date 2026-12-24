@@ -2,6 +2,7 @@ using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using ScriptManager.Core.Services;
 
 namespace ScriptManager.Win32;
 
@@ -17,6 +18,29 @@ public sealed class SingleInstanceGuard : IDisposable
 
     /// <summary>Written back by the primary once it has read a command.</summary>
     private const byte AckByte = 0x06;
+
+    // The legacy listener acknowledges every string. A separate verb AND response
+    // prevent it from starting an unfiltered queue or claiming to accept filters.
+    private const string FilteredQueuePrefix = "RUN_FILTERED_QUEUE ";
+    private static byte AckFor(string command) =>
+        command.StartsWith(FilteredQueuePrefix, StringComparison.Ordinal) ? (byte)0x07 : AckByte;
+
+    public static string ActivationCommand(QueueRunOptions? request)
+    {
+        if (request is null) return ActivateCommand;
+        if (!request.Filtered) return ActivateAndRunQueueCommand;
+        return FilteredQueuePrefix + "--run-queue" +
+               (request.SkipIfDone ? " --skip-if-done" : "") +
+               (request.SkipIfRan is { } count ? FormattableString.Invariant($" --skip-if-ran {count}") : "");
+    }
+
+    public static QueueRunOptions? ReadQueueRequest(string command)
+    {
+        if (command.Equals(ActivateAndRunQueueCommand, StringComparison.OrdinalIgnoreCase)) return new();
+        if (!command.StartsWith(FilteredQueuePrefix, StringComparison.Ordinal)) return null;
+        var args = command[FilteredQueuePrefix.Length..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return QueueRunOptions.TryParse(args, out var request) && request is { Filtered: true } ? request : null;
+    }
 
     private readonly Mutex _mutex;
     private readonly string _pipeName;
@@ -142,7 +166,7 @@ public sealed class SingleInstanceGuard : IDisposable
             using var ackCts = new CancellationTokenSource(connectTimeoutMs);
             var ack = new byte[1];
             var read = client.ReadAsync(ack, ackCts.Token).AsTask().GetAwaiter().GetResult();
-            return read == 1 && ack[0] == AckByte;
+            return read == 1 && ack[0] == AckFor(command);
         }
         catch
         {
@@ -192,7 +216,7 @@ public sealed class SingleInstanceGuard : IDisposable
                 {
                     try
                     {
-                        await server.WriteAsync(new[] { AckByte }, ct).ConfigureAwait(false);
+                        await server.WriteAsync(new[] { AckFor(line) }, ct).ConfigureAwait(false);
                         await server.FlushAsync(ct).ConfigureAwait(false);
                     }
                     catch (IOException)

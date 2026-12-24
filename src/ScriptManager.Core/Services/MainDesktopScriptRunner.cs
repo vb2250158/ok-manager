@@ -31,19 +31,19 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
         CancellationToken cancellationToken = default,
         RunCapture? capture = null)
     {
-        var launch = _paths.ResolveLaunch(manifest, argumentsOverride);
+        var launch = _paths.ResolveSessionLaunch(manifest, argumentsOverride);
         var exePath = launch.ExecutablePath;
         if (launch.Error is { } launchError)
         {
             _logs.LogError(manifest.Id, launchError, "运行器");
-            return new ScriptRunResult(manifest.Id, -1, false, launchError);
+            return new ScriptRunResult(manifest.Id, -1, false, launchError) { PreflightFailed = true };
         }
 
         if (!File.Exists(exePath))
         {
             var err = $"未找到可执行文件: {exePath}，请先安装脚本。";
             _logs.LogError(manifest.Id, err, "运行器");
-            return new ScriptRunResult(manifest.Id, -1, false, err);
+            return new ScriptRunResult(manifest.Id, -1, false, err) { PreflightFailed = true };
         }
 
         var workingDir = launch.WorkingDirectory;
@@ -52,11 +52,12 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
         var needsElevation = manifest.RequiresAdmin && !IsProcessElevated();
         var active = new ActiveProcess(CancellationTokenSource.CreateLinkedTokenSource(cancellationToken));
         RunFrameRecorder? recorder = null;
+        DateTimeOffset? started = null;
 
         if (!_active.TryAdd(manifest.Id, active))
         {
             active.Dispose();
-            return new ScriptRunResult(manifest.Id, -1, false, $"Script '{manifest.Id}' is already running.");
+            return new ScriptRunResult(manifest.Id, -1, false, $"Script '{manifest.Id}' is already running.") { PreflightFailed = true };
         }
 
         try
@@ -84,7 +85,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
                 psi.CreateNoWindow = true;
-                if (ResolveOutputEncoding(manifest, _logs) is { } encoding)
+                if ((launch.OfficialLauncher != null ? System.Text.Encoding.UTF8 : ResolveOutputEncoding(manifest, _logs)) is { } encoding)
                 {
                     psi.StandardOutputEncoding = encoding;
                     psi.StandardErrorEncoding = encoding;
@@ -97,6 +98,8 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                 }
             }
 
+            var close = await OfficialLauncher.PrepareHelperAsync(manifest.Id, launch.OfficialLauncher, psi, active.Cts.Token)
+                .ConfigureAwait(false);
             var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
             active.Process = process;
 
@@ -104,6 +107,8 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
             {
                 process.OutputDataReceived += (_, e) =>
                 {
+                    recorder?.ObserveOutput(e.Data);
+                    close?.ObserveOutput(e.Data);
                     if (e.Data is not null)
                         _logs.Log(manifest.Id, LogLevelKind.StdOut, "stdout", e.Data);
                 };
@@ -116,10 +121,12 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
 
             _logs.LogInfo(manifest.Id, $"在主桌面启动: \"{exePath}\" {launch.DisplayArguments}", "运行器");
 
+            active.Cts.Token.ThrowIfCancellationRequested();
             if (!process.Start())
             {
-                return new ScriptRunResult(manifest.Id, -1, false, "Process.Start returned false.");
+                return new ScriptRunResult(manifest.Id, -1, false, "Process.Start returned false.") { PreflightFailed = true };
             }
+            started = ScriptRunResult.ProcessStartedAt(process);
 
             if (!needsElevation)
             {
@@ -135,8 +142,6 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                 }
 
                 try { process.StandardInput.Close(); } catch { }
-                process.BeginOutputReadLine();
-                process.BeginErrorReadLine();
             }
 
             if (capture is not null && _capturer is not null)
@@ -146,8 +151,15 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                     _capturer,
                     capture,
                     () => active.Job is { } j ? j.GetProcessIds() : new[] { rootId },
-                    warning => _logs.LogWarning(manifest.Id, warning, RunMonitor.LogSource));
+                    warning => _logs.LogWarning(manifest.Id, warning, RunMonitor.LogSource),
+                    officialHelper: launch.OfficialLauncher is null ? null : psi);
                 recorder.Start();
+            }
+
+            if (!needsElevation)
+            {
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
             }
 
             using var reg = active.Cts.Token.Register(() => TerminateActive(active, manifest.Id));
@@ -194,7 +206,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                 TerminateActive(active, manifest.Id);
                 try { await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch { }
                 _logs.LogInfo(manifest.Id, "已终止脚本及其整个进程树。", "运行器");
-                return new ScriptRunResult(manifest.Id, -1, WasCancelled: true);
+                return new ScriptRunResult(manifest.Id, -1, WasCancelled: true) { AssistantStartedAt = started };
             }
             finally
             {
@@ -203,12 +215,19 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
 
             var exitCode = process.ExitCode;
             _logs.LogInfo(manifest.Id, $"进程已退出，退出码 {exitCode}。", "运行器");
-            return new ScriptRunResult(manifest.Id, exitCode, WasCancelled: false);
+            return new ScriptRunResult(manifest.Id, exitCode, WasCancelled: false)
+                { AssistantStartedAt = started, ClientIdle = close?.Idle == true, RequestClose = close == null ? null : close.CloseAsync };
+        }
+        catch (OperationCanceledException) when (active.Cts.IsCancellationRequested)
+        {
+            return new ScriptRunResult(manifest.Id, -1, WasCancelled: true)
+                { PreflightFailed = started == null, AssistantStartedAt = started };
         }
         catch (Exception ex)
         {
             _logs.LogError(manifest.Id, $"启动失败: {ex.Message}", "运行器");
-            return new ScriptRunResult(manifest.Id, -1, WasCancelled: false, ErrorMessage: ex.Message);
+            return new ScriptRunResult(manifest.Id, -1, WasCancelled: false, ErrorMessage: ex.Message)
+                { PreflightFailed = started == null, AssistantStartedAt = started };
         }
         finally
         {

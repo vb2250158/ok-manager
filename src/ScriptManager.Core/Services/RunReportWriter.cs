@@ -1,27 +1,33 @@
 using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 using ScriptManager.Core.Models;
 
 namespace ScriptManager.Core.Services;
 
 /// <summary>Renders a <see cref="RunReport"/> as a self-contained HTML page (frames are linked from ./frames).</summary>
-public static class RunReportWriter
+public static partial class RunReportWriter
 {
     private const int ExcerptLines = 25;
     private const int TailLines = 80;
 
     public static string Render(RunReport report)
+        => Render(report, null, false, false);
+
+    internal static string Render(RunReport report, RunEvidenceManifest? evidence, bool requested, bool saved)
     {
         var r = report.Result;
         var duration = report.EndedAt - report.StartedAt;
         var problems = report.Issues.Where(i => i.Kind != RunIssueKind.Failed).ToList();
         var failed = report.Issues.FirstOrDefault(i => i.Kind == RunIssueKind.Failed);
 
-        var (verdictClass, verdictText) = r.WasCancelled
-            ? ("warn", "已手动停止")
-            : failed is not null
-                ? ("bad", $"失败：{failed.Message}")
-                : problems.Count > 0 ? ("warn", "已完成，但运行中发现问题") : ("good", "已完成，未发现问题");
+        var (verdictClass, verdictText) = r.TimedOut ? ("bad", "运行失败，脚本超时")
+            : r.WasCancelled ? ("warn", "已手动停止")
+            : failed is not null || r.GetHistoryStatus() == RunHistoryItemStatus.Failed
+                ? ("bad", $"运行失败：{SafeText(failed?.Message ?? r.ErrorMessage ?? $"退出码 {r.ExitCode}")}")
+            : evidence is { ProcessSucceeded: false } ? ("bad", "运行失败，项目与结果不一致")
+            : problems.Count > 0 ? ("warn", "脚本已退出，运行中发现问题") : ("good", "脚本正常退出");
+        var name = E(SafeText(report.Manifest.Name));
 
         var ticks = report.Frames
             .GroupBy(f => f.Sequence)
@@ -32,21 +38,34 @@ public static class RunReportWriter
         var sb = new StringBuilder();
         sb.Append("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">")
           .Append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
-          .Append("<title>").Append(E(report.Manifest.Name)).Append(" 运行报告</title><style>").Append(Css).Append("</style></head><body><main>");
+          .Append(ReportMeta(report.ReportId))
+          .Append("<title>").Append(name).Append(" 运行报告</title><style>").Append(Css).Append("</style></head><body><main>");
 
         // ---- header ----
-        sb.Append("<header><p class=\"eyebrow\">OK-Manager 运行报告</p><h1>").Append(E(report.Manifest.Name)).Append("</h1>");
+        sb.Append("<header><p class=\"eyebrow\">OK-Manager 运行报告</p><h1>").Append(name).Append("</h1>");
         sb.Append("<div class=\"verdict ").Append(verdictClass).Append("\">").Append(E(verdictText)).Append("</div>");
+        sb.Append(' ').Append(PendingClaim);
         sb.Append("<dl class=\"meta\">");
         Meta(sb, "开始", report.StartedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"));
         Meta(sb, "结束", report.EndedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"));
         Meta(sb, "时长", FormatDuration(duration));
         Meta(sb, "运行位置", report.Mode == ExecutionSessionMode.ChildSession ? "子会话" : "主桌面");
         Meta(sb, "退出码", r.WasCancelled ? "—（已停止）" : r.ExitCode.ToString());
-        Meta(sb, "截图", ticks.Count == 0 ? "无（没有可截取的窗口）" : $"保留 {ticks.Count} 组");
-        sb.Append("</dl><p class=\"command\"><code>").Append(E(report.Command)).Append("</code></p>");
-        if (report.Frames.Count > 0)
-            sb.Append("<p class=\"replay-link\"><a href=\"replay.html\">打开离线截图回放</a> · <a href=\"evidence.json\">查看 evidence.json</a></p>");
+        Meta(sb, "截图", evidence is null ? $"记录 {ticks.Count} 组" : CaptureSummary(evidence));
+        sb.Append("</dl>");
+        if (saved)
+        {
+            sb.Append("<p class=\"replay-link\">");
+            if (ticks.Count > 0)
+                sb.Append("<a href=\"replay.html\">").Append(ticks.Count > 1 ? "打开离线截图回放" : "查看单帧").Append("</a> · ");
+            sb.Append("<a href=\"evidence.json\">查看证据清单</a></p>");
+        }
+        else if (requested)
+            sb.Append("<p class=\"muted\">回放文件未能写入，请检查目录权限和可用空间。</p>");
+        if (ticks.Count == 0)
+            sb.Append("<p class=\"muted\">证据不足。请检查游戏窗口配置、截屏权限与磁盘空间。</p>");
+        else if (evidence is { HasGaps: true } || ticks.Count == 1)
+            sb.Append("<p class=\"muted\">过程记录不完整，请核对原始截图与业务结果。</p>");
         sb.Append("</header>");
 
         // ---- issues ----
@@ -68,7 +87,7 @@ public static class RunReportWriter
             sb.Append("<span class=\"time\">").Append(Time(issue.Start));
             if (issue.End - issue.Start >= TimeSpan.FromSeconds(1))
                 sb.Append(" – ").Append(Time(issue.End)).Append("（").Append(FormatDuration(issue.End - issue.Start)).Append("）");
-            sb.Append("</span></div><p class=\"issue-msg\">").Append(E(Shorten(issue.Message, 400)));
+            sb.Append("</span></div><p class=\"issue-msg\">").Append(E(Shorten(SafeText(issue.Message), 400)));
             if (issue.Count > 1) sb.Append(" <span class=\"muted\">（").Append(issue.Count).Append(" 条相近错误）</span>");
             sb.Append("</p>");
 
@@ -89,7 +108,7 @@ public static class RunReportWriter
         // ---- timeline ----
         if (ticks.Count > 0)
         {
-            sb.Append("<section><h2>画面时间线</h2><p class=\"muted\">定时截取游戏窗口；平稳时段只保留部分截图，卡住与报错前后的截图全部保留，标黄的是问题时段。</p><div class=\"timeline\">");
+            sb.Append("<section><h2>画面时间线</h2><p class=\"muted\">点击截图查看原图，黄色边框标记问题时段。</p><div class=\"timeline\">");
             foreach (var t in ticks) AppendTick(sb, t, compact: false, flagged: report.Issues.Any(i => InIssue(t, i)));
             sb.Append("</div></section>");
         }
@@ -164,7 +183,7 @@ public static class RunReportWriter
     private static void Picture(StringBuilder sb, RunFrame f, string label)
     {
         var src = "frames/" + Uri.EscapeDataString(f.FileName);
-        sb.Append("<a href=\"").Append(src).Append("\" target=\"_blank\" title=\"").Append(E(f.WindowTitle ?? label)).Append("\">")
+        sb.Append("<a href=\"").Append(src).Append("\" target=\"_blank\" rel=\"noopener\" title=\"").Append(label).Append("\">")
           .Append("<img loading=\"lazy\" src=\"").Append(src).Append("\" alt=\"").Append(label).Append(' ').Append(Time(f.Time)).Append("\">")
           .Append("<span>").Append(label).Append("</span></a>");
     }
@@ -176,7 +195,7 @@ public static class RunReportWriter
         {
             var cls = RunMonitor.IsErrorLine(l) ? "err" : l.Level == LogLevelKind.Warning ? "wrn" : null;
             if (cls is not null) sb.Append("<span class=\"").Append(cls).Append("\">");
-            sb.Append(E(l.FormattedLine));
+            sb.Append(E(SafeText(l.FormattedLine)));
             if (cls is not null) sb.Append("</span>");
             sb.Append('\n');
         }
@@ -195,6 +214,24 @@ public static class RunReportWriter
 
     private static string Shorten(string s, int max) => s.Length <= max ? s : s[..max] + "…";
 
+    internal static string CaptureSummary(RunEvidenceManifest manifest)
+    {
+        var text = manifest.FrameCount == 0 ? "无可用截图" : $"保留 {manifest.FrameCount} 组";
+        if (manifest.MissingFileCount > 0) text += $"，{manifest.MissingFileCount} 张异常";
+        if (manifest.OmittedFrameCount > 0) text += $"，精简 {manifest.OmittedFrameCount} 组";
+        if (manifest.HasGaps && manifest.MissingFileCount == 0 && manifest.OmittedFrameCount == 0 && manifest.FrameCount > 0)
+            text += "，游戏画面有缺口";
+        return text;
+    }
+
+    // Reports can be attached to notifications. Never embed raw command lines or window titles.
+    // Omit sensitive log lines as a whole rather than attempting to parse tool-specific argument formats.
+    internal static string SafeText(string value)
+        => SensitiveText().IsMatch(value) ? "已隐藏可能含隐私的信息" : value;
+
+    [GeneratedRegex(@"验证码|登录码|特征码|密码|账号|帐号|口令|令牌|(?:password|passwd|secret|cookie|token|authorization|account|[a-z]*uid|api[_-]?key|otp)\b|\d{7,}|[\w.+-]+@[\w.-]+\.|[A-Za-z]:[\\/]|\\\\[^\\]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex SensitiveText();
+
     private static string E(string? s) => WebUtility.HtmlEncode(s ?? string.Empty);
 
     private const string Css = """
@@ -207,13 +244,13 @@ h1{margin:0 0 12px;font-size:24px}h2{margin:0 0 12px;font-size:18px}.eyebrow{mar
 .verdict{display:inline-block;padding:6px 12px;border-radius:6px;font-weight:600;margin-bottom:12px}
 .good{color:var(--good);background:var(--good-bg)}.warn{color:var(--warn);background:var(--warn-bg)}.bad{color:var(--bad);background:var(--bad-bg)}
 .meta{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px 16px;margin:0}.meta dt{color:var(--muted);font-size:12px}.meta dd{margin:0}
-.command code{display:block;background:var(--code);padding:8px 10px;border-radius:6px;overflow-x:auto;white-space:pre}
+h1,.meta dd{overflow-wrap:anywhere}
 .replay-link{margin:12px 0 0}.replay-link a{color:inherit;font-weight:600}
 .muted{color:var(--muted)}
 .issue{border-top:1px solid var(--line);padding:14px 0}.issue:first-of-type{border-top:0;padding-top:0}
 .issue-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.badge{padding:2px 8px;border-radius:4px;font-size:12px;font-weight:600}
 .time{color:var(--muted);font-variant-numeric:tabular-nums}.issue-msg{margin:6px 0 10px;overflow-wrap:anywhere}
-.shots,.timeline{display:grid;gap:12px}.shots{grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}.timeline{grid-template-columns:repeat(auto-fill,minmax(340px,1fr))}
+.shots,.timeline{display:grid;gap:12px}.shots{grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr))}.timeline{grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr))}
 .tick{margin:0;border:1px solid var(--line);border-radius:8px;padding:8px;min-width:0}.tick.flagged{border-color:var(--warn)}
 .tick figcaption{font-size:12px;color:var(--muted);margin-bottom:6px;font-variant-numeric:tabular-nums}
 .pics{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:6px}.pics a{position:relative;display:block;color:inherit}

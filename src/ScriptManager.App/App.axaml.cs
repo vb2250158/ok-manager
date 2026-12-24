@@ -9,6 +9,7 @@ using ScriptManager.App.ViewModels;
 using ScriptManager.App.Views;
 using ScriptManager.Core.Localization;
 using ScriptManager.Core.Models;
+using ScriptManager.Core.Services;
 using ScriptManager.Win32;
 
 namespace ScriptManager.App;
@@ -16,6 +17,7 @@ namespace ScriptManager.App;
 public partial class App : Application
 {
     internal static SingleInstanceGuard? SingleInstance { get; set; }
+    internal static QueueRunOptions? StartupQueue { get; set; }
 
     private TrayIcon? _trayIcon;
     private NativeMenuItem? _showMenuItem;
@@ -36,7 +38,7 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var mainVm = new MainViewModel();
+            var mainVm = new MainViewModel(explicitQueue: StartupQueue is not null);
             StartupTrace.Mark("viewmodel");
             var mainWindow = new MainWindow
             {
@@ -97,17 +99,15 @@ public partial class App : Application
                 Dispatcher.UIThread.Post(async () =>
                 {
                     if (_isExiting) return;
-                    BringMainWindowToFront(mainWindow);
-                    if (string.Equals(command, SingleInstanceGuard.ActivateAndRunQueueCommand, StringComparison.OrdinalIgnoreCase) &&
-                        mainVm.QueueVm.CanStartQueue)
+                    // A second dispatch (including one rejected as busy) must not obscure a running game.
+                    if (string.Equals(command, SingleInstanceGuard.ActivateCommand, StringComparison.OrdinalIgnoreCase))
+                        BringMainWindowToFront(mainWindow);
+                    else if (SingleInstanceGuard.ReadQueueRequest(command) is { } request)
                     {
-                        await mainVm.QueueVm.StartQueueCommand.ExecuteAsync(null);
+                        await mainVm.RunQueueFromCommandAsync(request);
                     }
                 });
             });
-
-            var runQueue = desktop.Args is { Length: > 0 } args &&
-                args.Any(a => string.Equals(a, "--run-queue", StringComparison.OrdinalIgnoreCase));
 
             var initialized = false;
             mainWindow.Opened += async (_, _) =>
@@ -126,9 +126,9 @@ public partial class App : Application
                 mainWindow.RequestAnimationFrame(_ =>
                     Dispatcher.UIThread.Post(() => CompleteStartupTrace(desktop, mainVm), DispatcherPriority.Background));
                 await initTask;
-                if (runQueue)
+                if (StartupQueue is { } request)
                 {
-                    await mainVm.QueueVm.StartQueueCommand.ExecuteAsync(null);
+                    await mainVm.RunQueueFromCommandAsync(request);
                 }
             };
         }

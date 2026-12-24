@@ -58,7 +58,11 @@ public enum AgentMessageType
     /// Agent → host: whether the session shows a mouse cursor (<see cref="AgentMessage.Enabled"/>). A game hides it
     /// while the mouse turns its camera and shows it in menus.
     /// </summary>
-    SessionCursor
+    SessionCursor,
+
+    /// <summary>One-time acknowledgement of a verified claim for a client started by this agent.</summary>
+    CloseClaimedClient,
+    ClientCloseResult
 }
 
 /// <summary>Shortcuts the preview window can press inside the Child Session, where Alt+Tab and Win stay on the main desktop.</summary>
@@ -75,6 +79,8 @@ public sealed class AgentMessage
 {
     public AgentMessageType Type { get; set; }
     public string? RequestId { get; set; }
+    public DateTimeOffset? CloseBefore { get; set; }
+    public bool? ClientIdle { get; set; }
 
     /// <summary>SendShortcut: one of <see cref="ChildSessionShortcuts"/>.</summary>
     public string? Shortcut { get; set; }
@@ -99,6 +105,9 @@ public sealed class AgentMessage
     public string? Arguments { get; set; }
     public string? WorkingDirectory { get; set; }
     public Dictionary<string, string>? EnvironmentVariables { get; set; }
+    public OfficialLauncherProfile? OfficialLauncher { get; set; }
+    public bool? SupportsOfficialLauncher { get; set; }
+    public DateTimeOffset? AssistantStartedAt { get; set; }
     public string? OutputEncoding { get; set; }
     public bool RequiresAdmin { get; set; }
     public LogLevelKind LogLevel { get; set; } = LogLevelKind.Info;

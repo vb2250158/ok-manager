@@ -355,13 +355,20 @@ internal static partial class Translations
         ["Reports_QueueRun"] = "佇列執行",
         ["Reports_SingleRun"] = "單項執行",
         ["Reports_QueueRunTitle"] = "佇列執行 · {0} 個專案",
-        ["Reports_OutcomeSucceeded"] = "已完成",
+        ["Reports_OutcomeSucceeded"] = "執行完成",
         ["Reports_OutcomePartialFailed"] = "部分失敗",
         ["Reports_OutcomeFailed"] = "失敗",
         ["Reports_OutcomeCancelled"] = "已停止",
-        ["Reports_ItemSucceeded"] = "成功",
-        ["Reports_ItemFailed"] = "失敗",
-        ["Reports_ItemCancelled"] = "已取消",
+        ["Reports_ItemSucceeded"] = "腳本成功",
+        ["Reports_ItemFailed"] = "執行失敗",
+        ["Reports_ItemCancelled"] = "執行已取消",
+        ["Reports_GameDayAttempt"] = "遊戲日 {0} · 第 {1} 次嘗試",
+        ["Reports_ClaimVerified"] = "本次已核實領取每日獎勵",
+        ["Reports_ClaimUnverified"] = "每日獎勵領取未確認",
+        ["Reports_ClaimAccountUnknown"] = "帳號未確認，領獎待核實",
+        ["Reports_ClaimOutsideDailyTask"] = "此任務未設定每日核驗",
+        ["Reports_ClaimUnchecked"] = "未核驗領獎",
+        ["Reports_Unavailable"] = "報告無法使用",
         ["Reports_IssueFound"] = "發現 {0} 個問題",
         ["Reports_NoIssues"] = "無問題",
         ["Reports_DayRuns"] = "{0} 次執行",
@@ -677,6 +684,10 @@ internal static partial class Translations
         ["Main_ExecFailed"] = "執行失敗。",
         ["Main_QueueTimeoutMsg"] = "執行超過 {0} 分鐘，已終止並跳過。",
         ["Main_QueueStopped"] = "佇列已停止。",
+        ["Main_QueueFilteredTarget"] = "按本次命令列條件略過 {0}。",
+        ["Main_QueueFilteredCount"] = "本次按條件略過 {0} 個目標。",
+        ["Reports_Incomplete"] = "未結束",
+        ["Reports_CheckpointSummary"] = "已儲存 {0} 個目標的記錄，尚無整輪結果。",
         ["Main_QueueAllDone"] = "佇列已全部執行完成。",
         ["Main_QueuePartialFailed"] = "佇列執行完成，部分專案失敗。",
         ["Main_QueueStopping"] = "正在停止目前佇列任務...",

@@ -41,6 +41,30 @@ public static class QueueAutoRunScheduler
         => HasAlreadyAutoRunToday(lastCompletedQueueLogicalDate, now, dailyResetHour) &&
            HasAlreadyAutoRunToday(lastExitedAfterQueueLogicalDate, now, dailyResetHour);
 
+    /// <summary>A scheduled launch may precede the daily reset. Yesterday's exit must not
+    /// suppress an enabled, unfired time on the next calendar day.</summary>
+    public static bool ShouldSkipWake(AppState state, DateTimeOffset now)
+    {
+        if (state.QueueStartMode != QueueAutoRunMode.Scheduled) return true;
+        var settings = state.Scheduling;
+        if (settings.Times.Count > 0)
+        {
+            // A wake can arrive before the editor has migrated an older flat schedule.
+            settings = settings.Clone();
+            settings.MigrateLegacyTimes(state.AddedProjectIds.Where(id =>
+                state.Scripts.GetValueOrDefault(id)?.QueueTask is not null), string.Empty);
+        }
+        var local = now.LocalDateTime;
+        var minute = local.AddTicks(-(local.Ticks % TimeSpan.TicksPerMinute));
+        var through = minute.AddMinutes(Math.Clamp(settings.WakeLeadMinutes, 0, 60));
+        var exited = ShouldSkipAutoStart(state.LastCompletedQueueLogicalDate,
+            state.LastExitedAfterQueueLogicalDate, now, state.DailyResetHour);
+        var logicalDay = DailyResetSchedule.GetLogicalDate(now, state.DailyResetHour);
+        return !settings.ActiveTimes().Any(time =>
+            ScheduledRunPlanner.Occurrences(time, minute.AddTicks(-1), through).Any(slot =>
+                ScheduledBatch.IsDue(time, slot) && (!exited || DateOnly.FromDateTime(slot) > logicalDay)));
+    }
+
     public static bool ShouldTrigger(
         QueueAutoRunMode mode,
         DateTimeOffset appStartedAt,

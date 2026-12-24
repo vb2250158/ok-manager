@@ -518,12 +518,44 @@ public sealed record ScriptRunResult(
     /// <summary>The run report (report.html) written for this run, if any.</summary>
     public string? ReportPath { get; init; }
 
+    /// <summary>The unique capture recorded at ReportPath, independent of a queue's grouped attempt.</summary>
+    public Guid? ReportId { get; init; }
+
     public bool TimedOut { get; init; }
+
+    /// <summary>The helper never started, so this is not an attempt against the account.</summary>
+    public bool PreflightFailed { get; init; }
+    public DateTimeOffset? AssistantStartedAt { get; init; }
+
+    public static DateTimeOffset ProcessStartedAt(Process process)
+    {
+        var observed = DateTimeOffset.Now;
+        try { return new DateTimeOffset(process.StartTime); }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return observed;
+        }
+    }
+
+    internal Func<CancellationToken, Task<string>>? RequestClose { get; init; }
+    internal bool ClientIdle { get; init; }
+
+    public async Task<string?> CloseClaimedClientAsync(RunHistoryItem item, CancellationToken token)
+    {
+        if (RequestClose == null || token.IsCancellationRequested ||
+            GetHistoryStatus() != RunHistoryItemStatus.Succeeded || item.Status != RunHistoryItemStatus.Succeeded ||
+            ReportId == null || ReportId != item.ReportId || ScriptId != item.ScriptId ||
+            (!ClientIdle && (item.Completed != true || item.ScreenshotMatched != true || string.IsNullOrWhiteSpace(item.PostClaimFile))))
+            return null;
+        try { return await RequestClose(token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return null; }
+        catch (Exception) { return "未确认游戏窗口关闭，保留现场并继续队列。"; }
+    }
 
     public RunHistoryItemStatus GetHistoryStatus(bool timeoutDetected = false) =>
         TimedOut || timeoutDetected ? RunHistoryItemStatus.Failed :
         WasCancelled ? RunHistoryItemStatus.Cancelled :
-        ExitCode == 0 && ErrorMessage is null ? RunHistoryItemStatus.Succeeded : RunHistoryItemStatus.Failed;
+        !PreflightFailed && ExitCode == 0 && ErrorMessage is null ? RunHistoryItemStatus.Succeeded : RunHistoryItemStatus.Failed;
 
     /// <summary>Number of issues flagged by <see cref="RunMonitor"/> during this run.</summary>
     public int IssueCount { get; init; }

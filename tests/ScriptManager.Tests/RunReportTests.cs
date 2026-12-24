@@ -31,6 +31,14 @@ public sealed class RunReportTests : IDisposable
     private static RunFrame Frame(int seq, DateTimeOffset time, string kind, double change)
         => new(seq, time, kind, $"{seq:D5}-{kind}.jpg", 1280, 720, change, kind);
 
+    internal static void SaveSample(string path, int shade = 120)
+    {
+        using var image = new System.Drawing.Bitmap(160, 90);
+        using (var graphics = System.Drawing.Graphics.FromImage(image))
+            graphics.Clear(System.Drawing.Color.FromArgb(shade, 90, 190));
+        image.Save(path, System.Drawing.Imaging.ImageFormat.Jpeg);
+    }
+
     private static LogEntry Line(DateTimeOffset time, LogLevelKind level, string message)
         => new(time.ToUniversalTime(), "demo", level, "stdout", message);
 
@@ -197,14 +205,13 @@ public sealed class RunReportTests : IDisposable
     {
         var monitor = NewMonitor();
         Directory.CreateDirectory(monitor.Capture.FramesDirectory);
-        var t0 = DateTimeOffset.Now;
         for (var i = 1; i <= 100; i++)
         {
-            var frame = Frame(i, t0.AddSeconds(i), RunFrameKinds.Game, i == 1 ? -1 : 0.5);
-            File.WriteAllBytes(Path.Combine(monitor.Capture.FramesDirectory, frame.FileName), new byte[] { 1 });
+            var frame = Frame(i, DateTimeOffset.Now, RunFrameKinds.Game, i == 1 ? -1 : 0.5);
+            SaveSample(Path.Combine(monitor.Capture.FramesDirectory, frame.FileName), i);
             monitor.AddFrame(frame);
+            if (i == 50) monitor.AddLog(Line(frame.Time, LogLevelKind.StdErr, "ERROR <boom> & co"));
         }
-        monitor.AddLog(Line(t0.AddSeconds(50), LogLevelKind.StdErr, "ERROR <boom> & co"));
 
         var path = monitor.Finish(new ScriptRunResult("demo", 1, false));
 
@@ -230,11 +237,10 @@ public sealed class RunReportTests : IDisposable
             Options with { KeepAllFrames = true },
             _logs);
         Directory.CreateDirectory(monitor.Capture.FramesDirectory);
-        var t0 = DateTimeOffset.Now;
         for (var i = 1; i <= 12; i++)
         {
-            var frame = Frame(i, t0.AddSeconds(i), RunFrameKinds.Game, 0.5);
-            File.WriteAllBytes(Path.Combine(monitor.Capture.FramesDirectory, frame.FileName), new byte[] { 1 });
+            var frame = Frame(i, DateTimeOffset.Now, RunFrameKinds.Game, 0.5);
+            SaveSample(Path.Combine(monitor.Capture.FramesDirectory, frame.FileName), i);
             monitor.AddFrame(frame);
         }
 
@@ -303,8 +309,8 @@ public sealed class RunReportTests : IDisposable
         public WindowCaptureResult? CaptureMatchingWindow(GameWindowSpec spec, string jpegPath)
         {
             Interlocked.Increment(ref GameCalls);
-            File.WriteAllBytes(jpegPath, new byte[] { 0xFF, 0xD8 });
-            return new WindowCaptureResult("Game", 1280, 720, new byte[FrameFingerprint.Width * FrameFingerprint.Height]);
+            SaveSample(jpegPath);
+            return new WindowCaptureResult("Game", 1280, 720, [95, 130, 120]);
         }
     }
 
@@ -329,13 +335,37 @@ public sealed class RunReportTests : IDisposable
 
         Assert.Equal(2, result.ExitCode);
         Assert.NotNull(result.ReportPath);
+        Assert.NotNull(result.ReportId);
+        Assert.NotEqual(Guid.Empty, result.ReportId.Value);
         Assert.True(File.Exists(result.ReportPath));
         Assert.Equal(0, capturer.AppCalls);
         Assert.True(capturer.GameCalls >= 2, $"captured {capturer.GameCalls} times");
         var html = await File.ReadAllTextAsync(result.ReportPath!);
+        Assert.Contains(result.ReportId.Value.ToString("D"), html);
         Assert.Contains("ERROR something broke", html);
         Assert.Contains("-game.jpg", html);
         Assert.DoesNotContain("-app.jpg", html);
+    }
+
+    [Fact]
+    public async Task Coordinator_SamplesOnlyExactStdoutHintBeforeFirstTimerTick()
+    {
+        var capturer = new FakeCapturer();
+        using var runner = new MainDesktopScriptRunner(_paths, _logs, new Win32ProcessJobFactory(), capturer);
+        var coordinator = new ScriptExecutionCoordinator([runner], _logs, _paths,
+            () => new RunMonitorOptions(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5)));
+        var manifest = new ScriptManifest
+        {
+            Id = "demo", Name = "Demo", InstallDirectory = Environment.SystemDirectory, Executable = "cmd.exe",
+            Arguments = "/d /c echo OK_MANAGER_CAPTURE_NOW&echo OK_MANAGER_CAPTURE_NOW&ping -n 2 127.0.0.1 >nul",
+            GameWindow = new GameWindowSpec { Process = "Game.exe" }
+        };
+        var result = await coordinator.RunAsync(manifest, ExecutionSessionMode.MainDesktop);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(1, capturer.GameCalls);
+        var html = File.ReadAllText(result.ReportPath!);
+        Assert.Contains("00001-game.jpg", html);
+        Assert.Contains("领取未核验", html);
     }
 
     [Fact]

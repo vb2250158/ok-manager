@@ -4,6 +4,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using ScriptManager.Core.Models;
 using ScriptManager.Core.Services;
 
@@ -13,7 +14,7 @@ namespace ScriptManager.Win32;
 /// Screenshots top-level windows of the current session with PrintWindow (works while the window is
 /// covered; DirectX games need PW_RENDERFULLCONTENT), falling back to copying the screen area.
 /// </summary>
-public sealed class WindowCapturer : IWindowCapturer
+public sealed partial class WindowCapturer : IWindowCapturer
 {
     private const int MaxImageWidth = 1280;
     private const long JpegQuality = 72;
@@ -32,8 +33,15 @@ public sealed class WindowCapturer : IWindowCapturer
 
     public WindowCaptureResult? CaptureMatchingWindow(GameWindowSpec spec, string jpegPath)
     {
-        var window = FindLargestWindow(w => spec.Matches(w.ProcessName, w.Title));
+        var window = FindLargestWindow(w => spec.Matches(w.ProcessName, w.Title), requireUnique: true);
         return window is null ? null : Capture(window, jpegPath);
+    }
+
+    public WindowCaptureResult? CaptureBoundWindow(GameWindowSpec spec, CaptureWindowIdentity identity, string jpegPath)
+    {
+        var window = FindLargestWindow(w => w.Handle == identity.Handle && w.ProcessId == identity.ProcessId &&
+            spec.Matches(w.ProcessName, w.Title));
+        return window is null ? null : Capture(window, jpegPath, identity);
     }
 
     private sealed record WindowInfo(IntPtr Handle, int ProcessId, string Title, int Width, int Height)
@@ -42,7 +50,7 @@ public sealed class WindowCapturer : IWindowCapturer
         public string? ProcessName => _processName ??= GetProcessName(ProcessId);
     }
 
-    private static WindowInfo? FindLargestWindow(Func<WindowInfo, bool> predicate)
+    private static WindowInfo? FindLargestWindow(Func<WindowInfo, bool> predicate, bool requireUnique = false)
     {
         var previous = SetThreadDpiAwarenessContext(DpiAwarenessPerMonitorV2);
         try
@@ -58,7 +66,13 @@ public sealed class WindowCapturer : IWindowCapturer
 
                 GetWindowThreadProcessId(hwnd, out var pid);
                 var info = new WindowInfo(hwnd, (int)pid, GetTitle(hwnd), width, height);
-                if (predicate(info) && (best is null || width * height > best.Width * best.Height))
+                if (!predicate(info)) return true;
+                if (requireUnique && best != null)
+                {
+                    best = null;
+                    return false;
+                }
+                if (best is null || width * height > best.Width * best.Height)
                     best = info;
                 return true;
             }, IntPtr.Zero);
@@ -70,12 +84,13 @@ public sealed class WindowCapturer : IWindowCapturer
         }
     }
 
-    private static WindowCaptureResult? Capture(WindowInfo window, string jpegPath)
+    private static WindowCaptureResult? Capture(WindowInfo window, string jpegPath, CaptureWindowIdentity? identity = null)
     {
         var previous = SetThreadDpiAwarenessContext(DpiAwarenessPerMonitorV2);
         try
         {
-            if (!GetClientRect(window.Handle, out var rect)) return null;
+            if (!SameWindow(window, identity) || IsSensitiveTitle(window.Title) || !GetClientRect(window.Handle, out var rect))
+                return null;
             var width = rect.Right - rect.Left;
             var height = rect.Bottom - rect.Top;
             if (width < MinWindowSide || height < MinWindowSide) return null;
@@ -84,25 +99,22 @@ public sealed class WindowCapturer : IWindowCapturer
             var fingerprint = PrintClient(window.Handle, bitmap);
             if (FrameFingerprint.IsBlank(fingerprint))
             {
-                // Some windows draw nothing through PrintWindow; copy what is on screen instead.
-                // In a headless/hidden Child Session or during desktop transitions, CopyFromScreen
-                // can throw Win32Exception ("The handle is invalid"); fall back to the PrintWindow bitmap.
+                // Screen pixels may belong to a different application. Only use this fallback while
+                // the same unobstructed client rectangle is in front, both before and after copying.
+                if (!CanCopyScreen(window, width, height, out var origin)) return null;
                 try
                 {
-                    var origin = new POINT();
-                    if (ClientToScreen(window.Handle, ref origin))
-                    {
-                        using (var g = Graphics.FromImage(bitmap))
-                            g.CopyFromScreen(origin.X, origin.Y, 0, 0, new Size(width, height));
-                        fingerprint = ComputeFingerprint(bitmap);
-                    }
+                    using var g = Graphics.FromImage(bitmap);
+                    g.CopyFromScreen(origin.X, origin.Y, 0, 0, new Size(width, height));
                 }
-                catch
-                {
-                    // Keep the PrintWindow bitmap and fingerprint.
-                }
+                catch (System.ComponentModel.Win32Exception) { return null; }
+                if (!CanCopyScreen(window, width, height, out var after) ||
+                    origin.X != after.X || origin.Y != after.Y) return null;
+                fingerprint = ComputeFingerprint(bitmap);
             }
 
+            if (FrameFingerprint.IsBlank(fingerprint) || !SameWindow(window, identity) || IsSensitiveTitle(GetTitle(window.Handle)))
+                return null;
             SaveJpeg(bitmap, jpegPath);
             return new WindowCaptureResult(window.Title, width, height, fingerprint);
         }
@@ -111,6 +123,57 @@ public sealed class WindowCapturer : IWindowCapturer
             if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous);
         }
     }
+
+    private static bool SameWindow(WindowInfo window, CaptureWindowIdentity? identity = null)
+    {
+        if (GetWindowThreadProcessId(window.Handle, out var pid) == 0 || pid != window.ProcessId) return false;
+        if (identity is null) return true;
+        try
+        {
+            using var process = Process.GetProcessById(window.ProcessId);
+            return identity.MatchesProcess(process, window.Handle);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    // This identifies explicit authentication titles only. A game can also render a login UI
+    // directly in its normal game window without changing its title.
+    internal static bool IsSensitiveTitle(string title) => AuthenticationTitle().IsMatch(title);
+
+    [GeneratedRegex(@"登录|登入|登錄|验证码|驗證碼|身份验证|身分驗證|动态码|動態碼|\b(?:log[ -]?in|sign[ -]?in|verification code|one[- ]time (?:password|code)|captcha|otp|2fa)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex AuthenticationTitle();
+
+    private static bool CanCopyScreen(WindowInfo window, int width, int height, out POINT origin)
+    {
+        origin = default;
+        if (GetForegroundWindow() != window.Handle || !SameWindow(window) ||
+            !IsWindowVisible(window.Handle) || IsIconic(window.Handle) || IsCloaked(window.Handle) ||
+            !GetClientRect(window.Handle, out var client) || client.Right != width || client.Bottom != height ||
+            !ClientToScreen(window.Handle, ref origin)) return false;
+
+        var area = new Rectangle(origin.X, origin.Y, width, height);
+        var overlays = new List<Rectangle>();
+        var clear = false;
+        EnumWindows((hwnd, _) =>
+        {
+            if (hwnd == window.Handle)
+            {
+                clear = true;
+                return false;
+            }
+            if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || IsCloaked(hwnd)) return true;
+            if (!GetWindowRect(hwnd, out var rect)) return false;
+            overlays.Add(Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom));
+            return true;
+        }, IntPtr.Zero);
+        return clear && IsUnobstructed(area, Screen.AllScreens.Select(s => s.Bounds), overlays);
+    }
+
+    internal static bool IsUnobstructed(Rectangle client, IEnumerable<Rectangle> screens, IEnumerable<Rectangle> inFront)
+        => screens.Any(s => s.Contains(client)) && !inFront.Any(client.IntersectsWith);
 
     private static byte[] PrintClient(IntPtr hwnd, Bitmap bitmap)
     {
@@ -230,6 +293,13 @@ public sealed class WindowCapturer : IWindowCapturer
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsIconic(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

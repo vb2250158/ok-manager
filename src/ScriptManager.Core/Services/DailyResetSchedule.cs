@@ -107,12 +107,15 @@ public static class DailyResetSchedule
         return latest;
     }
 
-    public static void PreserveQueueProgress(IReadOnlyList<RunHistoryEntry> history, DateTimeOffset now, AppState state)
+    public static void PreserveQueueProgress(IReadOnlyList<RunHistoryEntry> history, DateTimeOffset now, AppState state,
+        Func<string, int>? resetHourFor = null)
     {
         var day = GetLogicalDate(now, state.DailyResetHour);
         var queued = GetQueueProgress(history, day, state);
         // Read the prior snapshot before replacing its date, including on repeated cleanups.
-        state.ClearedSuccessfulProjects = [.. GroupSchedulePlanner.SuccessfulProjects(history, day, state)];
+        state.ClearedSuccessfulProjects = [.. GroupSchedulePlanner.SuccessfulProjects(
+            history, now, state, resetHourFor ?? (_ => state.DailyResetHour))];
+        state.ClearedAttempts = DailyAttemptPolicy.PreserveCounts(history, state.ClearedAttempts, now);
         state.ClearedQueueTasks = queued.Values
             .Where(item => item.Status == RunHistoryItemStatus.Succeeded)
             .Select(item => new CompletedQueueTask(item.ScriptId, item.TaskName, item.March7thAccountKey))

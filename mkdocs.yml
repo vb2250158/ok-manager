@@ -43,8 +43,12 @@ nav:
       - 首页: index.md
       - 下载与安装: getting-started.md
       - 队列与运行位置: queue.md
+      - 官方启动器: official-launcher.md
       - 运行证据: run-evidence.md
+      - 每日领取校验: claim-verification.md
       - 游戏自动化工作流: automation-workflow.md
+      - 操作提示词: prompts/ok-manager-operator.md
+      - 迁移说明: migration-from-yeyugamer.md
       - 子会话: child-session.md
       - 常见问题: faq.md
   - English:

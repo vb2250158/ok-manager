@@ -35,6 +35,11 @@ public static class QueueUpdateRunner
         }
 
         var exe = Path.IsPathRooted(step.Executable) ? step.Executable : Path.Combine(installDirectory, step.Executable);
+        if (OfficialLauncher.IsClient(exe))
+        {
+            logs?.LogWarning(manifest.Id, "更新入口指向游戏本体，已跳过助手更新。", "更新");
+            return;
+        }
         if (!File.Exists(exe))
         {
             logs?.LogWarning(manifest.Id, $"找不到更新程序 {exe}，跳过运行前更新。", "更新");

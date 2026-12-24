@@ -1,0 +1,55 @@
+# 每日领取校验
+
+[运行报告](run-evidence.md)保存同一次执行的原图和时间线。每次派发留下运行次数。完整领取需要独立的角色绑定、每日任务和领奖画面，且程序成功退出。缺少证据时保留未核验状态，队列继续后面的项目。
+
+## 首次配置
+
+1. 在执行机打开报告采集，按游戏内角色页核对区服、完整角色标识、当前登录账号和启用状态。多账号要逐一核实。为不同账号生成独立的不透明标识，避免用手机号、角色名、文件夹名或排队顺序猜测。
+2. 用此前独立运行的游戏原图校准。保留待领、领取后、错账号、错误标签和遮挡反例。按报告里实际的 JPEG 尺寸标注像素位置。领取后画面须同时看到唯一身份、每日面板和全部奖励档位。身份被隐藏、奖励被弹窗挡住或只拍到满分时仍需补图。
+3. 在程序目录的 `custom/claim-profiles/<脚本 ID>.json` 私下保存规则。图像和规则放同一目录，仅使用文件名。先在隔离目录回归，再用新一轮执行验收。规则和图像必须早于被核验的运行，禁止用本轮图片补签本轮。不要提交真实规则、图片、账号或运行产物。
+
+下方为两个档位的结构示例。占位账号需要替换，区域坐标和任务名称以实际截图与队列历史为准。
+
+```json
+{
+  "ScriptId": "sample",
+  "ResetHour": 4,
+  "DailyTasks": ["DailyTask"],
+  "Bindings": [
+    {
+      "TargetKey": "desktop:MainDesktop",
+      "Enabled": true,
+      "AccountKey": "<随机生成的非零 GUID，N 格式>",
+      "Identity": [{"File":"role.png","X":900,"Y":680,"Width":180,"Height":24}]
+    }
+  ],
+  "Panel": [{"File":"daily.png","X":48,"Y":18,"Width":154,"Height":44}],
+  "Claimed": [
+    {"File":"after.png","X":480,"Y":570,"Width":38,"Height":38},
+    {"File":"after.png","X":620,"Y":570,"Width":38,"Height":38}
+  ],
+  "Pending": [
+    {"File":"before.png","X":480,"Y":570,"Width":38,"Height":38},
+    {"File":"before.png","X":620,"Y":570,"Width":38,"Height":38}
+  ]
+}
+```
+
+- `ResetHour` 可省略，沿用管理器的日切小时。`DailyTasks` 精确匹配历史中的 `TaskName`。只有确认默认任务是每日流程时才将空字符串加入名单。
+- 每个目标只允许一个明确启用的角色。三月七指定单账号任务沿用管理器的 16 位大写十六进制账号摘要。`current` 使用明确的单角色绑定，自动轮换与 `all` 不能按单人领取验收。
+- 模板采用全帧图片、左上角原点、固定像素区域。`Identity`、`Panel`、`Claimed` 各自必须全部命中，`Pending` 命中任一项就拒绝。每一档都要标注。身份、标题与已领标志各用独立区域。每个区域至少 5×5 像素，避免纯色、共用前缀、动态特效和跨账号相同头像。
+- 校验会复核报告编号、任务、账号、逻辑日、时间范围、回放和所有原图摘要。官方启动器更新或登录跨日时，以助手实际启动回执为准。回执之前的截图仍校验摘要，不计入领奖。没有回执时沿用本次记录的开始时间。助手本身跨日的结果保持未核验。
+- 启动后至少需要两个不同的游戏帧。允许游戏窗口出现前和消失后的空档，中间缺帧则保持未核验。最后一次识别到的每日面板必须满足全部条件。
+- 历史中的 `ScreenshotMatched` 表示截图核验结果，`PostClaimFile` 指向该报告 `frames/` 中的原图。即使截图匹配，非零退出、取消和超时也无法得到 `Completed=true`。`--skip-if-done` 会重新核验证据，原图、回放或绑定失效后不会依靠旧标志跳过。
+
+## 离线回归
+
+在 Windows 安装 .NET 10 SDK 后，从源码根目录运行。`<测试根目录>` 是隔离目录，其下也按 `custom/claim-profiles/` 组织素材。最后可传多张原图或录像提取帧。
+
+```powershell
+dotnet run --file tools/inspect-claim-frames.cs -- "<测试根目录>" sample desktop:MainDesktop - "before.jpg" "after.jpg"
+dotnet run --file tools/inspect-claim-frames.cs -- "<测试根目录>" sample - - "partial.jpg"
+dotnet test tests/ScriptManager.Tests/ScriptManager.Tests.csproj --filter FullyQualifiedName~DailyClaimVerifierTests
+```
+
+首条命令核对绑定，三月七任务可将最后一个 `-` 换成原生账号键。第二条以 `- -` 只检查已有区域，可省略 `Bindings` 和尚无样本的奖励组。缺失区域一律返回未命中。每张图输出一行 `simulation` 观察结果。`IsReferenceFrame=true` 表示和校准图逐字节一致，须另选独立测试帧。输入无效时输出 `Observation=null` 并返回非零退出码。工具不启动游戏、不生成运行记录，模拟结果不能证明实际领取。

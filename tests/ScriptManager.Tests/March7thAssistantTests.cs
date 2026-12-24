@@ -66,6 +66,15 @@ public sealed class March7thAssistantTests : IDisposable
     }
 
     [Fact]
+    public void IncompleteUnicodeInCliJsonDoesNotEscapeTheTaskOrAccountPicker()
+    {
+        Assert.Empty(March7thTaskService.ParseTasks("""[{"id":"daily","name":"\ud800"}]"""));
+        Assert.Empty(March7thTaskService.ParseTasks("""[{"id":"daily","name":"\ud800"""));
+        Assert.Null(March7thTaskService.ParseAccounts("""{"accounts":{"list":[{"uid":"123456789","name":"\ud800"}]}}"""));
+        Assert.Equal("😀", Assert.Single(March7thTaskService.ParseTasks("""[{"id":"daily","name":"\ud83d\ude00"}]""")).Name);
+    }
+
+    [Fact]
     public void TaskList_PreservesCliLabelsAndOrder_RejectsInvalidAndDuplicateIds()
     {
         var tasks = March7thTaskService.ParseTasks("""

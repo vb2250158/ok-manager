@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using ScriptManager.Core.Localization;
 using ScriptManager.Core.Models;
 
 namespace ScriptManager.Core.Services;
@@ -67,6 +68,34 @@ public sealed partial class RunHistoryStoreService
             .ToList();
     }
 
+    /// <summary>Freeze the rows before yielding to another target. A checkpoint must never send notifications.</summary>
+    public async Task<bool> TrySaveCheckpointAsync(RunHistoryEntry live, DateTimeOffset? now = null)
+    {
+        if (live.Items.Count == 0) return false;
+        var snapshot = new RunHistoryEntry
+        {
+            Id = live.Id,
+            IsQueueRun = live.IsQueueRun,
+            IsIncomplete = true,
+            StartedAt = live.StartedAt,
+            EndedAt = live.Items.Max(item => item.EndedAt),
+            // Older versions do not know IsIncomplete. Never show a partially executed queue as a success.
+            Outcome = RunHistoryOutcome.Cancelled,
+            Summary = Loc.Format("Reports_CheckpointSummary", live.Items.Count),
+            Items = [.. live.Items]
+        };
+        try
+        {
+            await Task.Run(() => AddAsync(snapshot, now)).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception)
+        {
+            // The next target and the final write both retry the entire snapshot.
+            return false;
+        }
+    }
+
     /// <summary>
     /// Appends a new run entry, prunes entries outside the retention period, and saves atomically.
     /// </summary>
@@ -78,15 +107,29 @@ public sealed partial class RunHistoryStoreService
         await _ioLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            var entries = ReadStoredEntries()
+            // A transient read/parse failure must never erase previous runs during an update.
+            var entries = ReadCleanupHistory()
                 .Where(e => IsRecent(e, cutoff))
                 .ToList();
 
+            if (entry.IsIncomplete && entries.Any(e =>
+                    string.Equals(e.Id, entry.Id, StringComparison.OrdinalIgnoreCase) &&
+                    (!e.IsIncomplete || e.Items.Count >= entry.Items.Count)))
+                return; // A newer snapshot or the final result won the write race.
+
+            // An older report has one owner. Never apply a later history row to its HTML.
+            var usedReports = entries.SelectMany(e => e.Items).Select(i => i.ReportId).ToHashSet();
             entries.RemoveAll(e => string.Equals(e.Id, entry.Id, StringComparison.OrdinalIgnoreCase));
             entries.Insert(0, entry);
             entries = entries.OrderByDescending(e => e.StartedAt).ToList();
 
             WriteStoredEntries(entries);
+
+            foreach (var rows in entry.Items.Where(i => i.ReportId.HasValue).GroupBy(i => i.ReportId))
+            {
+                if (rows.Count() == 1 && !usedReports.Contains(rows.Key))
+                    RunReportWriter.AttachOutcome(_paths, rows.First());
+            }
         }
         finally
         {
@@ -235,18 +278,25 @@ public sealed partial class RunHistoryStoreService
         if (startedAt < cutoff)
             return null;
 
-        var scriptId = folderName[..^16];
+        var scriptId = RunMonitor.ReportScriptId(folderName);
         var scriptName = scriptId;
-        var endedAt = new DateTimeOffset(File.GetLastWriteTime(reportPath));
-        if (endedAt < startedAt) endedAt = startedAt;
+        var endedAt = startedAt;
         var targetName = "主桌面";
-        var exitCode = 0;
-        var status = RunHistoryItemStatus.Succeeded;
+        var exitCode = -1;
+        var status = RunHistoryItemStatus.Failed;
+        Guid? reportId = null;
         var issueCount = 0;
 
         try
         {
+            var info = new FileInfo(reportPath);
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0 ||
+                info.Length is 0 or > 32 * 1024 * 1024) return BuildEntry();
+            endedAt = new DateTimeOffset(info.LastWriteTime);
+            if (endedAt < startedAt) endedAt = startedAt;
             var html = File.ReadAllText(reportPath, Encoding.UTF8);
+            if (!html.TrimEnd().EndsWith("</html>", StringComparison.OrdinalIgnoreCase)) return BuildEntry();
 
             var h1 = H1Regex().Match(html);
             if (h1.Success)
@@ -268,45 +318,77 @@ public sealed partial class RunHistoryStoreService
                 targetName = WebUtility.HtmlDecode(modeMatch.Groups[1].Value.Trim());
 
             var codeMatch = MetaFieldRegex("退出码").Match(html);
-            if (codeMatch.Success && int.TryParse(codeMatch.Groups[1].Value.Trim(), out var parsedCode))
-                exitCode = parsedCode;
+            var hasCode = int.TryParse(codeMatch.Groups[1].Value.Trim(), out var parsedCode);
+            if (hasCode) exitCode = parsedCode;
 
             issueCount = IssueArticleRegex().Matches(html).Count;
 
-            if (html.Contains("已手动停止", StringComparison.Ordinal))
+            if (folderName.Length == scriptId.Length + 49)
+            {
+                // A detached v2 report needs a matching process result, never a default zero.
+                var file = new FileInfo(Path.Combine(dir, "evidence.json"));
+                if (!file.Exists || file.Length is 0 or > 32 * 1024 * 1024 ||
+                    (file.Attributes & FileAttributes.ReparsePoint) != 0) return BuildEntry();
+                var record = JsonSerializer.Deserialize<RunEvidenceManifest>(File.ReadAllBytes(file.FullName));
+                if (record is not { SchemaVersion: 2 } || record.ScriptId != scriptId ||
+                    record.ReportId == Guid.Empty || !folderName.StartsWith($"{scriptId}~{record.ReportId:N}-", StringComparison.OrdinalIgnoreCase) ||
+                    !html.Contains(RunReportWriter.ReportMeta(record.ReportId), StringComparison.Ordinal) ||
+                    record.EndedAt < record.StartedAt || (!record.WasCancelled && (!hasCode || exitCode != record.ExitCode)) ||
+                    (record.ProcessSucceeded && (record.WasCancelled || record.TimedOut || record.ExitCode != 0)))
+                    return BuildEntry();
+                reportId = record.ReportId;
+                startedAt = record.StartedAt;
+                endedAt = record.EndedAt;
+                exitCode = record.ExitCode;
+                status = record.ProcessSucceeded ? RunHistoryItemStatus.Succeeded
+                    : record.WasCancelled && !record.TimedOut ? RunHistoryItemStatus.Cancelled : RunHistoryItemStatus.Failed;
+            }
+            else if (html.Contains("ok-manager-report-id", StringComparison.Ordinal))
+                return BuildEntry();
+            else if (html.Contains("已手动停止", StringComparison.Ordinal))
                 status = RunHistoryItemStatus.Cancelled;
-            else if (html.Contains("运行失败", StringComparison.Ordinal) || exitCode != 0)
-                status = RunHistoryItemStatus.Failed;
+            else if (!hasCode)
+                return BuildEntry();
+            else if (exitCode == 0 && !html.Contains("运行失败", StringComparison.Ordinal))
+                status = RunHistoryItemStatus.Succeeded;
+            return BuildEntry(incomplete: false);
         }
         catch
         {
-            // Keep folder-derived fallback metadata.
+            // Keep folder-derived fallback metadata without inventing a successful process.
+            return BuildEntry();
         }
 
-        var item = new RunHistoryItem
+        RunHistoryEntry BuildEntry(bool incomplete = true)
         {
-            ScriptId = scriptId,
-            ScriptName = scriptName,
-            TargetName = targetName,
-            StartedAt = startedAt,
-            EndedAt = endedAt,
-            Status = status,
-            ExitCode = exitCode,
-            IssueCount = issueCount,
-            ReportPath = reportPath
-        };
+            var item = new RunHistoryItem
+            {
+                ScriptId = scriptId,
+                ScriptName = scriptName,
+                TargetName = targetName,
+                StartedAt = startedAt,
+                EndedAt = endedAt,
+                Status = status,
+                ExitCode = exitCode,
+                ErrorMessage = incomplete ? Loc.Get("Reports_Unavailable") : null,
+                ReportId = reportId,
+                IssueCount = issueCount,
+                ReportPath = reportPath
+            };
 
-        var (outcome, summary) = Summarize(isQueueRun: false, wasCancelled: status == RunHistoryItemStatus.Cancelled, new[] { item });
-        return new RunHistoryEntry
-        {
-            Id = "legacy-" + folderName,
-            IsQueueRun = false,
-            StartedAt = startedAt,
-            EndedAt = endedAt,
-            Outcome = outcome,
-            Summary = summary,
-            Items = new List<RunHistoryItem> { item }
-        };
+            var (outcome, summary) = Summarize(isQueueRun: false, wasCancelled: status == RunHistoryItemStatus.Cancelled, new[] { item });
+            return new RunHistoryEntry
+            {
+                Id = "legacy-" + folderName,
+                IsIncomplete = incomplete,
+                IsQueueRun = false,
+                StartedAt = startedAt,
+                EndedAt = endedAt,
+                Outcome = outcome,
+                Summary = summary,
+                Items = new List<RunHistoryItem> { item }
+            };
+        }
     }
 
     private static Regex MetaFieldRegex(string label) =>

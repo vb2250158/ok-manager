@@ -72,15 +72,11 @@ sealed class Program
             return 0;
         }
 
-        // Started by that task to catch up a run the user already did today (and then exited): stay closed.
+        // Validate the requested time window independently from Windows logon auto-start.
         if (isWake)
         {
             var state = new StateStoreService(new AppPaths()).Load();
-            if (QueueAutoRunScheduler.ShouldSkipAutoStart(
-                    state.LastCompletedQueueLogicalDate,
-                    state.LastExitedAfterQueueLogicalDate,
-                    DateTimeOffset.Now,
-                    state.DailyResetHour))
+            if (QueueAutoRunScheduler.ShouldSkipWake(state, DateTimeOffset.Now))
             {
                 return 0;
             }
@@ -97,17 +93,17 @@ sealed class Program
             acquireTimeout = TimeSpan.FromSeconds(5);
         }
 
+        if (!QueueRunOptions.TryParse(args, out var request))
+            return 2;
+
         // Enforce a single running instance per user across sessions (including sleep/wake & manual launches).
         using var singleInstance = SingleInstanceGuard.TryAcquire(acquireTimeout);
         if (singleInstance is null)
         {
             if (!isAutoStart && !isWake)
             {
-                var runQueue = args.Any(a => string.Equals(a, "--run-queue", StringComparison.OrdinalIgnoreCase));
-                var command = runQueue
-                    ? SingleInstanceGuard.ActivateAndRunQueueCommand
-                    : SingleInstanceGuard.ActivateCommand;
-                SingleInstanceGuard.NotifyExistingInstance(command);
+                var notified = SingleInstanceGuard.NotifyExistingInstance(SingleInstanceGuard.ActivationCommand(request));
+                if (request is not null && !notified) return 1;
             }
             return 0;
         }
@@ -116,6 +112,7 @@ sealed class Program
         StartupPreload.Start();
 
         App.SingleInstance = singleInstance;
+        App.StartupQueue = request;
         StartupTrace.Mark("avalonia-start");
         try
         {
@@ -124,6 +121,7 @@ sealed class Program
         finally
         {
             App.SingleInstance = null;
+            App.StartupQueue = null;
         }
     }
 

@@ -42,19 +42,19 @@ public sealed class ChildSessionScriptRunner : IScriptSessionRunner
         CancellationToken cancellationToken = default,
         RunCapture? capture = null)
     {
-        var launch = _paths.ResolveLaunch(manifest, argumentsOverride);
+        var launch = _paths.ResolveSessionLaunch(manifest, argumentsOverride);
         var exePath = launch.ExecutablePath;
         if (launch.Error is { } launchError)
         {
             _logs.LogError(manifest.Id, launchError, "子会话运行器");
-            return new ScriptRunResult(manifest.Id, -1, false, launchError);
+            return new ScriptRunResult(manifest.Id, -1, false, launchError) { PreflightFailed = true };
         }
 
         if (!File.Exists(exePath))
         {
             var err = $"未找到可执行文件: {exePath}，请先安装脚本。";
             _logs.LogError(manifest.Id, err, "子会话运行器");
-            return new ScriptRunResult(manifest.Id, -1, false, err);
+            return new ScriptRunResult(manifest.Id, -1, false, err) { PreflightFailed = true };
         }
 
         if (!_controller.IsAgentConnected)
@@ -67,12 +67,12 @@ public sealed class ChildSessionScriptRunner : IScriptSessionRunner
             catch (OperationCanceledException ex)
             {
                 _logs.LogWarning(manifest.Id, $"连接子会话已取消: {ex.Message}", "子会话运行器");
-                return new ScriptRunResult(manifest.Id, -1, WasCancelled: true, ErrorMessage: ex.Message);
+                return new ScriptRunResult(manifest.Id, -1, WasCancelled: true, ErrorMessage: ex.Message) { PreflightFailed = true };
             }
             catch (Exception ex)
             {
                 _logs.LogError(manifest.Id, $"连接子会话失败: {ex.Message}", "子会话运行器");
-                return new ScriptRunResult(manifest.Id, -1, false, ex.Message);
+                return new ScriptRunResult(manifest.Id, -1, false, ex.Message) { PreflightFailed = true };
             }
         }
 
@@ -80,7 +80,8 @@ public sealed class ChildSessionScriptRunner : IScriptSessionRunner
         var args = launch.Arguments;
         _logs.LogInfo(manifest.Id, $"已派发至子会话代理执行: \"{exePath}\" {launch.DisplayArguments}", "子会话运行器");
 
-        return await _pipeHost.RunScriptAsync(manifest, exePath, args, workingDir, cancellationToken, capture, launch.EnvironmentVariables)
+        return await _pipeHost.RunScriptAsync(manifest, exePath, args, workingDir, cancellationToken, capture,
+                launch.EnvironmentVariables, launch.OfficialLauncher)
             .ConfigureAwait(false);
     }
 

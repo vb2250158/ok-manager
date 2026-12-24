@@ -65,6 +65,9 @@ public static class RunFrameKinds
 
     /// <summary>The game window named by <see cref="ScriptManifest.GameWindow"/>.</summary>
     public const string Game = "game";
+
+    /// <summary>A skipped capture tick. Sent through the same pipe as frames, never linked as an image.</summary>
+    public const string Gap = "gap";
 }
 
 /// <summary>One screenshot taken while a project runs.</summary>
@@ -95,7 +98,7 @@ public sealed class RunCapture
     /// <summary>Called when the child agent confirms that the process started.</summary>
     public Action? OnStarted { get; init; }
 
-    /// <summary>Called for every saved frame (from a background thread).</summary>
+    /// <summary>Called for saved frames and gap markers (from a background thread).</summary>
     public Action<RunFrame>? OnFrame { get; init; }
 
     /// <summary>

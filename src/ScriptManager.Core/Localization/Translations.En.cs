@@ -355,13 +355,20 @@ internal static partial class Translations
         ["Reports_QueueRun"] = "Queue Run",
         ["Reports_SingleRun"] = "Single Run",
         ["Reports_QueueRunTitle"] = "Queue Run · {0} project(s)",
-        ["Reports_OutcomeSucceeded"] = "Completed",
+        ["Reports_OutcomeSucceeded"] = "Run complete",
         ["Reports_OutcomePartialFailed"] = "Partial Failure",
         ["Reports_OutcomeFailed"] = "Failed",
         ["Reports_OutcomeCancelled"] = "Stopped",
-        ["Reports_ItemSucceeded"] = "Succeeded",
-        ["Reports_ItemFailed"] = "Failed",
-        ["Reports_ItemCancelled"] = "Cancelled",
+        ["Reports_ItemSucceeded"] = "Script succeeded",
+        ["Reports_ItemFailed"] = "Run failed",
+        ["Reports_ItemCancelled"] = "Run cancelled",
+        ["Reports_GameDayAttempt"] = "Game day {0} · Attempt {1}",
+        ["Reports_ClaimVerified"] = "Daily claim verified for this run",
+        ["Reports_ClaimUnverified"] = "Daily claim unverified",
+        ["Reports_ClaimAccountUnknown"] = "Account unknown · Claim unverified",
+        ["Reports_ClaimOutsideDailyTask"] = "Daily checks not set for this task",
+        ["Reports_ClaimUnchecked"] = "Claim not checked",
+        ["Reports_Unavailable"] = "No report",
         ["Reports_IssueFound"] = "{0} issue(s)",
         ["Reports_NoIssues"] = "No issues",
         ["Reports_DayRuns"] = "{0} run(s)",
@@ -677,6 +684,10 @@ internal static partial class Translations
         ["Main_ExecFailed"] = "Execution failed.",
         ["Main_QueueTimeoutMsg"] = "Ran over {0} minutes; terminated and skipped.",
         ["Main_QueueStopped"] = "Queue stopped.",
+        ["Main_QueueFilteredTarget"] = "Skipped {0} by command-line filter.",
+        ["Main_QueueFilteredCount"] = "Targets skipped by command-line filter: {0}.",
+        ["Reports_Incomplete"] = "Incomplete",
+        ["Reports_CheckpointSummary"] = "Saved records for {0} targets. No final result yet.",
         ["Main_QueueAllDone"] = "Queue completed.",
         ["Main_QueuePartialFailed"] = "Queue finished with some failures.",
         ["Main_QueueStopping"] = "Stopping current queue task...",

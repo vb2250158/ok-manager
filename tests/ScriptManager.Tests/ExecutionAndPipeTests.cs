@@ -95,20 +95,9 @@ public sealed class ExecutionAndPipeTests : IDisposable
         var pipeName = "OKManager.TestPipe." + Guid.NewGuid().ToString("N");
         pipeHost.StartListening(pipeName);
 
-        // Locate built ScriptManager.Agent.exe
-        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
-        // The agent targets a Windows 10 SDK framework (for Windows.Graphics.Capture); prefer the configuration
-        // these tests were built in, so a stale build of the other one is not picked up.
-        const string agentFramework = "net10.0-windows10.0.19041.0";
-        var configuration = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)
-            ? "Release"
-            : "Debug";
-        var otherConfiguration = configuration == "Release" ? "Debug" : "Release";
-        var agentExe = Path.Combine(repoRoot, "src", "ScriptManager.Agent", "bin", configuration, agentFramework, "ScriptManager.Agent.exe");
-        if (!File.Exists(agentExe))
-        {
-            agentExe = Path.Combine(repoRoot, "src", "ScriptManager.Agent", "bin", otherConfiguration, agentFramework, "ScriptManager.Agent.exe");
-        }
+        // The project reference puts the matching host and DLL beside this test assembly,
+        // including isolated builds. A fallback to another configuration could test stale code.
+        var agentExe = Path.Combine(AppContext.BaseDirectory, "ScriptManager.Agent.exe");
         Assert.True(File.Exists(agentExe), $"Expected built agent at {agentExe}");
 
         // stdout and stderr handlers can publish concurrently.

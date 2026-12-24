@@ -12,11 +12,14 @@ public sealed class QueueAttempt(DateTimeOffset startedAt, int targetCount)
         item.AttemptId = _id;
         item.AttemptStartedAt = startedAt;
         item.ExpectedTargetCount = targetCount;
-        item.TargetKey = target.Kind == ExecutionTargetKind.Emulator
-            ? $"emulator:{target.EmulatorInstance!.InstanceKey}"
-            : $"desktop:{target.SessionMode}";
+        item.TargetKey = KeyFor(target);
         return item;
     }
+
+    public static string KeyFor(ExecutionTarget target) =>
+        target.Kind == ExecutionTargetKind.Emulator
+            ? $"emulator:{target.EmulatorInstance!.InstanceKey}"
+            : $"desktop:{target.SessionMode}";
 
     // Group only within a queue entry. Without an ID we cannot infer retry boundaries,
     // so keep the legacy rule that every recorded target of that project must succeed.
@@ -39,7 +42,12 @@ public sealed class QueueAttempt(DateTimeOffset startedAt, int targetCount)
                 ScriptId = first.ScriptId,
                 TaskName = last.TaskName,
                 March7thAccountKey = last.March7thAccountKey,
-                StartedAt = first.AttemptStartedAt ?? first.StartedAt,
+                // A launcher update can straddle a reset. Only attribute a multi-target success to
+                // the new day if every target has a receipt starting on or after that reset.
+                StartedAt = attempt.All(item => item.AssistantStartedAt is { } started &&
+                                                 started >= item.StartedAt && started <= item.EndedAt)
+                    ? attempt.Min(item => item.AssistantStartedAt!.Value)
+                    : first.AttemptStartedAt ?? first.StartedAt,
                 EndedAt = last.EndedAt,
                 IssueCount = attempt.Sum(i => i.IssueCount),
                 ExitCode = (failure ?? last).ExitCode,
