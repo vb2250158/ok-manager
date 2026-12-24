@@ -44,6 +44,22 @@ public sealed class OfficialLauncherTests : IDisposable
     }
 
     [Fact]
+    public void SilverPalaceVersionedWindowHostIsOnlyAnObservationTarget()
+    {
+        var host = Local("cn/1.2.8.2416/SilverPalaceLauncherCN.exe");
+        var profile = new OfficialLauncherProfile(Local("cn/Launcher.exe"), Local("SilverPalaceClient-Win64-Shipping.exe"),
+            UiLauncherPath: host);
+        Assert.Null(Validate("ok-spa", profile));
+        Assert.NotNull(Validate("ok-spa", profile with { LauncherPath = host }));
+        Assert.NotNull(Validate("ok-spa", profile with { ClientPath = host }));
+        Assert.NotNull(Validate("ok-spa", profile with { UiLauncherPath = Local("other/1.2.8.2416/SilverPalaceLauncherCN.exe") }));
+        Assert.NotNull(Validate("ok-spa", profile with { UiLauncherPath = Local("cn/other/SilverPalaceLauncherCN.exe") }));
+        Assert.NotNull(Validate("ok-ap", profile with { ClientPath = Local("AzurPromilia.exe") }));
+        Assert.Contains("本体", new AppPaths(_root.FullName).ResolveLaunch(
+            new ScriptManifest { Id = "custom-test", Executable = host }).Error);
+    }
+
+    [Fact]
     public void OnlyTheMatchingOfficialShortcutArgumentsCanSelectAGame()
     {
         var zzz = new OfficialLauncherProfile(Local("launcher.exe"), Local("ZenlessZoneZero.exe"),

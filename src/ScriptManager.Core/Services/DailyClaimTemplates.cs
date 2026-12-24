@@ -13,6 +13,7 @@ internal sealed class DailyClaimTemplates
 {
     private readonly record struct Patch(Rectangle Area, byte[] Bgr);
     private readonly List<Patch> _identity = [], _panel = [], _claimed = [], _pending = [];
+    private ClaimIdentityReference[][]? _choices;
     private Size _size;
     public HashSet<string> SourceHashes { get; } = new(StringComparer.Ordinal);
 
@@ -26,11 +27,36 @@ internal sealed class DailyClaimTemplates
              profile.Pending is not { Length: > 0 })) return null;
 
         var rules = new DailyClaimTemplates();
-        var groups = new (ClaimRegion[] Regions, List<Patch> Patches)[]
-        {
+        List<(ClaimRegion[] Regions, List<Patch> Patches)> groups =
+        [
             (binding?.Identity ?? [], rules._identity), (profile.Panel, rules._panel),
             (profile.Claimed ?? [], rules._claimed), (profile.Pending ?? [], rules._pending)
-        };
+        ];
+        Dictionary<string, string>? pins = null;
+        List<List<Patch>>? identities = null;
+        if (binding?.IdentityVariants is { Length: > 0 } variants)
+        {
+            var primary = binding.Identity!;
+            if (primary.Any(r => r is null || string.IsNullOrWhiteSpace(r.File)) ||
+                primary.Any(r => !string.Equals(r.File, primary[0].File, StringComparison.OrdinalIgnoreCase)) ||
+                variants[0] is null) return null;
+
+            pins = new(StringComparer.OrdinalIgnoreCase) { [primary[0].File] = variants[0].BaseSha256 };
+            identities = [rules._identity];
+            foreach (var variant in variants)
+            {
+                if (variant is null || variant.AccountKey != binding.AccountKey ||
+                    string.IsNullOrWhiteSpace(variant.File) || !pins.TryAdd(variant.File, variant.Sha256) ||
+                    !string.Equals(variant.BaseSha256, variants[0].BaseSha256, StringComparison.OrdinalIgnoreCase))
+                    return null;
+                var patches = new List<Patch>();
+                identities.Add(patches);
+                groups.Add((primary.Select(r => r with { File = variant.File }).ToArray(), patches));
+            }
+            var digests = pins.Values.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (digests.Count != pins.Count) return null;
+            if (UsesAnotherRole(root, profile, binding, pins, digests)) return null;
+        }
         var regions = groups.SelectMany(g => g.Regions.Select(r => (Region: r, g.Patches))).ToList();
         if (regions.Any(r => r.Region is null || string.IsNullOrWhiteSpace(r.Region.File) ||
             r.Region.File.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)) return null;
@@ -42,7 +68,10 @@ internal sealed class DailyClaimTemplates
                 file.CreationTimeUtc >= before || file.LastWriteTimeUtc >= before ||
                 file.Length is 0 or > 32 * 1024 * 1024) return null;
             using var stream = file.OpenRead();
-            rules.SourceHashes.Add(Convert.ToHexStringLower(SHA256.HashData(stream)));
+            string digest = Convert.ToHexStringLower(SHA256.HashData(stream));
+            if (pins is not null && pins.TryGetValue(source.Key, out var expected) &&
+                !string.Equals(digest, expected, StringComparison.OrdinalIgnoreCase)) return null;
+            rules.SourceHashes.Add(digest);
             stream.Position = 0;
             using var bitmap = new Bitmap(stream);
             if (rules._size.IsEmpty) rules._size = bitmap.Size;
@@ -62,7 +91,45 @@ internal sealed class DailyClaimTemplates
         if (rules._identity.Any(i => rules._panel.Concat(rules._claimed).Concat(rules._pending)
                 .Any(marker => i.Area.IntersectsWith(marker.Area))) ||
             rules._panel.Any(p => rules._claimed.Any(c => c.Area.IntersectsWith(p.Area)))) return null;
+        if (identities is not null)
+        {
+            // Each column represents one complete reference. Read the corresponding region from
+            // the game only once, even if several independently verified backgrounds are available.
+            rules._choices = rules._identity.Select((_, index) => identities.Select(group =>
+                new ClaimIdentityReference(group[index].Bgr)).ToArray()).ToArray();
+        }
         return rules;
+    }
+
+    private static bool UsesAnotherRole(string root, DailyClaimProfile profile, ClaimBinding selected,
+        Dictionary<string, string> pins, HashSet<string> digests)
+    {
+        // Disabled and single-reference roles may have no stored hashes. Check the actual files
+        // once per profile load so a renamed copy cannot become another role's lighting variant.
+        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var other in profile.Bindings ?? [])
+        {
+            if (other is null || other.AccountKey == selected.AccountKey) continue;
+            foreach (var region in other.Identity ?? [])
+                if (region?.File is { } file) files.Add(file);
+            foreach (var variant in other.IdentityVariants ?? [])
+            {
+                if (variant is null) continue;
+                if (digests.Contains(variant.Sha256) || digests.Contains(variant.BaseSha256)) return true;
+                if (variant.File is not null) files.Add(variant.File);
+            }
+        }
+        foreach (var name in files)
+        {
+            if (pins.ContainsKey(name)) return true;
+            if (string.IsNullOrWhiteSpace(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) continue;
+            var file = new FileInfo(Path.Combine(root, name));
+            if (!file.Exists || file.Length is 0 or > 32 * 1024 * 1024) continue;
+            if ((file.Attributes & FileAttributes.ReparsePoint) != 0) return true;
+            using var stream = file.OpenRead();
+            if (digests.Contains(Convert.ToHexStringLower(SHA256.HashData(stream)))) return true;
+        }
+        return false;
     }
 
     public DailyFrameObservation Observe(Bitmap frame)
@@ -71,9 +138,26 @@ internal sealed class DailyClaimTemplates
             Matches(template.Bgr, ReadPatch(frame, template.Area), threshold);
         if (frame.Size != _size || !_panel.All(p => Hit(p, .93)))
             return new(false, false, false, false);
-        return new(true, _identity.Count > 0 && _identity.All(p => Hit(p, .99)),
+        return new(true, MatchesIdentity(frame),
             _claimed.Count > 0 && _claimed.All(p => Hit(p, .94)),
             _pending.Any(p => Hit(p, .90)));
+    }
+
+    private bool MatchesIdentity(Bitmap frame)
+    {
+        if (_choices is null)
+            return _identity.Count > 0 && _identity.All(p => Matches(p.Bgr, ReadPatch(frame, p.Area), .99));
+
+        // Start afresh for each frame. Once a reference misses one part of the role, another
+        // reference cannot supply just that part and keep the first reference eligible.
+        var count = _choices[0].Length;
+        Span<bool> eligible = count <= 64 ? stackalloc bool[count] : new bool[count];
+        eligible.Fill(true);
+        for (int i = 0; i < _identity.Count; i++)
+            if (!ClaimIdentityReference.Filter(ReadPatch(frame, _identity[i].Area), _choices[i], eligible,
+                    lastRegion: i == _identity.Count - 1))
+                return false;
+        return true;
     }
 
     private static byte[] ReadPatch(Bitmap image, Rectangle area)

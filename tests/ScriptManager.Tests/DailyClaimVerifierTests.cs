@@ -1,6 +1,8 @@
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ScriptManager.Core.Models;
 using ScriptManager.Core.Services;
 using ScriptManager.Win32;
@@ -60,6 +62,13 @@ public sealed class DailyClaimVerifierTests : IDisposable
                 g.FillRectangle(Brushes.White, x + (positive ? 0 : 16), 16, 16, 32);
             }
             Draw(0, state is not ("other" or "hud"));
+            if (state is "dim" or "top" or "bottom")
+            {
+                int y = state == "bottom" ? 32 : 16;
+                int height = state == "dim" ? 32 : 16;
+                g.FillRectangle(Brushes.LightGray, 0, y, 16, height);
+                g.FillRectangle(Brushes.DarkSlateGray, 16, y, 16, height);
+            }
             Draw(40, state is not ("weekly" or "hud"));
             Draw(80, state != "pending");
             Draw(120, state is not ("pending" or "partial"));
@@ -105,6 +114,189 @@ public sealed class DailyClaimVerifierTests : IDisposable
         DailyAttemptPolicy.ShouldSkip(new(SkipIfDone: true),
             new(item.ScriptId, item.TaskName, item.TargetKey!, item.AccountKey, item.GameDay!.Value, _reset),
             [item], [], item.EndedAt, Verify);
+
+    private static string Hash(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+
+    private void WriteLightingProfile(Action<JsonObject>? change = null)
+    {
+        var alternate = Path.Combine(Root, "low.png");
+        SaveFrame(alternate, "dim");
+        var settings = JsonNode.Parse(File.ReadAllText(Profile))!;
+        var binding = settings["Bindings"]![0]!;
+        binding["Identity"] = JsonSerializer.SerializeToNode(new[]
+        {
+            new ClaimRegion("after.png", 0, 16, 32, 16),
+            new ClaimRegion("after.png", 0, 32, 32, 16)
+        });
+        var variant = new JsonObject
+        {
+            ["File"] = "low.png", ["AccountKey"] = _alias, ["Sha256"] = Hash(alternate),
+            ["BaseSha256"] = Hash(Path.Combine(Root, "after.png"))
+        };
+        change?.Invoke(variant);
+        binding["IdentityVariants"] = new JsonArray(variant);
+        File.WriteAllText(Profile, settings.ToJsonString());
+    }
+
+    [Fact]
+    public void LightingVariantsRequireOneEntireRoleOnASingleFrame()
+    {
+        Assert.False(Verify(Record("pending,dim")).Completed);
+        WriteLightingProfile();
+        Assert.True(Verify(Record()).Completed);
+        var dim = Record("pending,dim");
+        Assert.True(Verify(dim).Completed);
+        Assert.True(Skip(dim));
+        Assert.False(Verify(Record("pending,top")).Completed);
+        Assert.False(Verify(Record("top,bottom")).Completed);
+        Assert.False(Verify(Record("dim,other")).Completed);
+        Assert.False(Verify(Record("dim,partial")).Completed);
+        SaveFrame(Path.Combine(Root, "low.png"), "other");
+        Assert.False(Skip(dim));
+    }
+
+    [Theory]
+    [InlineData("AccountKey")]
+    [InlineData("Sha256")]
+    [InlineData("BaseSha256")]
+    [InlineData("File")]
+    [InlineData("X")]
+    public void MisboundOrModifiedVariantCannotAuthorizeEvenAnOtherwiseValidRun(string field)
+    {
+        WriteLightingProfile(v => v[field] = field == "File" ? "../other.png" : "invalid");
+        var item = Record();
+        Assert.False(Verify(item).Completed);
+        Assert.False(Skip(item));
+    }
+
+    [Fact]
+    public void VariantCalibrationCannotBeReplayedAsAnIndependentGameFrame()
+    {
+        var path = Path.Combine(Root, "dim.jpg");
+        SaveFrame(path, "dim");
+        WriteLightingProfile(v =>
+        {
+            v["File"] = "dim.jpg";
+            v["Sha256"] = Hash(path);
+        });
+        var item = Record("pending,dim");
+        Assert.Equal("game-frame-invalid", Verify(item).Reason);
+        Assert.False(Skip(item));
+    }
+
+    [Fact]
+    public void DisabledRolesCannotLendTheirCalibrationToTheActiveAccount()
+    {
+        WriteLightingProfile();
+        var settings = JsonNode.Parse(File.ReadAllText(Profile))!;
+        settings["Bindings"]!.AsArray().Add(JsonSerializer.SerializeToNode(new ClaimBinding(
+            Target, false, Guid.NewGuid().ToString("N"), [new("LOW.png", 0, 16, 32, 32)])));
+        File.WriteAllText(Profile, settings.ToJsonString());
+        var item = Record("pending,dim");
+        Assert.Equal("templates-missing", Verify(item).Reason);
+        Assert.False(Skip(item));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RenamedCopyOfAnotherRolesImageCannotBeUsedAsALightingVariant(bool copied)
+    {
+        WriteLightingProfile();
+        var candidate = Path.Combine(Root, "low.png");
+        var inactive = Path.Combine(Root, "inactive-role.png");
+        SaveFrame(inactive, "other");
+        if (copied) File.Copy(inactive, candidate, overwrite: true);
+        var settings = JsonNode.Parse(File.ReadAllText(Profile))!;
+        settings["Bindings"]![0]!["IdentityVariants"]![0]!["Sha256"] = Hash(candidate);
+        settings["Bindings"]!.AsArray().Add(JsonSerializer.SerializeToNode(new ClaimBinding(
+            Target, false, Guid.NewGuid().ToString("N"), [new("inactive-role.png", 0, 16, 32, 32)])));
+        File.WriteAllText(Profile, settings.ToJsonString());
+        var item = Record(copied ? "pending,other" : "pending,dim");
+        Assert.Equal(!copied, Verify(item).Completed);
+        Assert.Equal(!copied, Skip(item));
+    }
+
+    [Fact]
+    public void ASecondFilenameCannotTurnTheBaseImageIntoAnIndependentVariant()
+    {
+        WriteLightingProfile(v =>
+        {
+            File.Copy(Path.Combine(Root, "after.png"), Path.Combine(Root, "low.png"), overwrite: true);
+            v["Sha256"] = Hash(Path.Combine(Root, "low.png"));
+        });
+        Assert.Equal("templates-missing", Verify(Record()).Reason);
+    }
+
+    [Fact]
+    public void VariantProfilesCannotReviveAnOldManifestOrRebindAnAlreadyCompletedAttempt()
+    {
+        WriteLightingProfile();
+        var item = Record("pending,dim");
+        Assert.True(Skip(item));
+        var manifestPath = Path.Combine(Path.GetDirectoryName(item.ReportPath!)!, "evidence.json");
+        var old = JsonNode.Parse(File.ReadAllText(manifestPath))!;
+        old["SchemaVersion"] = 1;
+        File.WriteAllText(manifestPath, old.ToJsonString());
+        Assert.Equal("report-mismatch", Verify(item).Reason);
+        Assert.False(Skip(item));
+
+        var fresh = Record("pending,dim");
+        Assert.True(Skip(fresh));
+        File.SetLastWriteTimeUtc(Path.Combine(Root, "low.png"), fresh.EndedAt.UtcDateTime.AddMinutes(1));
+        Assert.False(Skip(fresh));
+    }
+
+    // Synthetic equal-sized glyphs reproduce the substitution counts without shipping any
+    // screen captures, UID digits or actual account keys. Both backgrounds must pass unmodified.
+    [Theory]
+    [InlineData("ABCDEFGG", false, 54)]
+    [InlineData("ABCDEFGG", true, 54)]
+    [InlineData("ABCDEFGHH", false, 70)]
+    [InlineData("AAABBBCCDEFG", true, 118)]
+    public void AOneGlyphSubstitutionCannotMatchAnyReference(string symbols, bool dim, int expected)
+    {
+        using var frame = new Bitmap(Path.Combine(Root, "after.png"));
+        void Draw(string label, bool lowLight)
+        {
+            using var graphics = Graphics.FromImage(frame);
+            var dark = lowLight ? Brushes.DarkSlateGray : Brushes.Black;
+            var light = lowLight ? Brushes.LightGray : Brushes.White;
+            for (int i = 0; i < label.Length; i++)
+                for (int col = 0; col < 4; col++)
+                    for (int row = 0; row < 4; row++)
+                    {
+                        var bits = (label[i] - 'A' + 1) & (row * 4 + col);
+                        bool bright = (System.Numerics.BitOperations.PopCount((uint)bits) & 1) == 1;
+                        graphics.FillRectangle(bright ? light : dark, 8 + 12 * i + col * 3, 56 + row * 6, 3, 6);
+                    }
+        }
+        string normal = Path.Combine(Root, "normal.png"), shadow = Path.Combine(Root, "shadow.png");
+        Draw(symbols, false);
+        frame.Save(normal, ImageFormat.Png);
+        Draw(symbols, true);
+        frame.Save(shadow, ImageFormat.Png);
+        var binding = new ClaimBinding(Target, true, _alias,
+            [new("normal.png", 8, 56, symbols.Length * 12, 24)],
+            [new(_alias, "shadow.png", Hash(shadow), Hash(normal))]);
+        var profile = JsonSerializer.Deserialize<DailyClaimProfile>(File.ReadAllText(Profile))!;
+        var templates = DailyClaimTemplates.Load(Root, profile with { Bindings = [binding] }, binding, null)!;
+        Draw(symbols, dim);
+        Assert.Equal(new DailyFrameObservation(true, true, true, false), templates.Observe(frame));
+
+        int count = 0;
+        for (int i = 0; i < symbols.Length; i++)
+            foreach (var replacement in symbols)
+            {
+                if (replacement == symbols[i]) continue;
+                var altered = symbols.ToCharArray();
+                altered[i] = replacement;
+                Draw(new string(altered), dim);
+                Assert.Equal(new DailyFrameObservation(true, false, true, false), templates.Observe(frame));
+                count++;
+            }
+        Assert.Equal(expected, count);
+    }
 
     [Theory]
     [InlineData("replay.html")]

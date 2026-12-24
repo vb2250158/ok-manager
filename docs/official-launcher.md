@@ -27,6 +27,8 @@
 
 启动器窗口属于同一安装目录下的其他进程时，用 `uiLauncherPath` 指定窗口程序。异环的 `NTEGame.exe` 仅供识别窗口，启动入口仍是 `NTELauncher.exe`。绝区零和星铁支持 `HYP.exe`，终末地支持 `Games.exe`。需要按标题筛选游戏窗口时填写 `clientTitle`。
 
+白银之城从官方启动器安装根目录的 `Launcher.exe` 启动。如果窗口由版本目录下的程序承载，将 `uiLauncherPath` 填为 `<启动器安装根目录>/<实际四段版本号>/SilverPalaceLauncherCN.exe`。更新后核对实际目录名。这个程序仅用于识别启动器窗口，不能用作启动入口或助手。即使「开始游戏」控件已响应，仍须连续两次识别到同一 `SilverPalaceClient-Win64-Shipping.exe` 游戏窗口，才能交给助手。
+
 默认省略 `arguments`。需指定游戏页时，仅接受下表中对应项目的启动器参数。共用启动器仍会复核当前选中的游戏。
 
 | 项目 ID | `arguments` |

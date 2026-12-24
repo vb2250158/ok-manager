@@ -35,6 +35,7 @@ public static partial class OfficialLauncher
         var file = Path.GetFileName(path).TrimEnd(' ', '.');
         return Games.Values.Any(game => file.Equals(game.Client, StringComparison.OrdinalIgnoreCase)) ||
                file.Equals("Wuthering Waves.exe", StringComparison.OrdinalIgnoreCase) ||
+               file.Equals("SilverPalaceLauncherCN.exe", StringComparison.OrdinalIgnoreCase) ||
                file.Equals("NTEGame.exe", StringComparison.OrdinalIgnoreCase);
     }
 
@@ -143,7 +144,11 @@ public static partial class OfficialLauncher
         if (profile.UiLauncherPath is { } ui)
         {
             var root = Path.GetDirectoryName(Path.GetFullPath(profile.LauncherPath)) + Path.DirectorySeparatorChar;
+            // Observe the versioned Qt host. Only the root Launcher.exe can start the game.
+            var silverPalaceUi = id == "ok-spa" && Matches(ui, "SilverPalaceLauncherCN.exe") &&
+                Version.TryParse(Path.GetDirectoryName(Path.GetRelativePath(root, ui)), out var version) && version.Revision >= 0;
             if (!(Matches(ui, game.Launcher) || (id is "zzz-od" or "m7a" && Matches(ui, "HYP.exe")) ||
+                 silverPalaceUi ||
                  (id == "ok-nte" && Matches(ui, "NTEGame.exe")) ||
                  (id == "ok-end-field" && Matches(ui, "Games.exe"))) ||
                 !Path.GetFullPath(ui).StartsWith(root, StringComparison.OrdinalIgnoreCase))
