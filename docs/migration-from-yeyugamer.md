@@ -6,4 +6,6 @@ YeYuGamer 已标记为废弃。它保留历史文档、日志、截图和录像�
 
 旧目录中的提示词和报告不删除，因为它们是历史证据。新任务只能使用 `docs/prompts/ok-manager-operator.md` 和 `docs/automation-workflow.md`。新的报告按 OK-Manager 的 `report.html`、`replay.html`、`evidence.json` 和截图结构保存，不能继续在旧目录追加流水账。
 
+Yeyu 机上的旧 `D:\Game\Tools\catalog\tools.json` 和 `toolctl.py` 已改为只读遗留入口。清单带有 `lifecycle.status=deprecated`，旧编排器会明确拒绝执行并指向 `D:\Game\Automation\ok-manager`。旧 `\YeYuGamer\` 计划任务已导出到 `D:\Game\Temp\YeYuGamer-scheduled-tasks-archive-20261224` 后删除，避免两套调度链再次并行。
+
 迁移完成的标准是源码测试、离线模拟、实际启动入口和证据文件分别通过。任一层未验证，都必须如实标注未验证范围。
