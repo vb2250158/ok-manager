@@ -36,6 +36,7 @@ public static partial class OfficialLauncher
         return Games.Values.Any(game => file.Equals(game.Client, StringComparison.OrdinalIgnoreCase)) ||
                file.Equals("Wuthering Waves.exe", StringComparison.OrdinalIgnoreCase) ||
                file.Equals("SilverPalaceLauncherCN.exe", StringComparison.OrdinalIgnoreCase) ||
+               file.Equals("launcher_main.exe", StringComparison.OrdinalIgnoreCase) ||
                file.Equals("NTEGame.exe", StringComparison.OrdinalIgnoreCase);
     }
 
@@ -144,11 +145,13 @@ public static partial class OfficialLauncher
         if (profile.UiLauncherPath is { } ui)
         {
             var root = Path.GetDirectoryName(Path.GetFullPath(profile.LauncherPath)) + Path.DirectorySeparatorChar;
-            // Observe the versioned Qt host. Only the root Launcher.exe can start the game.
-            var silverPalaceUi = id == "ok-spa" && Matches(ui, "SilverPalaceLauncherCN.exe") &&
-                Version.TryParse(Path.GetDirectoryName(Path.GetRelativePath(root, ui)), out var version) && version.Revision >= 0;
+            // Observe the versioned host. Only the root Launcher.exe can start the game.
+            var versionFolder = string.IsNullOrWhiteSpace(ui) ? null : Path.GetDirectoryName(Path.GetRelativePath(root, ui));
+            var versionedUi = ((id == "ok-spa" && Matches(ui, "SilverPalaceLauncherCN.exe")) ||
+                (id == "okww" && Matches(ui, "launcher_main.exe") && profile.Arguments is ["--game", "Aki"])) &&
+                Regex.IsMatch(versionFolder ?? "", @"\A[0-9]+(?:\.[0-9]+){3}\z") && Version.TryParse(versionFolder, out _);
             if (!(Matches(ui, game.Launcher) || (id is "zzz-od" or "m7a" && Matches(ui, "HYP.exe")) ||
-                 silverPalaceUi ||
+                 versionedUi ||
                  (id == "ok-nte" && Matches(ui, "NTEGame.exe")) ||
                  (id == "ok-end-field" && Matches(ui, "Games.exe"))) ||
                 !Path.GetFullPath(ui).StartsWith(root, StringComparison.OrdinalIgnoreCase))

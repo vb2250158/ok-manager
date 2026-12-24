@@ -4,11 +4,14 @@
 
 ## 绑定本机安装
 
-在实际运行的 OK-Manager 程序目录下保存 `custom/official-launchers/<项目 ID>.json`。源码调试时使用程序输出目录。字段名使用小驼峰，路径填写本机绝对路径。以下是鸣潮的字段示例，需替换两个目录占位符，并按下一节准备助手。
+在实际运行的 OK-Manager 程序目录下保存 `custom/official-launchers/<项目 ID>.json`。源码调试时使用程序输出目录。字段名使用小驼峰，路径填写本机绝对路径。以下以鸣潮启动器 3.2.0.2 为例，需替换目录占位符和实际版本号，并按下文准备助手。
 
 ```json
 {
   "launcherPath": "<官方启动器目录>/launcher.exe",
+  "arguments": ["--game", "Aki"],
+  "uiLauncherPath": "<官方启动器目录>/3.2.0.2/launcher_main.exe",
+  "startButton": "进入游戏",
   "clientPath": "<游戏进程所在目录>/Client-Win64-Shipping.exe",
   "timeoutSeconds": 180
 }
@@ -27,7 +30,7 @@
 
 启动器窗口属于同一安装目录下的其他进程时，用 `uiLauncherPath` 指定窗口程序。异环的 `NTEGame.exe` 仅供识别窗口，启动入口仍是 `NTELauncher.exe`。绝区零和星铁支持 `HYP.exe`，终末地支持 `Games.exe`。需要按标题筛选游戏窗口时填写 `clientTitle`。
 
-默认省略 `arguments`。需指定游戏页时，仅接受下表中对应项目的启动器参数。共用启动器仍会复核当前选中的游戏。
+鸣潮使用 `launcher_main.exe` 显示窗口时必须填写 `arguments`。其他情况下可省略这个字段。需指定游戏页时，仅接受下表中对应项目的启动器参数。共用启动器仍会复核当前选中的游戏。
 
 | 项目 ID | `arguments` |
 | --- | --- |
@@ -35,6 +38,12 @@
 | `zzz-od` | `["--game=nap_cn"]` |
 | `m7a` | `["--game=hkrpg_cn"]` |
 | `ok-end-field` | `["--game=endfield", "--reason=4"]` |
+
+### 鸣潮的「进入游戏」
+
+只从安装根目录的 `launcher.exe` 启动。新版的 `uiLauncherPath` 指向同一根目录下的 `<四段数字版本号>/launcher_main.exe`。旧版由 `launcher.exe` 显示窗口的绑定可继续使用。两种绑定都省略 `selectedGame`。
+
+首次绑定及启动器升级后，先在本机核对根启动器和窗口程序的数字签名、发布者及版本目录，再填写绑定。管理器检查同一版本目录下的 `KRWebViewRuntime/msedgewebview2.exe`，仅在同一进程中识别到已选中的「鸣潮」和唯一可用的目标按钮时才操作。窗口程序和网页运行时都不能用作启动入口。
 
 ### 白银之城的「开始游戏」
 

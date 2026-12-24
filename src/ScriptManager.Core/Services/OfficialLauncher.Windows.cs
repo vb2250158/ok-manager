@@ -174,10 +174,43 @@ public static partial class OfficialLauncher
         return (game, route) is ("绝区零", "#/nap_cn") or ("崩坏：星穹铁道", "#/hkrpg_cn");
     }
 
+    // The shared Kuro launcher renders its selected game and action in a separate WebView2 process.
+    internal sealed class KuroPage(string host)
+    {
+        private int? _selected, _action;
+        private bool _ambiguous;
+
+        public bool Observe(string name, string classes, int pid, bool action)
+        {
+            var tokens = classes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Contains("launcher-sidebar-game-item") && tokens.Contains("is-selected"))
+            {
+                _ambiguous |= _selected != null || name != "鸣潮";
+                _selected = pid;
+            }
+            if (!action || !tokens.Contains("launcher-button") || !tokens.Contains("main-action-button")) return false;
+            _ambiguous |= _action != null;
+            _action = pid;
+            return true;
+        }
+
+        public bool Ready(Func<int, string?> path) =>
+            !_ambiguous && _selected is > 0 && _selected == _action &&
+            string.Equals(path(_selected.Value), Path.Combine(Path.GetDirectoryName(host)!, "KRWebViewRuntime",
+                "msedgewebview2.exe"), StringComparison.OrdinalIgnoreCase);
+    }
+
     private static Observation InspectControls(OfficialLauncherProfile profile, Window window)
     {
+        KuroPage? kuro = null;
+        if (profile.UiLauncherPath is { } ui && Path.GetFileName(ui).Equals("launcher_main.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!window.Image.Equals(Path.GetFullPath(ui), StringComparison.OrdinalIgnoreCase))
+                return new(Step.Wait, Reason: "等待库洛启动器窗口");
+            kuro = new(window.Image);
+        }
         // Chromium launchers may expose only their native container through FromHandle.
-        var root = profile.SelectedGame == null ? AutomationElement.FromHandle(window.Handle) :
+        var root = profile.SelectedGame == null && kuro == null ? AutomationElement.FromHandle(window.Handle) :
             AutomationElement.RootElement.FindFirst(TreeScope.Children, new AndCondition(
                 new PropertyCondition(AutomationElement.ProcessIdProperty, window.Pid),
                 new PropertyCondition(AutomationElement.NativeWindowHandleProperty, (int)window.Handle)));
@@ -228,6 +261,9 @@ public static partial class OfficialLauncher
                 }
             }
             if (silver && name == profile.UpdateButton) silverUpdateVisible = true;
+            if (kuro != null && (control.ControlType != ControlType.Button ||
+                !kuro.Observe(name, control.ClassName, control.ProcessId,
+                    control.IsEnabled && (name == profile.StartButton || name == profile.UpdateButton)))) continue;
             if (!control.IsEnabled || (name != profile.StartButton && name != profile.UpdateButton)) continue;
             if (silver && name == profile.StartButton)
             {
@@ -259,6 +295,8 @@ public static partial class OfficialLauncher
             if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern)) continue;
             (name == profile.UpdateButton ? updates : starts).Add(((InvokePattern)pattern).Invoke);
         }
+        if (kuro != null && !login && !kuro.Ready(GameGpuPreferenceService.QueryImagePath))
+            return new(Step.Select, Reason: "等待库洛启动器选中鸣潮");
         if (silverButton != null && !login)
             return silverUpdateVisible
                 ? new(Step.Wait, Reason: "等待白银之城启动器完成更新")

@@ -60,6 +60,52 @@ public sealed class OfficialLauncherTests : IDisposable
     }
 
     [Fact]
+    public void WutheringWavesVersionedUiCanOnlyBeObservedBelowTheOfficialRoot()
+    {
+        var ui = Local("game/3.2.0.2/launcher_main.exe");
+        var profile = new OfficialLauncherProfile(Local("game/launcher.exe"), Local("Client-Win64-Shipping.exe"),
+            UiLauncherPath: ui, Arguments: ["--game", "Aki"], StartButton: "进入游戏");
+        Assert.Null(Validate("okww", profile));
+        Assert.Null(Validate("okww", profile with { UiLauncherPath = Local("game/3.1.0.1/launcher.exe") }));
+        Assert.Null(Validate("okww", profile with { UiLauncherPath = Local("game/3.3.1.0/launcher_main.exe") }));
+        Assert.NotNull(Validate("okww", profile with { LauncherPath = ui }));
+        Assert.NotNull(Validate("okww", profile with { Arguments = null }));
+        Assert.NotNull(Validate("okww", profile with { Arguments = ["--game", "other"] }));
+        foreach (var path in new[] { "other/3.2.0.2", "game", "game/3.2.0", "game/3.2.0.2.1", "game/other/3.2.0.2" })
+            Assert.NotNull(Validate("okww", profile with { UiLauncherPath = Local(path + "/launcher_main.exe") }));
+        Assert.NotNull(Validate("ok-ap", profile with { ClientPath = Local("AzurPromilia.exe"), Arguments = null }));
+        Assert.True(IsClient(ui));
+    }
+
+    [Fact]
+    public void KuroOnlyAcceptsOneSelectedWutheringWavesPageAndItsOwnWebViewButton()
+    {
+        var host = Local("3.2.0.2/launcher_main.exe");
+        var browser = Path.GetFullPath(Local("3.2.0.2/KRWebViewRuntime/msedgewebview2.exe"));
+        const string selected = "launcher-sidebar-game-item is-idle is-selected";
+        const string action = "launcher-button launcher-button-normal main-action-button";
+        KuroPage Page(string game = "鸣潮", string classes = selected, int buttonOwner = 7)
+        {
+            var page = new KuroPage(host);
+            page.Observe(game, classes, 7, false);
+            Assert.True(page.Observe("进入游戏", action, buttonOwner, true));
+            return page;
+        }
+        Assert.True(Page().Ready(_ => browser));
+        Assert.False(Page("战双帕弥什").Ready(_ => browser));
+        Assert.False(Page(classes: "launcher-sidebar-game-item is-idle").Ready(_ => browser));
+        Assert.False(Page(buttonOwner: 8).Ready(_ => browser));
+        Assert.False(Page().Ready(_ => Local("other/KRWebViewRuntime/msedgewebview2.exe")));
+        var duplicate = Page();
+        duplicate.Observe("鸣潮", selected, 7, false);
+        Assert.False(duplicate.Ready(_ => browser));
+        var otherAction = Page();
+        otherAction.Observe("更新", action, 7, true);
+        Assert.False(otherAction.Ready(_ => browser));
+        Assert.False(new KuroPage(host).Observe("进入游戏", "launcher-button", 7, true));
+    }
+
+    [Fact]
     public void OnlyTheMatchingOfficialShortcutArgumentsCanSelectAGame()
     {
         var zzz = new OfficialLauncherProfile(Local("launcher.exe"), Local("ZenlessZoneZero.exe"),
