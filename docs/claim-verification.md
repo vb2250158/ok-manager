@@ -74,3 +74,33 @@ dotnet test tests/ScriptManager.Tests/ScriptManager.Tests.csproj --filter FullyQ
 ```
 
 首条命令核对绑定，三月七任务可将最后一个 `-` 换成原生账号键。第二条以 `- -` 只检查已有区域，可省略 `Bindings` 和尚无样本的奖励组。缺失区域一律返回未命中。每张图输出一行 `simulation` 观察结果。`IsReferenceFrame=true` 表示和校准图逐字节一致，须另选独立测试帧。输入无效时输出 `Observation=null` 并返回非零退出码。工具不启动游戏、不生成运行记录，模拟结果不能证明实际领取。
+
+### 按清单复验多款游戏
+
+把清单、角色配置和独立测试帧放在仓库外的私有目录。清单是 JSON 数组，每组固定一款游戏、一个目标和一个已启用的账号。以下示例用同一角色的待领和已领帧。
+
+```json
+[
+  {
+    "Root": "sample-build",
+    "ScriptId": "sample",
+    "TargetKey": "desktop:MainDesktop",
+    "AccountKey": "<已核实的私有绑定键>",
+    "Frames": [
+      {"File":"frames/before.jpg","Expect":{"PanelMatched":true,"IdentityMatched":true,"ClaimedMatched":false,"PendingMatched":true}},
+      {"File":"frames/after.jpg","Expect":{"PanelMatched":true,"IdentityMatched":true,"ClaimedMatched":true,"PendingMatched":false}}
+    ]
+  }
+]
+```
+
+`Root` 和 `File` 都相对于清单目录。示例从 `sample-build/custom/claim-profiles/sample.json` 读取规则。配置就在清单所在目录下时用 `"Root":"."`。样本限本地目录内的 `.png`、`.jpg` 和 `.jpeg` 文件名后缀，禁用上级路径、网络盘和目录联接。仅三月七另填 `"NativeKey":"current"` 或指定的单账号键。批量模式拒绝匿名绑定。
+
+```powershell
+dotnet run --file tools/inspect-claim-frames.cs -- --manifest "<私有目录>\cases.local.json"
+pwsh -NoProfile -File tools/test-inspect-claim-frames.ps1
+```
+
+第一条命令按清单顺序复验。SDK 已构建该工具且源码未变时，可在 `run` 后加 `--no-build` 离线重复运行。第二条用合成图自测工具。每帧的四个布尔值都要明确填写。面板不匹配时四项都为 `false`。与校准文件字节相同的图即使改名也会失败，裁切或重新编码校准图也不能当独立样本。
+
+错误行只给出从 1 开始的组号和帧号、错误类别以及可用的观察值。缺少角色配置文件或账号键不符时跳过该组，缺帧时继续下一帧，最后汇总实际检查的帧数和失败数。退出码 `0` 表示所有观察符合预期，`1` 表示有组或帧失败，`2` 表示清单无法读取、为空或格式无效。通过回归不写入领取记录。
