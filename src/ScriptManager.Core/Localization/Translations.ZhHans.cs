@@ -930,6 +930,6 @@ internal static partial class Translations
         ["Sched_SkippedBusyLog"] = "{0} 到点时队列忙，本次已跳过。",
         ["Sched_SkippedEmptyLog"] = "已跳过 {0} 的定时运行：队列为空。",
         ["Sched_SkippedDoneLog"] = "已跳过 {0} 的定时运行：队列中的项目今天都已完成。",
-        ["Sched_TriggeredLog"] = "开始定时运行队列（{0}）。",
+        ["Sched_TriggeredLog"] = "{0} 已请求启动定时队列。",
     };
 }

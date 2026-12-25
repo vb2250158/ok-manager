@@ -5,11 +5,11 @@ namespace ScriptManager.Core.Services;
 /// <summary>One invocation of a project, including all its selected targets.</summary>
 public sealed class QueueAttempt(DateTimeOffset startedAt, int targetCount)
 {
-    private readonly Guid _id = Guid.NewGuid();
+    public Guid Id { get; } = Guid.NewGuid();
 
     public RunHistoryItem Record(ExecutionTarget target, RunHistoryItem item)
     {
-        item.AttemptId = _id;
+        item.AttemptId = Id;
         item.AttemptStartedAt = startedAt;
         item.ExpectedTargetCount = targetCount;
         item.TargetKey = KeyFor(target);

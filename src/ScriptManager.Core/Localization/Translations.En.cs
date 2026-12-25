@@ -930,6 +930,6 @@ internal static partial class Translations
         ["Sched_SkippedBusyLog"] = "Skipped {0} because the queue was busy.",
         ["Sched_SkippedEmptyLog"] = "Scheduled run at {0} skipped: the queue is empty.",
         ["Sched_SkippedDoneLog"] = "Scheduled run at {0} skipped: every queued project has already finished today.",
-        ["Sched_TriggeredLog"] = "Starting the scheduled queue run ({0}).",
+        ["Sched_TriggeredLog"] = "{0} Requested a scheduled queue start.",
     };
 }

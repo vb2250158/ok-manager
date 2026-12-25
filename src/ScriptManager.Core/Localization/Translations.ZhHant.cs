@@ -930,6 +930,6 @@ internal static partial class Translations
         ["Sched_SkippedBusyLog"] = "{0} 時佇列忙，本次已略過。",
         ["Sched_SkippedEmptyLog"] = "已略過 {0} 的定時執行：佇列為空。",
         ["Sched_SkippedDoneLog"] = "已略過 {0} 的定時執行：佇列中的專案今天都已完成。",
-        ["Sched_TriggeredLog"] = "開始定時執行佇列（{0}）。",
+        ["Sched_TriggeredLog"] = "{0} 已請求啟動定時佇列。",
     };
 }

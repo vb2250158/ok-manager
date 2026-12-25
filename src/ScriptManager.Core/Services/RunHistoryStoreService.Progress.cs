@@ -71,7 +71,8 @@ public sealed partial class RunHistoryStoreService
         private bool _observed;
         internal TargetProgress(RunHistoryStoreService store) => _store = store;
 
-        public ScriptManifest Observe(ScriptManifest manifest, DailyAttemptScope scope)
+        public ScriptManifest Observe(ScriptManifest manifest, DailyAttemptScope scope,
+            Action<DateTimeOffset>? started = null)
         {
             lock (_store._indexGate)
             {
@@ -84,19 +85,23 @@ public sealed partial class RunHistoryStoreService
                     _store.QueueIndex();
                 }
             }
-            return manifest.WithStartReceipt(at => Move(TargetStage.Preparing, TargetStage.Started, at));
+            return manifest.WithStartReceipt(at =>
+            {
+                if (Move(TargetStage.Preparing, TargetStage.Started, at)) started?.Invoke(at);
+            });
         }
 
         public void Verifying() => Move(TargetStage.Started, TargetStage.Verifying, DateTimeOffset.Now);
 
-        private void Move(TargetStage from, TargetStage to, DateTimeOffset at)
+        private bool Move(TargetStage from, TargetStage to, DateTimeOffset at)
         {
             lock (_store._indexGate)
             {
                 if (!_store._targets.TryGetValue(this, out var row) || row.Stage != from ||
-                    at < row.Since || at > DateTimeOffset.Now) return;
+                    at < row.Since || at > DateTimeOffset.Now) return false;
                 _store._targets[this] = row with { Stage = to, Since = at.ToLocalTime() };
                 _store.QueueIndex();
+                return true;
             }
         }
 

@@ -45,6 +45,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private readonly DateTimeOffset _appStartedAt = DateTimeOffset.Now;
 
     private CancellationTokenSource? _queueCts;
+    private LogHubService.ScheduledRun? _activeScheduledLog;
     private long _queueGeneration;
     private HashSet<string>? _activeQueueVisitedIds;
 
@@ -1205,6 +1206,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         var parallelPhase = flows is not null || parallel != QueueEnvironment.None;
         var queueStartedAt = DateTimeOffset.Now;
         var liveEntry = new RunHistoryEntry { IsQueueRun = !single, StartedAt = queueStartedAt };
+        var scheduledLog = _activeScheduledLog = scheduledSlot.HasValue && Guid.TryParseExact(liveEntry.Id, "N", out var queueId)
+            ? new LogHubService.ScheduledRun(_logHub, queueId) : null;
         var runItems = liveEntry.Items;
         string DisconnectStatus() => Loc.Get(ct.IsCancellationRequested
             ? "Main_ChildDisconnectAfterStop"
@@ -1310,7 +1313,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             }
 
             async Task RunProjectAsync(ScriptItemViewModel script, string? option = null,
-                IReadOnlyList<string>? reservedDevices = null, ExecutionSessionMode? reservedDesktop = null)
+                IReadOnlyList<string>? reservedDevices = null, ExecutionSessionMode? reservedDesktop = null,
+                DateTime? batchSlot = null)
             {
                 var marchTask = script.March7thTaskId is null ? null : option ?? script.March7thTaskId;
                 if (script.CanStart && marchTask is not null)
@@ -1510,7 +1514,9 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         // Freeze the requested account before launch. The helper's receipt determines the day.
                         targetStartedAt = DateTimeOffset.Now;
                         requested = ScopeFor(target, targetStartedAt);
-                        return progress.Observe(manifest, requested);
+                        return progress.Observe(manifest, requested, scheduledLog is not null && batchSlot is { } slot
+                            ? at => scheduledLog.AssistantStarted(slot, attempt.Id, capturedTargetIndex + 1, at)
+                            : null);
                     }
 
                     ScriptRunResult result;
@@ -1743,8 +1749,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 var active = new List<Task>();
                 using var prepare = new SemaphoreSlim(1, 1);
 
-                async Task RunBatchAsync(IReadOnlyList<PlanFlow> batch)
+                async Task RunBatchAsync(IReadOnlyList<PlanFlow> batch, DateTime? batchSlot)
                 {
+                    // Appended slots share a queue, but not their dispatch time.
+                    if (batchSlot is { } acceptedSlot) scheduledLog?.Accepted(acceptedSlot);
                     try
                     {
                         var projects = ScriptsVm.Scripts.ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
@@ -1783,7 +1791,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                                 await RunPreQueueAutoUpdatesAsync([item], ct);
                                 if (ct.IsCancellationRequested) return;
                                 visited.Add(item.Id);
-                                try { await RunProjectAsync(item, p.Option, devices[p.Id], desktops[p.Id]); }
+                                try { await RunProjectAsync(item, p.Option, devices[p.Id], desktops[p.Id], batchSlot); }
                                 finally { ShowParallelProgress(); }
                             }, ct, p => desktops[p.Id]);
                     }
@@ -1801,11 +1809,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 {
                     scheduledSlot = slot;
                     QueueVm.ScheduledRunLabel = label;
-                    active.Add(RunBatchAsync(incoming));
+                    active.Add(RunBatchAsync(incoming, slot));
                 };
                 try
                 {
-                    active.Add(RunBatchAsync(flows!));
+                    active.Add(RunBatchAsync(flows!, scheduledSlot));
                     while (active.Count != 0)
                     {
                         var done = await Task.WhenAny(active);
@@ -1947,6 +1955,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 {
                     QueueVm.IsQueueRunning = false;
                 }
+                if (ct.IsCancellationRequested) scheduledLog?.CancelObserved();
+                _activeScheduledLog = null;
                 _queueCts?.Dispose();
                 _queueCts = null;
                 return cancelled;
@@ -2259,6 +2269,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private async Task StopQueueAsync()
     {
         QueueVm.QueueStatusText = Loc.Get("Main_QueueStopping");
+        if (_queueCts is { IsCancellationRequested: false }) _activeScheduledLog?.StopRequested();
         _queueCts?.Cancel();
         await _coordinator.StopAllAsync();
     }
@@ -2836,19 +2847,13 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 var decision = flows.Count > 0 ? ScheduleDecision.Busy :
                     skippedCompleted ? ScheduleDecision.SucceededToday : ScheduleDecision.NoProjects;
                 _runHistoryStore.ObserveSchedule(AppState, (batch.Slot, decision));
-                var reason = decision switch
-                {
-                    ScheduleDecision.Busy => "Sched_SkippedBusyLog",
-                    ScheduleDecision.SucceededToday => "Sched_SkippedDoneLog",
-                    _ => "Sched_SkippedEmptyLog"
-                };
-                _logHub.LogInfo("system", Loc.Format(reason, dueText), Loc.Get("Common_System"));
+                _logHub.LogScheduleDecision(batch.Slot, decision);
                 return SaveScheduleAsync();
             }
 
             AppState.LastAutoQueueRunLogicalDate = QueueAutoRunScheduler.FormatLogicalDate(day);
             var save = SaveScheduleAsync();
-            _logHub.LogInfo("system", Loc.Format("Sched_TriggeredLog", dueText), Loc.Get("Common_System"));
+            _logHub.LogScheduleDecision(batch.Slot, ScheduleDecision.Requested);
             ReleasePreRunKeepAwake();
             _runHistoryStore.ObserveSchedule(AppState, (batch.Slot, ScheduleDecision.Requested));
             if (_appendPlans is { } append) append(flows, batch.Slot, dueText);

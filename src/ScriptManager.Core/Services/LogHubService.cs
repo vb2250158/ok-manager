@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.RegularExpressions;
+using ScriptManager.Core.Localization;
 using ScriptManager.Core.Models;
 
 namespace ScriptManager.Core.Services;
@@ -38,6 +39,42 @@ public sealed partial class LogHubService : IDisposable
 
     public void LogError(string scriptId, string message, string source = "System")
         => Log(scriptId, LogLevelKind.Error, source, message);
+
+    // Diagnostic events only. Missing entries (including after a crash) never authorize another run.
+    public void LogScheduleDecision(DateTime slot, ScheduleDecision decision)
+    {
+        var label = decision switch
+        {
+            ScheduleDecision.Busy => "Sched_SkippedBusyLog",
+            ScheduleDecision.SucceededToday => "Sched_SkippedDoneLog",
+            ScheduleDecision.NoProjects => "Sched_SkippedEmptyLog",
+            ScheduleDecision.Requested => "Sched_TriggeredLog",
+            _ => null
+        };
+        if (label is null) return;
+        var stamp = ScheduledRunPlanner.FormatSlot(slot);
+        Schedule($"event={decision} {Loc.Format(label, "slot=" + stamp)}");
+    }
+
+    private void Schedule(string message)
+    {
+        try { LogInfo("system", message, "schedule"); }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("Schedule log unavailable ({0}).", ex.GetType().Name); }
+    }
+
+    public sealed class ScheduledRun(LogHubService logs, Guid queueId)
+    {
+        public void Accepted(DateTime slot) =>
+            logs.Schedule($"event=Accepted slot={ScheduledRunPlanner.FormatSlot(slot)} queue={queueId:N}");
+
+        public void AssistantStarted(DateTime slot, Guid attempt, int target, DateTimeOffset started) =>
+            logs.Schedule($"event=AssistantStarted slot={ScheduledRunPlanner.FormatSlot(slot)} queue={queueId:N} " +
+                          $"attempt={attempt:N} target={target} started={started:O}");
+
+        // An explicit queue stop and observing the cancellation token are distinct events.
+        public void StopRequested() => logs.Schedule($"event=StopRequested queue={queueId:N}");
+        public void CancelObserved() => logs.Schedule($"event=CancelObserved queue={queueId:N}");
+    }
 
     public string GetLogFilePath(string scriptId, DateTimeOffset? date = null)
     {
