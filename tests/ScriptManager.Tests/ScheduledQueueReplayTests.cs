@@ -333,6 +333,243 @@ public class ScheduledQueueReplayTests
         Assert.Equal("ok-nte", starts.Last());
     }
 
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(59, true)]
+    [InlineData(60, false)]
+    public async Task StepBoundaryGivesAnUnpolledSlotTheNextFreeInput(int seconds, bool due)
+    {
+        var later = Four.AddHours(1);
+        var settings = new SchedulingSettings
+        {
+            Groups = [new() { Mode = PlanMode.Timeline, Times = [At("05:00", "ok-nte")] }]
+        };
+        var now = later.AddSeconds(-2);
+        var starts = new List<string>();
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? added = null;
+        PlanDispatcher runner = null!;
+        Task Start(IReadOnlyList<PlanFlow> flows) => runner.RunAsync(flows, _ => [], p =>
+        {
+            starts.Add(p.Id);
+            if (p.Id == "okww") return first.Task;
+            accepted.TrySetResult();
+            return p.Id == "ok-nte" ? release.Task : Task.CompletedTask;
+        }, default, _ => ExecutionSessionMode.MainDesktop);
+        void Check()
+        {
+            var batch = GroupSchedulePlanner.FindDue(settings, now);
+            if (batch is null) return;
+            var flows = batch.BuildFlows(_ => false, _ => true);
+            batch.MarkFired();
+            added = Start(flows);
+        }
+        runner = new PlanDispatcher(stepFinished: Check);
+        var active = Start([new("sequence", [[new("okww", null)], [new("zzz-od", null)]])]);
+        Check();
+        Assert.Equal("okww", Assert.Single(starts));
+        now = later.AddSeconds(seconds);
+        first.SetResult();
+        await accepted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        if (due) Assert.Equal(new[] { "okww", "ok-nte" }, starts);
+        release.SetResult();
+        await active.WaitAsync(TimeSpan.FromSeconds(2));
+        if (added is not null) await added.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(due, added is not null);
+        Assert.Equal("zzz-od", starts.Last());
+        Assert.Equal(due ? 3 : 2, starts.Count);
+    }
+
+    [Fact]
+    public async Task SynchronousAppendCannotRecursivelyPollOrDispatchTwice()
+    {
+        int checks = 0, starts = 0;
+        var tasks = new List<Task>();
+        PlanDispatcher dispatcher = null!;
+        Task Start(string id) => dispatcher.RunAsync([new("step", [[new(id, null)]])],
+            _ => [], _ => { starts++; return Task.CompletedTask; }, default);
+        dispatcher = new PlanDispatcher(stepFinished: () =>
+        {
+            if (++checks == 1) tasks.Add(Start("appended"));
+        });
+        await Start("original");
+        await Assert.Single(tasks);
+        Assert.Equal((1, 2), (checks, starts));
+        await Start("later");
+        Assert.Equal((2, 3), (checks, starts));
+    }
+
+    [Theory]
+    [InlineData(true, false, false, 8, 1)]
+    [InlineData(true, false, false, 59, 1)]
+    [InlineData(true, false, false, 60, 0)]
+    [InlineData(true, true, false, 8, 0)]
+    [InlineData(true, false, true, 8, 0)]
+    [InlineData(true, true, true, 8, 0)]
+    [InlineData(false, false, false, 8, 0)]
+    [InlineData(false, false, true, 8, 0)]
+    [InlineData(false, true, true, 8, 0)]
+    public async Task OnlySuccessfulAutomaticReleaseCanStartTheStillCurrentMinute(
+        bool timed, bool stopped, bool disconnectFails, int seconds, int expected)
+    {
+        var state = new AppState { QueueAutoRunMode = QueueAutoRunMode.Scheduled };
+        var settings = state.Scheduling;
+        settings.Groups.Add(new() { Mode = PlanMode.Timeline,
+            Times = [At("04:00", "original"), At("05:00", "next"), At("05:02", "independent")] });
+        var later = Four.AddHours(1);
+        var now = later.AddSeconds(2);
+        var handoff = new ScheduledHandoff();
+        var disconnect = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var error = new IOException("disconnect");
+        bool busy = true;
+        int starts = 0, checks = 0, releases = 0;
+        void Poll(bool interrupted)
+        {
+            if (handoff.IsClosing) return;
+            var batch = GroupSchedulePlanner.FindDue(settings, now);
+            if (batch is null) return;
+            var ready = batch.Availability(now, interrupted || busy, []) == ScheduledAvailability.Ready;
+            batch.MarkFired();
+            if (ready) starts++;
+        }
+        // Poll between clearing the append delegate and resuming the outer queue's finally.
+        if (timed) handoff.BeginClosing();
+        await Task.Yield();
+        Poll(false);
+        Assert.Equal(timed, GroupSchedulePlanner.FindDue(settings, now) is not null);
+        var closing = handoff.FinishAsync(timed ? Four : null, () => disconnect.Task, () =>
+        {
+            Assert.Equal(timed, handoff.IsClosing);
+            Poll(false);
+            busy = false;
+            releases++;
+            return Task.FromResult(stopped);
+        }, interrupted =>
+        {
+            Assert.False(busy);
+            Assert.False(handoff.IsClosing);
+            Assert.Equal(disconnectFails || stopped, interrupted);
+            checks++;
+            Poll(interrupted);
+        });
+        Poll(false);
+        Assert.Equal(timed, handoff.IsClosing);
+        Assert.Equal(timed, GroupSchedulePlanner.FindDue(settings, now) is not null);
+        now = later.AddSeconds(seconds);
+        if (disconnectFails)
+        {
+            disconnect.SetException(error);
+            Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => closing));
+        }
+        else
+        {
+            disconnect.SetResult();
+            Assert.Equal(stopped, await closing);
+        }
+        Assert.False(handoff.IsClosing);
+        Assert.Equal(timed ? 1 : 0, checks);
+        Assert.Equal(1, releases);
+        Assert.False(busy);
+        Assert.Equal(expected, starts);
+        Poll(false);
+        Assert.Equal(expected, starts);
+        Assert.Equal(!timed || seconds < 60, settings.Groups[0].Times[1].LastFiredSlot is not null);
+        Assert.False(GroupSchedulePlanner.AllowPower(state, Four, now));
+        now = later.AddMinutes(2);
+        Poll(false);
+        Assert.Equal(expected + 1, starts);
+        Assert.True(GroupSchedulePlanner.AllowPower(state, now, now));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task EarlyDisconnectFailureIsDeferredUntilFinalRelease(bool idleAtEnd, bool failAgain)
+    {
+        var first = new IOException("early");
+        var calls = 0;
+        var session = new QueueChildSessionRelease(() =>
+            ++calls == 1 ? Task.FromException(first) :
+            failAgain ? Task.FromException(new IOException("late")) : Task.CompletedTask);
+
+        // The remaining desktop work can proceed without reusing the broken child session.
+        Assert.False(await session.DisconnectAsync(idle: true));
+        Assert.Same(first, session.Error);
+        Assert.False(await session.DisconnectAsync(idle: true));
+        Assert.Equal(1, calls);
+        var released = false;
+        var result = new ScheduledHandoff().FinishAsync(null,
+            () => session.DisconnectAsync(idleAtEnd, final: true),
+            () => { released = true; return Task.FromResult(false); },
+            _ => Assert.Fail("Manual queues must not start a scheduled plan."));
+        Assert.Same(first, await Assert.ThrowsAsync<IOException>(() => result));
+        Assert.True(released);
+        Assert.Equal(idleAtEnd ? 2 : 1, calls);
+    }
+
+    [Fact]
+    public async Task HealthyChildSessionDisconnectsOnlyWhenIdle()
+    {
+        var calls = 0;
+        var session = new QueueChildSessionRelease(() => { calls++; return Task.CompletedTask; });
+        Assert.False(await session.DisconnectAsync(idle: false));
+        Assert.True(await session.DisconnectAsync(idle: true));
+        Assert.False(await session.DisconnectAsync(idle: false, final: true));
+        Assert.Null(session.Error);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task AnIncompleteAttemptCannotBeSkippedDuringAHistoryWrite()
+    {
+        var state = new AppState { QueueAutoRunMode = QueueAutoRunMode.Scheduled };
+        state.Scheduling.Groups.Add(new() { Mode = PlanMode.Timeline, SkipCompleted = true,
+            Times = [At("05:00", "partial"), At("05:00", "complete")] });
+        var now = Four.AddHours(1);
+        var pending = new RunHistoryEntry { IsQueueRun = true, IsIncomplete = true, StartedAt = Four };
+        foreach (var id in new[] { "partial", "complete" })
+            pending.Items.Add(new() { ScriptId = id, StartedAt = Four, EndedAt = now,
+                AttemptId = Guid.NewGuid(), AttemptStartedAt = Four, ExpectedTargetCount = id == "partial" ? 2 : 1,
+                TargetKey = "desktop", Status = RunHistoryItemStatus.Succeeded });
+        var handoff = new ScheduledHandoff();
+        var starts = new List<string>();
+        void Poll(bool stopped)
+        {
+            Assert.False(stopped);
+            var completed = GroupSchedulePlanner.SuccessfulProjects([pending], now, state, _ => 4);
+            var batch = GroupSchedulePlanner.FindDue(state.Scheduling, now);
+            if (batch is null) return;
+            starts.AddRange(batch.SelectProjects(completed.Contains));
+            batch.MarkFired();
+        }
+        await handoff.FinishAsync(Four, () => Task.CompletedTask, () => Task.FromResult(false), Poll);
+        Assert.Equal("partial", Assert.Single(starts));
+        pending.IsIncomplete = false;
+        Poll(false);
+        Assert.Single(starts);
+        Assert.Null(GroupSchedulePlanner.FindDue(state.Scheduling, now.AddSeconds(59)));
+    }
+
+    [Fact]
+    public async Task StopCannotEnterTheNextStepOrItsTimeCheck()
+    {
+        using var stop = new CancellationTokenSource();
+        int starts = 0, checks = 0;
+        var runner = new PlanDispatcher(stepFinished: () => checks++);
+        await runner.RunAsync([new("sequence", [[new("a", null)], [new("b", null)]])], _ => [], _ =>
+        {
+            starts++;
+            stop.Cancel();
+            return Task.CompletedTask;
+        }, stop.Token);
+        Assert.Equal(1, starts);
+        Assert.Equal(0, checks);
+    }
+
+
     [Fact]
     public async Task CancellationReleasesInputAndNeverRunsTheWaitingProject()
     {
