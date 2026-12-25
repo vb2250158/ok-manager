@@ -237,14 +237,13 @@ public sealed class AppUpdateTests : IDisposable
     }
 
     [Fact]
-    public async Task CheckForUpdate_UsesMirrorChyanFirstWhenCdkIsSet()
+    public async Task CheckForUpdate_UsesMirrorChyanFirstWithoutSpendingCdkQuota()
     {
         Uri? mirrorRequest = null;
         var gitHubCalled = false;
         const string mirrorBody = """
             {"code":0,"msg":"success","data":{"version_name":"v0.1.6","version_number":3,
-             "url":"https://mirrorchyan.com/api/resources/download/TOK","sha256":"ABCDEF",
-             "channel":"stable","os":"windows","arch":"","filesize":558670,
+             "channel":"stable","os":"windows","arch":"",
              "release_note":"### 更新日志 (中文)\n\n- Mirror酱 更新\n\n### 下载 / Downloads"}}
             """;
         using var mirrorHttp = new HttpClient(new FuncHandler(req =>
@@ -268,6 +267,8 @@ public sealed class AppUpdateTests : IDisposable
         Assert.False(gitHubCalled);
         Assert.NotNull(mirrorRequest);
         Assert.Contains("/ok-manager/latest?", mirrorRequest!.AbsoluteUri);
+        Assert.Contains("cdk=&", mirrorRequest.Query);
+        Assert.DoesNotContain("test-cdk", mirrorRequest.AbsoluteUri);
         Assert.Contains("os=win", mirrorRequest.Query);
         Assert.DoesNotContain("arch=", mirrorRequest.Query);
         Assert.Contains("current_version=v0.1.4", mirrorRequest.Query);
@@ -275,18 +276,17 @@ public sealed class AppUpdateTests : IDisposable
         Assert.Equal("v0.1.6", update.TagName);
         Assert.Equal("Mirror酱", update.SourceLabel);
         Assert.Equal("- Mirror酱 更新", update.Notes);
-        // No update_type: treat it as a full package and spend only one download on it.
+        Assert.True(update.ResolvesFromMirrorChyan);
+        Assert.True(update.CanApply);
+        Assert.Equal("0.1.4", update.CurrentVersion);
+        // Download URL is deferred until DownloadAsync so startup checks do not spend quota or cache expiring links.
         Assert.Null(update.UpdatePackage);
-        Assert.NotNull(update.FullPackage);
-        Assert.False(update.FullPackage!.CanRangeRead);
-        Assert.False(update.SizeIsUpperBound);
-        Assert.Equal("https://mirrorchyan.com/api/resources/download/TOK", update.FullPackage.Url);
-        Assert.Equal("abcdef", update.FullPackage.Sha256);
-        Assert.Equal(558670, update.FullPackage.Size);
+        Assert.Null(update.FullPackage);
+        Assert.Equal(0, update.DownloadSize);
     }
 
     [Fact]
-    public async Task CheckForUpdate_TakesMirrorChyansIncrementalPackageAsAnUpdatePackage()
+    public async Task ValidateMirrorChyanCdk_TakesMirrorChyansIncrementalPackageAsAnUpdatePackage()
     {
         const string mirrorBody = """
             {"code":0,"msg":"success","data":{"version_name":"v0.1.6","version_number":3,
@@ -299,13 +299,14 @@ public sealed class AppUpdateTests : IDisposable
         using var gitHub = new GitHubReleaseService(gitHubHttp);
         using var updater = new AppUpdateService(new AppPaths(_root), gitHub, mirror, gitHubHttp);
 
-        var update = await updater.CheckForUpdateAsync("0.1.4");
+        var update = await updater.ValidateMirrorChyanCdkAsync("test-cdk", "0.1.4");
 
         Assert.NotNull(update!.UpdatePackage);
         Assert.Null(update.FullPackage);
         Assert.False(update.UpdatePackage!.CanRangeRead);
         Assert.False(update.SizeIsUpperBound);
         Assert.Equal(1234, update.DownloadSize);
+        Assert.NotNull(update.MirrorChyanUrlFetchedAtUtc);
     }
 
     [Fact]
@@ -522,13 +523,17 @@ public sealed class AppUpdateTests : IDisposable
         Assert.NotNull(update);
         Assert.Equal("Mirror酱", update!.SourceLabel);
         Assert.StartsWith("v", update.TagName);
-        // An incremental package for an old version, or the full zip: either way one package to fetch.
-        var package = update.UpdatePackage ?? update.FullPackage;
+        Assert.True(update.ResolvesFromMirrorChyan);
+        Assert.True(update.CanApply);
+        Assert.False(string.IsNullOrWhiteSpace(update.Notes));
+
+        var validated = await updater.ValidateMirrorChyanCdkAsync(cdk, "0.1.0");
+        Assert.NotNull(validated);
+        var package = validated!.UpdatePackage ?? validated.FullPackage;
         Assert.NotNull(package);
         Assert.StartsWith("https://", package!.Url);
         Assert.False(string.IsNullOrWhiteSpace(package.Sha256));
         Assert.True(package.Size > 0);
-        Assert.False(string.IsNullOrWhiteSpace(update.Notes));
 
         // Passing the latest version back should report already up to date (null).
         var upToDate = await updater.CheckForUpdateAsync(update.Version);
@@ -703,6 +708,7 @@ public sealed class AppUpdateTests : IDisposable
                 new() { ["ScriptManager.App.exe"] = "app v2", ["added.dll"] = "new in v2", ["changes.json"] = "{\"deleted\":[\"dropped.dll\"]}" },
                 NewFiles);
         const string url = "https://mirrorchyan.com/api/resources/download/TOKEN";
+        var mirrorQueries = new List<string>();
         var requests = new List<string>();
         using var http = new HttpClient(new FuncHandler(req =>
         {
@@ -710,25 +716,280 @@ public sealed class AppUpdateTests : IDisposable
             Assert.Equal(HttpMethod.Get, req.Method);
             return Serve(req, package, ranges: true, requests);
         }));
-        using var mirrorHttp = new HttpClient(new FuncHandler(_ => JsonResponse(JsonSerializer.Serialize(new
+        using var mirrorHttp = new HttpClient(new FuncHandler(req =>
         {
-            code = 0,
-            data = new { version_name = "v2.0.0", url, update_type = updateType, filesize = package.Length }
-        }))));
+            mirrorQueries.Add(req.RequestUri!.Query);
+            var hasCdk = req.RequestUri.Query.Contains("cdk=test-cdk", StringComparison.Ordinal);
+            return JsonResponse(JsonSerializer.Serialize(new
+            {
+                code = 0,
+                data = hasCdk
+                    ? new { version_name = "v2.0.0", url = (string?)url, update_type = (string?)updateType, filesize = (long?)package.Length }
+                    : new { version_name = "v2.0.0", url = (string?)null, update_type = (string?)null, filesize = (long?)null }
+            }));
+        }));
         using var mirror = new MirrorChyanService(() => "test-cdk", mirrorHttp);
         using var gitHub = new GitHubReleaseService(http);
         using var updater = new AppUpdateService(new AppPaths(_root), gitHub, mirror, http);
 
         var update = await updater.CheckForUpdateAsync("1.0.0");
         Assert.NotNull(update);
+        Assert.Single(mirrorQueries);
+        Assert.Contains("cdk=&", mirrorQueries[0]);
         Assert.Empty(requests);
         var payload = await updater.DownloadAsync(update, _app);
+        Assert.Equal(2, mirrorQueries.Count);
+        Assert.Contains("cdk=test-cdk", mirrorQueries[1]);
         Assert.Equal("whole", Assert.Single(requests));
         AppUpdateService.ApplyUpdate(payload, _app);
 
         Assert.Equal("app v2", File.ReadAllText(Path.Combine(_app, "ScriptManager.App.exe")));
         Assert.False(File.Exists(Path.Combine(_app, "dropped.dll")));
         Assert.False(File.Exists(Path.Combine(_app, "changes.json")));
+    }
+
+    [Fact]
+    public async Task DownloadAsync_RefreshesStaleCachedMirrorChyanUrlBeforeDownloading()
+    {
+        Install(OldFiles);
+        var package = BuildFullZip(NewFiles, "2.0.0");
+        const string staleUrl = "https://mirrorchyan.com/api/resources/download/STALE_TOKEN";
+        const string freshUrl = "https://mirrorchyan.com/api/resources/download/FRESH_TOKEN";
+        var downloadUrls = new List<string>();
+        var mirrorCalls = 0;
+
+        using var http = new HttpClient(new FuncHandler(req =>
+        {
+            downloadUrls.Add(req.RequestUri!.AbsoluteUri);
+            if (req.RequestUri.AbsoluteUri == staleUrl)
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            return Serve(req, package, ranges: false, new List<string>());
+        }));
+        using var mirrorHttp = new HttpClient(new FuncHandler(_ =>
+        {
+            mirrorCalls++;
+            return JsonResponse(JsonSerializer.Serialize(new
+            {
+                code = 0,
+                data = new { version_name = "v2.0.0", url = freshUrl, update_type = "full", filesize = package.Length }
+            }));
+        }));
+        using var mirror = new MirrorChyanService(() => "test-cdk", mirrorHttp);
+        using var gitHub = new GitHubReleaseService(http);
+        using var updater = new AppUpdateService(new AppPaths(_root), gitHub, mirror, http);
+
+        var staleUpdate = new AppUpdateInfo
+        {
+            Version = "2.0.0",
+            TagName = "v2.0.0",
+            SourceLabel = "Mirror酱",
+            ResolvesFromMirrorChyan = true,
+            CurrentVersion = "1.0.0",
+            MirrorChyanUrlFetchedAtUtc = DateTimeOffset.UtcNow.AddHours(-2),
+            FullPackage = new AppUpdatePackage("OK-Manager-v2.0.0-full.zip", staleUrl, package.Length, null)
+        };
+
+        var payload = await updater.DownloadAsync(staleUpdate, _app);
+        AppUpdateService.ApplyUpdate(payload, _app);
+
+        Assert.Equal(1, mirrorCalls);
+        Assert.Equal(new[] { freshUrl }, downloadUrls);
+        Assert.Equal("app v2", File.ReadAllText(Path.Combine(_app, "ScriptManager.App.exe")));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.Gone)]
+    public async Task DownloadAsync_RetriesOnceWithFreshMirrorChyanUrl_OnExpiredHttpStatus(HttpStatusCode expiredStatus)
+    {
+        Install(OldFiles);
+        var package = BuildFullZip(NewFiles, "2.0.0");
+        const string firstUrl = "https://mirrorchyan.com/api/resources/download/EXPIRED_SECRET_TOK";
+        const string retryUrl = "https://mirrorchyan.com/api/resources/download/RETRY_SECRET_TOK";
+        var downloadUrls = new List<string>();
+        var logs = new List<string>();
+
+        using var http = new HttpClient(new FuncHandler(req =>
+        {
+            downloadUrls.Add(req.RequestUri!.AbsoluteUri);
+            if (req.RequestUri.AbsoluteUri == firstUrl)
+                return new HttpResponseMessage(expiredStatus);
+            return Serve(req, package, ranges: false, new List<string>());
+        }));
+        using var mirrorHttp = new HttpClient(new FuncHandler(_ => JsonResponse(JsonSerializer.Serialize(new
+        {
+            code = 0,
+            data = new { version_name = "v2.0.0", url = retryUrl, update_type = "full", filesize = package.Length }
+        }))));
+        using var mirror = new MirrorChyanService(() => "super-secret-cdk", mirrorHttp);
+        using var gitHub = new GitHubReleaseService(http);
+        using var updater = new AppUpdateService(new AppPaths(_root), gitHub, mirror, http) { Log = logs.Add };
+
+        var freshLookingUpdate = new AppUpdateInfo
+        {
+            Version = "2.0.0",
+            TagName = "v2.0.0",
+            SourceLabel = "Mirror酱",
+            ResolvesFromMirrorChyan = true,
+            CurrentVersion = "1.0.0",
+            MirrorChyanUrlFetchedAtUtc = DateTimeOffset.UtcNow,
+            FullPackage = new AppUpdatePackage("OK-Manager-v2.0.0-full.zip", firstUrl, package.Length, null)
+        };
+
+        var payload = await updater.DownloadAsync(freshLookingUpdate, _app);
+        AppUpdateService.ApplyUpdate(payload, _app);
+
+        Assert.Equal(new[] { firstUrl, retryUrl }, downloadUrls);
+        Assert.Equal("app v2", File.ReadAllText(Path.Combine(_app, "ScriptManager.App.exe")));
+        Assert.Contains(logs, l => l.Contains(((int)expiredStatus).ToString()));
+        Assert.DoesNotContain(logs, l => l.Contains("EXPIRED_SECRET_TOK") || l.Contains("RETRY_SECRET_TOK") || l.Contains("super-secret-cdk"));
+    }
+
+    [Fact]
+    public async Task DownloadAsync_FallsBackToGitHub_WhenMirrorChyanDownloadStillReturns404AfterRefresh()
+    {
+        Install(OldFiles);
+        var fullZip = BuildFullZip(NewFiles, "2.0.0");
+        const string mirrorUrl1 = "https://mirrorchyan.com/api/resources/download/TOK_ONE";
+        const string mirrorUrl2 = "https://mirrorchyan.com/api/resources/download/TOK_TWO";
+        var mirrorApiCalls = 0;
+        var mirrorDownloadUrls = new List<string>();
+        var githubRequests = new List<string>();
+        var logs = new List<string>();
+
+        const string release = """
+            {"tag_name":"v2.0.0","name":"v2.0.0","html_url":"https://github.com/x/y","prerelease":false,"draft":false,
+             "assets":[{"name":"OK-Manager-v2.0.0-full.zip","browser_download_url":"https://github.com/dl/full.zip","size":1}]}
+            """;
+
+        using var http = new HttpClient(new FuncHandler(req => req.RequestUri!.AbsoluteUri switch
+        {
+            var u when u.Contains("/releases") => JsonResponse(release),
+            var u when u.Contains("mirrorchyan.com") => RecordAndReturn404(u),
+            _ => Serve(req, fullZip, ranges: true, githubRequests)
+        }));
+        using var mirrorHttp = new HttpClient(new FuncHandler(_ =>
+        {
+            mirrorApiCalls++;
+            var url = mirrorApiCalls == 1 ? mirrorUrl1 : mirrorUrl2;
+            return JsonResponse(JsonSerializer.Serialize(new
+            {
+                code = 0,
+                data = new { version_name = "v2.0.0", url, update_type = "full", filesize = fullZip.Length }
+            }));
+        }));
+        using var mirror = new MirrorChyanService(() => "super-secret-cdk", mirrorHttp);
+        using var gitHub = new GitHubReleaseService(http);
+        using var updater = new AppUpdateService(new AppPaths(_root), gitHub, mirror, http) { Log = logs.Add };
+
+        var update = new AppUpdateInfo
+        {
+            Version = "2.0.0",
+            TagName = "v2.0.0",
+            SourceLabel = "Mirror酱",
+            ResolvesFromMirrorChyan = true,
+            CurrentVersion = "1.0.0"
+        };
+
+        var payload = await updater.DownloadAsync(update, _app);
+        AppUpdateService.ApplyUpdate(payload, _app);
+
+        Assert.Equal(2, mirrorApiCalls);
+        Assert.Equal(new[] { mirrorUrl1, mirrorUrl2 }, mirrorDownloadUrls);
+        Assert.NotEmpty(githubRequests);
+        Assert.Equal("app v2", File.ReadAllText(Path.Combine(_app, "ScriptManager.App.exe")));
+        Assert.Contains(logs, l => l.Contains("GitHub"));
+        Assert.DoesNotContain(logs, l => l.Contains("TOK_ONE") || l.Contains("TOK_TWO") || l.Contains("super-secret-cdk"));
+
+        HttpResponseMessage RecordAndReturn404(string uri)
+        {
+            mirrorDownloadUrls.Add(uri);
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadAsync_FallsBackToGitHub_WhenMirrorChyanResolutionFailsAtDownloadTime()
+    {
+        Install(OldFiles);
+        var fullZip = BuildFullZip(NewFiles, "2.0.0");
+        var githubRequests = new List<string>();
+        var logs = new List<string>();
+
+        const string release = """
+            {"tag_name":"v2.0.0","name":"v2.0.0","html_url":"https://github.com/x/y","prerelease":false,"draft":false,
+             "assets":[{"name":"OK-Manager-v2.0.0-full.zip","browser_download_url":"https://github.com/dl/full.zip","size":1}]}
+            """;
+
+        using var http = new HttpClient(new FuncHandler(req => req.RequestUri!.AbsoluteUri switch
+        {
+            var u when u.Contains("/releases") => JsonResponse(release),
+            _ => Serve(req, fullZip, ranges: true, githubRequests)
+        }));
+        using var mirrorHttp = new HttpClient(new FuncHandler(_ =>
+            JsonResponse("""{"code":7003,"msg":"quota exceeded","data":null}""", HttpStatusCode.Forbidden)));
+        using var mirror = new MirrorChyanService(() => "super-secret-cdk", mirrorHttp);
+        using var gitHub = new GitHubReleaseService(http);
+        using var updater = new AppUpdateService(new AppPaths(_root), gitHub, mirror, http) { Log = logs.Add };
+
+        var update = new AppUpdateInfo
+        {
+            Version = "2.0.0",
+            TagName = "v2.0.0",
+            SourceLabel = "Mirror酱",
+            ResolvesFromMirrorChyan = true,
+            CurrentVersion = "1.0.0"
+        };
+
+        var payload = await updater.DownloadAsync(update, _app);
+        AppUpdateService.ApplyUpdate(payload, _app);
+
+        Assert.NotEmpty(githubRequests);
+        Assert.Equal("app v2", File.ReadAllText(Path.Combine(_app, "ScriptManager.App.exe")));
+        Assert.Contains(logs, l => l.Contains("GitHub"));
+        Assert.DoesNotContain(logs, l => l.Contains("super-secret-cdk"));
+    }
+
+    [Fact]
+    public async Task AboutViewModel_LogsSanitizedError_WhenAppUpdateFails()
+    {
+        var paths = new AppPaths(_root);
+        using var logHub = new LogHubService(paths);
+        var stateStore = new StateStoreService(paths);
+        var appState = new ScriptManager.Core.Models.AppState();
+        using var http = new HttpClient(new FuncHandler(_ =>
+            throw new HttpRequestException(
+                "GET https://mirrorchyan.com/api/resources/download/SECRET_DL_TOKEN?cdk=SECRET_CDK failed: 404")));
+        using var mirror = new MirrorChyanService(() => "SECRET_CDK", http);
+        using var gitHub = new GitHubReleaseService(http);
+        using var updater = new AppUpdateService(paths, gitHub, mirror, http);
+
+        var vm = new ScriptManager.App.ViewModels.AboutViewModel(stateStore, appState, updater, logHub)
+        {
+            ConfirmHandler = (_, _, _) => Task.FromResult(true)
+        };
+        vm.ApplyDiscoveredUpdate(new AppUpdateInfo
+        {
+            Version = "2.0.0",
+            TagName = "v2.0.0",
+            SourceLabel = "Mirror酱",
+            ResolvesFromMirrorChyan = true
+        });
+        Assert.Contains("v2.0.0", vm.UpdateStatus);
+        Assert.DoesNotContain("1 KB", vm.UpdateStatus);
+
+        await vm.InstallAppUpdateCommand.ExecuteAsync(null);
+
+        var logPath = logHub.GetLogFilePath("system");
+        Assert.True(File.Exists(logPath));
+        var logText = File.ReadAllText(logPath);
+        Assert.Contains("v2.0.0", logText);
+        Assert.Contains("[REDACTED]", logText);
+        Assert.DoesNotContain("SECRET_DL_TOKEN", logText);
+        Assert.DoesNotContain("SECRET_CDK", logText);
+        Assert.DoesNotContain("SECRET_DL_TOKEN", vm.UpdateStatus);
+        Assert.DoesNotContain("SECRET_CDK", vm.UpdateStatus);
     }
 
     /// <summary>A package holding <paramref name="files"/> and the file list of the whole of <paramref name="version"/>.</summary>

@@ -110,6 +110,13 @@ public sealed class LogonTaskService : ILogonTaskStore
         task.Enabled = enabled;
     }
 
+    internal static (int State, int Result)? ReadRunStatus(string path)
+    {
+        var task = Find(path);
+        if (task is null) return null;
+        return ((int)task.State, (int)task.LastTaskResult);
+    }
+
     private static dynamic? Find(string path)
     {
         try

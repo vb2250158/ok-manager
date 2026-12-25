@@ -137,7 +137,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         _appUpdateService = new AppUpdateService(Paths, _gitHubReleaseService, _mirrorChyanService);
         _appUpdateService.Log = message => _logHub.LogInfo("system", message, "更新");
         SettingsVm = new SettingsViewModel(StateStore, AppState, _appUpdateService);
-        AboutVm = new AboutViewModel(StateStore, AppState, _appUpdateService);
+        AboutVm = new AboutViewModel(StateStore, AppState, _appUpdateService, _logHub);
         _notificationService = new NotificationService(
             new NotificationSender(systemNotify: SystemToastService.ShowAsync),
             () => AppState.Notification,
@@ -316,9 +316,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         _ = SyncWakeTaskAsync();
         _historyReady = InitializeReportsAndAutoRunAsync();
         _ = RunStartupDiscoveryAsync(manifestResult.Manifests);
-        _ = RefreshChildEnvironmentAsync();
         _ = EmulatorVm.RefreshAsync();
         _ = AboutVm.CheckOnStartupAsync();
+        await _childController.CleanupOnStartupAsync().ConfigureAwait(false);
+        if (!_disposed) await RefreshChildEnvironmentAsync().ConfigureAwait(false);
     }
 
     private async Task SyncWindowsStartupInBackgroundAsync()
@@ -807,9 +808,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             else
             {
                 dialog?.SetDownloadSource(item.Manifest.Source);
-                var release = item.LatestRelease is { AssetDownloadUrl.Length: > 0 } known
-                    ? known
-                    : await _releaseService.CheckLatestReleaseAsync(item.Manifest, ct);
+                var release = await _releaseService.ResolveForInstallAsync(item.Manifest, item.LatestRelease, ct);
                 item.LatestRelease = release;
 
                 // Updating a MirrorChyan install: download only the changed files when MirrorChyan has
@@ -831,10 +830,25 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 {
                     await _installerService.InstallAsync(installManifest, toInstall, progress, ct);
                 }
+                catch (HttpRequestException ex) when (!toInstall.IsIncremental
+                    && installManifest.Source.Type == DownloadSourceType.MirrorChyan
+                    && MirrorChyanService.IsExpiredDownloadStatus(ex.StatusCode)
+                    && !ct.IsCancellationRequested)
+                {
+                    _logHub.LogWarning(item.Id, $"Mirror酱 下载链接已失效（HTTP {(int)ex.StatusCode!.Value}），正在重新获取下载地址并重试。", "安装器");
+                    release = await _releaseService.CheckLatestReleaseAsync(item.Manifest, ct);
+                    item.LatestRelease = release;
+                    installManifest = _releaseService.CreateInstallManifest(item.Manifest, release);
+                    dialog?.SetDownloadSource(installManifest.Source);
+                    await _installerService.InstallAsync(installManifest, release, progress, ct);
+                }
                 catch (Exception ex) when (toInstall.IsIncremental && ex is not OperationCanceledException)
                 {
                     // As MirrorChyan recommends, fall back to the full package when an incremental update fails.
-                    _logHub.LogWarning(item.Id, $"增量更新失败（{ex.Message}），改为下载完整安装包。", "安装器");
+                    var safeMessage = MirrorChyanService.SanitizeLogMessage(ex.Message);
+                    _logHub.LogWarning(item.Id, $"增量更新失败（{safeMessage}），改为下载完整安装包。", "安装器");
+                    release = await _releaseService.ResolveForInstallAsync(item.Manifest, release, ct);
+                    item.LatestRelease = release;
                     installManifest = _releaseService.CreateInstallManifest(item.Manifest, release);
                     dialog?.SetDownloadSource(installManifest.Source);
                     await _installerService.InstallAsync(installManifest, release, progress, ct);
@@ -870,15 +884,16 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         }
         catch (Exception ex)
         {
+            var safeMessage = MirrorChyanService.SanitizeLogMessage(ex.Message);
             item.RunState = ScriptRunState.Error;
-            item.StatusMessage = Loc.Format("Main_InstallFailedFmt", ex.Message);
-            _logHub.LogError(item.Id, $"安装失败: {ex.Message}", "安装器");
+            item.StatusMessage = Loc.Format("Main_InstallFailedFmt", safeMessage);
+            _logHub.LogError(item.Id, $"安装失败: {safeMessage}", "安装器");
             StatusBarText = Loc.Format("Main_InstallFailedStatus", item.Name);
 
             // Keep the window open showing the error until the user closes it (interactive runs only).
-            dialog?.Fail(ex.Message);
+            dialog?.Fail(safeMessage);
             await dialogClosed;
-            return InstallResult.Failed(ex.Message);
+            return InstallResult.Failed(safeMessage);
         }
     }
 

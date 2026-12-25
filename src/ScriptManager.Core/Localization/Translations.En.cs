@@ -614,7 +614,9 @@ internal static partial class Translations
         ["Settings_UpToDate"] = "You are up to date.",
         ["Settings_NoUpdatePackage"] = "No update package available for this release. Please download the full installer from the release page.",
         ["Settings_UpdateFoundFmt"] = "New version {0} available ({1}package {2}).",
-        ["Settings_UpdateFoundUpToFmt"] = "New version {0} available ({1}downloads only what changed, at most {2}).",
+        ["Settings_UpdateFoundUpToFmt"] = "New version {0} available ({1}downloads only what changed, at most {2}).",
+        ["Settings_UpdateFoundSourceFmt"] = "New version {0} available ({1}).",
+        ["Settings_UpdateFoundNoSizeFmt"] = "New version {0} available.",
         ["Settings_CheckUpdateFailed"] = "Update check failed: {0}",
         ["Settings_ConfirmUpdateTitle"] = "Update OK-Manager",
         ["Settings_ConfirmUpdateBusy"] = "OK-Manager will restart after updating to {0}. Running projects and queues will be stopped. Continue?",

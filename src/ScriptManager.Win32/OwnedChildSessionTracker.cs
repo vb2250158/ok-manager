@@ -53,59 +53,61 @@ public sealed class OwnedChildSessionTracker
         }
     }
 
-    public IReadOnlyList<uint> CleanupOrphanedSessions(
-        Func<IReadOnlyList<UserSessionInfo>> enumerateOtherSessions,
-        Func<uint, bool> logoffSession,
-        uint? activeOwnedSessionId = null)
+    public async Task<IReadOnlyList<uint>> CleanupOrphanedSessionsAsync(
+        Func<IReadOnlyList<UserSessionInfo>?> enumerateOtherSessions,
+        Func<uint, Task<bool>> logoffAndVerify,
+        uint? activeOwnedSessionId = null,
+        uint? childSessionId = null)
     {
+        var sessions = enumerateOtherSessions();
+        if (sessions is null)
+            return []; // WTS unavailable. Keep ownership for a later retry.
+
+        HashSet<uint> owned;
         lock (_gate)
         {
-            var currentBoot = _bootTimeProvider();
-            var entries = LoadValidEntriesLocked(currentBoot);
-            if (entries.Count == 0)
-            {
-                DeleteFileSafe();
-                return Array.Empty<uint>();
-            }
-
-            var otherSessions = enumerateOtherSessions();
-            var otherById = new Dictionary<uint, UserSessionInfo>();
-            foreach (var session in otherSessions)
-            {
-                otherById[session.SessionId] = session;
-            }
-
-            var cleaned = new List<uint>();
-            var remaining = new List<TrackedSessionEntry>();
-
-            foreach (var entry in entries)
-            {
-                if (activeOwnedSessionId.HasValue && entry.SessionId == activeOwnedSessionId.Value)
-                {
-                    remaining.Add(entry);
-                    continue;
-                }
-
-                if (!otherById.ContainsKey(entry.SessionId))
-                {
-                    // Already logged off or no longer belongs to this user / non-console.
-                    continue;
-                }
-
-                if (logoffSession(entry.SessionId))
-                {
-                    cleaned.Add(entry.SessionId);
-                }
-                else
-                {
-                    // Keep for a future retry if WTSLogoffSession temporarily failed.
-                    remaining.Add(entry);
-                }
-            }
-
-            SaveEntriesLocked(remaining);
-            return cleaned;
+            var entries = LoadValidEntriesLocked(_bootTimeProvider());
+            entries.RemoveAll(e => e.SessionId != activeOwnedSessionId && e.SessionId != childSessionId
+                && !sessions.Any(s => s.SessionId == e.SessionId));
+            SaveEntriesLocked(entries);
+            owned = entries.Select(e => e.SessionId).ToHashSet();
         }
+
+        bool CanClose(UserSessionInfo session)
+        {
+            var id = session.SessionId;
+            if (id == 0 || id == activeOwnedSessionId || session.IsActive)
+                return false;
+
+            // A disconnected child identified by Windows can outlive the tracking file.
+            if (session.IsDisconnected && !string.IsNullOrWhiteSpace(session.UserName))
+                return owned.Contains(id) || id == childSessionId;
+
+            // A partially logged-in child additionally requires a same-boot record.
+            return id == childSessionId && owned.Contains(id)
+                && session.State is "Init" or "Connected" or "ConnectQuery" or "Disconnected" or "Reset";
+        }
+
+        var cleaned = new List<uint>();
+        var attempted = false;
+        foreach (var session in sessions)
+        {
+            if (!CanClose(session))
+                continue;
+
+            // A previous logoff can take seconds. Another desktop may have reconnected meanwhile.
+            var id = session.SessionId;
+            if (attempted && enumerateOtherSessions()?.Any(s => s.SessionId == id && CanClose(s)) != true)
+                continue;
+
+            attempted = true;
+            if (await logoffAndVerify(id).ConfigureAwait(false))
+            {
+                ClearSession(id);
+                cleaned.Add(id);
+            }
+        }
+        return cleaned;
     }
 
     private List<TrackedSessionEntry> LoadValidEntriesLocked(DateTimeOffset currentBoot)

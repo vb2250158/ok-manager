@@ -51,7 +51,7 @@ public sealed class LiveReleaseCheck(ITestOutputHelper output)
             var update = await updater.CheckForUpdateAsync(olderVersion);
             Assert.NotNull(update);
             var package = update!.UpdatePackage ?? update.FullPackage ?? update.FullArchivePackage;
-            output.WriteLine($"{olderVersion} -> {update.Version} from {update.SourceLabel}: {package!.Name}, " +
+            output.WriteLine($"{olderVersion} -> {update.Version} from {update.SourceLabel}: {package?.Name ?? "(deferred)"}, " +
                              $"{update.DownloadSize / 1048576d:F1} MB, range-readable={update.FullPackage?.CanRangeRead}");
 
             var payload = await updater.DownloadAsync(update, installed);

@@ -511,6 +511,35 @@ public sealed class ChildSessionEnvironmentService
         }
     }
 
+    // WTSLogoffSession(wait: false) only submits the request. A session stuck during
+    // logon may have no username, so check the raw WTS list, not the user-filtered one.
+    public static Task<bool> WaitForSessionExitAsync(uint sessionId, CancellationToken cancellationToken = default)
+        => WaitForSessionExitAsync(sessionId, IsSessionPresent, TimeSpan.FromSeconds(8), cancellationToken);
+
+    private static bool? IsSessionPresent(uint sessionId)
+    {
+        if (TryGetChildSessionId() == sessionId)
+            return true;
+
+        return EnumerateAllSessions(includeUserDetails: false)?.Any(s => s.SessionId == sessionId);
+    }
+
+    internal static async Task<bool> WaitForSessionExitAsync(
+        uint sessionId, Func<uint, bool?> isPresent, TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        var started = Stopwatch.GetTimestamp();
+        do
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // An unavailable Remote Desktop service cannot confirm logoff.
+            if (isPresent(sessionId) == false)
+                return true;
+            if (Stopwatch.GetElapsedTime(started) >= timeout)
+                return false;
+            await Task.Delay(200, cancellationToken).ConfigureAwait(false);
+        } while (true);
+    }
+
     /// <summary>
     /// Signs out the session this process runs in. Asks the Remote Desktop service first and, when it cannot
     /// (it is stopped or restarting), signs out through Windows directly, which does not need that service.
@@ -554,6 +583,9 @@ public sealed class ChildSessionEnvironmentService
     /// the current process's session, and the active console session.
     /// </summary>
     public static IReadOnlyList<UserSessionInfo> EnumerateOtherCurrentUserSessions()
+        => TryEnumerateOtherCurrentUserSessions() ?? [];
+
+    public static IReadOnlyList<UserSessionInfo>? TryEnumerateOtherCurrentUserSessions(uint? childSessionId = null)
     {
         try
         {
@@ -562,11 +594,12 @@ public sealed class ChildSessionEnvironmentService
             var currentUserName = Environment.UserName;
             var currentDomainName = Environment.UserDomainName;
             var all = EnumerateAllSessions();
-            return FilterOtherUserSessions(all, currentSessionId, activeConsoleSessionId, currentUserName, currentDomainName);
+            return all is null ? null : FilterOtherUserSessions(
+                all, currentSessionId, activeConsoleSessionId, currentUserName, currentDomainName, childSessionId);
         }
         catch
         {
-            return Array.Empty<UserSessionInfo>();
+            return null;
         }
     }
 
@@ -575,7 +608,8 @@ public sealed class ChildSessionEnvironmentService
         uint currentSessionId,
         uint activeConsoleSessionId,
         string currentUserName,
-        string currentDomainName)
+        string currentDomainName,
+        uint? childSessionId = null)
     {
         var result = new List<UserSessionInfo>();
         foreach (var session in sessions)
@@ -586,10 +620,10 @@ public sealed class ChildSessionEnvironmentService
             if (activeConsoleSessionId != 0xFFFFFFFF && session.SessionId == activeConsoleSessionId)
                 continue;
 
-            if (string.IsNullOrWhiteSpace(session.UserName))
-                continue;
-
-            if (!string.Equals(session.UserName, currentUserName, StringComparison.OrdinalIgnoreCase))
+            // During a failed logon WTS can identify our child before it has an account.
+            // Only the automatic cleanup path supplies the child ID and checks ownership.
+            var pendingChild = session.SessionId == childSessionId && string.IsNullOrWhiteSpace(session.UserName);
+            if (!pendingChild && !string.Equals(session.UserName, currentUserName, StringComparison.OrdinalIgnoreCase))
                 continue;
 
             if (!string.IsNullOrWhiteSpace(session.DomainName) &&
@@ -599,7 +633,7 @@ public sealed class ChildSessionEnvironmentService
                 continue;
             }
 
-            if (session.State is "Listen" or "Down" or "Init")
+            if (session.State is "Listen" or "Down" || (session.State == "Init" && !pendingChild))
                 continue;
 
             result.Add(session);
@@ -609,13 +643,13 @@ public sealed class ChildSessionEnvironmentService
         return result;
     }
 
-    private static IReadOnlyList<UserSessionInfo> EnumerateAllSessions()
+    private static IReadOnlyList<UserSessionInfo>? EnumerateAllSessions(bool includeUserDetails = true)
     {
         const int WTSUserName = 5;
         const int WTSDomainName = 7;
 
         if (!WTSEnumerateSessionsW(IntPtr.Zero, 0, 1, out var pSessionInfo, out var count))
-            return Array.Empty<UserSessionInfo>();
+            return null;
 
         var sessions = new List<UserSessionInfo>((int)count);
         try
@@ -629,8 +663,8 @@ public sealed class ChildSessionEnvironmentService
                     ? Marshal.PtrToStringUni(info.pWinStationName) ?? string.Empty
                     : string.Empty;
 
-                var userName = QuerySessionString(info.SessionId, WTSUserName);
-                var domainName = QuerySessionString(info.SessionId, WTSDomainName);
+                var userName = includeUserDetails ? QuerySessionString(info.SessionId, WTSUserName) : string.Empty;
+                var domainName = includeUserDetails ? QuerySessionString(info.SessionId, WTSDomainName) : string.Empty;
                 var stateName = info.State switch
                 {
                     0 => "Active",

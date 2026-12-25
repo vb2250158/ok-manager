@@ -55,7 +55,7 @@ internal sealed unsafe class DirectViewStreamer : IDisposable
         if (CreateDXGIFactory1(in iid, out var factory) < 0) return null;
         try
         {
-            var name = FindDisplayAdapter(factory, MonitorFromPoint(0, 0, 1), out var adapter, out _);
+            var name = FindDisplayAdapter(factory, DirectViewMonitor.Primary, out var adapter, out _);
             if (adapter != 0) Marshal.Release(adapter);
             return name;
         }
@@ -141,7 +141,9 @@ internal sealed unsafe class DirectViewStreamer : IDisposable
         {
             // The device goes on the GPU that drives the session's display: Windows can move that display to another
             // GPU (seconds after sign-in), and frames of a display on another GPU come out black.
-            var monitor = MonitorFromPoint(0, 0, 1);
+            var monitor = DirectViewMonitor.Primary;
+            if (monitor == 0)
+                throw new InvalidOperationException("子会话主显示器尚未就绪。");
             var iidFactory1 = new Guid("770aae78-f26f-4dba-a829-253c83d1b387");
             Check(CreateDXGIFactory1(in iidFactory1, out factory), "CreateDXGIFactory1");
             var adapterName = FindDisplayAdapter(factory, monitor, out adapter, out _);
@@ -377,7 +379,7 @@ internal sealed unsafe class DirectViewStreamer : IDisposable
         if (_stopping) return;
         try
         {
-            if (MonitorFromPoint(0, 0, 1) != _monitor)
+            if (DirectViewMonitor.Primary != _monitor)
             {
                 RaiseLost("显示器已更换");
                 return;
@@ -507,9 +509,6 @@ internal sealed unsafe class DirectViewStreamer : IDisposable
         public int LuidHigh;
         public uint Flags;
     }
-
-    [DllImport("user32.dll")]
-    private static extern nint MonitorFromPoint(int x, int y, uint flags);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct CursorPoint { public int X, Y; }

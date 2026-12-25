@@ -38,12 +38,14 @@ public sealed class MaaEndStartup
         if (_hasProgress || hasWindow) return default;
 
         var text = ReadNewLog();
-        if (text.Contains("主 WebView 已创建") || text.Contains("run_pretask")) return default;
         // Another MXU launch can append to the same file. Require the most recent PID
-        // marker to be ours, followed by the pending WebView milestone.
+        // marker to be ours, and ignore progress from before that launch.
         var process = text.LastIndexOf("(pid=", StringComparison.Ordinal);
-        if (process >= 0 && text.AsSpan(process).StartsWith($"(pid={pid})", StringComparison.Ordinal) &&
-            text.IndexOf("开始创建主 WebView", process, StringComparison.Ordinal) >= 0 && !_hasProgress)
+        var latest = text.AsSpan(Math.Max(process, 0));
+        if (latest.Contains("主 WebView 已创建", StringComparison.Ordinal) ||
+            latest.Contains("run_pretask", StringComparison.Ordinal)) return default;
+        if (process >= 0 && latest.StartsWith($"(pid={pid})", StringComparison.Ordinal) &&
+            latest.Contains("开始创建主 WebView", StringComparison.Ordinal) && !_hasProgress)
             return (true, "MaaEnd 启动超时：3 分钟后仍停在创建主 WebView，未检测到主窗口。请查看 debug/mxu-tauri.log，待子会话桌面就绪后重试。");
 
         return _hasOutput ? default :

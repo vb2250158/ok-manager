@@ -27,7 +27,7 @@ sealed class Program
                 args.Length >= 3 &&
                 uint.TryParse(args[1], out var sessionId))
             {
-                return RunLaunchChildAgent(sessionId, args[2]) ? 0 : 1;
+                return RunLaunchChildAgent(sessionId, args[2]).HelperExitCode;
             }
 
             if (string.Equals(args[0], "--launch-child-agent-service", StringComparison.OrdinalIgnoreCase) &&
@@ -38,7 +38,7 @@ sealed class Program
                 var serviceName = args[3];
                 return ChildSessionProcessLauncher.RunOneShotServiceEntry(
                     serviceName,
-                    () => RunLaunchChildAgent(svcSessionId, pipeName));
+                    () => RunLaunchChildAgent(svcSessionId, pipeName).Success);
             }
         }
 
@@ -156,7 +156,7 @@ sealed class Program
         };
     }
 
-    private static bool RunLaunchChildAgent(uint sessionId, string pipeName)
+    private static ChildSessionProcessLauncher.SessionLaunchResult RunLaunchChildAgent(uint sessionId, string pipeName)
     {
         var paths = new AppPaths();
         ChildSessionProcessLauncher.SessionLaunchResult result =
@@ -182,6 +182,6 @@ sealed class Program
                 logs.LogError("child-session", $"[SYSTEM启动器] 启动失败: {result.Message}", "子会话");
         }
         catch { }
-        return result.Success;
+        return result;
     }
 }

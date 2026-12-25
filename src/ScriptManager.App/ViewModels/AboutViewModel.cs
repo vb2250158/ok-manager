@@ -19,13 +19,19 @@ public partial class AboutViewModel : ViewModelBase
     private readonly StateStoreService _stateStore;
     private readonly AppState _appState;
     private readonly AppUpdateService _updateService;
+    private readonly LogHubService? _logHub;
     private bool _isSyncingState;
 
-    public AboutViewModel(StateStoreService stateStore, AppState appState, AppUpdateService updateService)
+    public AboutViewModel(
+        StateStoreService stateStore,
+        AppState appState,
+        AppUpdateService updateService,
+        LogHubService? logHub = null)
     {
         _stateStore = stateStore;
         _appState = appState;
         _updateService = updateService;
+        _logHub = logHub;
         _autoCheckAppUpdate = appState.AutoCheckAppUpdate;
     }
 
@@ -150,8 +156,12 @@ public partial class AboutViewModel : ViewModelBase
         var sourcePart = string.IsNullOrWhiteSpace(update.SourceLabel) ? string.Empty : $"{update.SourceLabel}, ";
         UpdateStatus = !update.CanApply
             ? Loc.Get("Settings_NoUpdatePackage")
-            : Loc.Format(update.SizeIsUpperBound ? "Settings_UpdateFoundUpToFmt" : "Settings_UpdateFoundFmt",
-                update.TagName, sourcePart, FormatSize(update.DownloadSize));
+            : update.DownloadSize > 0
+                ? Loc.Format(update.SizeIsUpperBound ? "Settings_UpdateFoundUpToFmt" : "Settings_UpdateFoundFmt",
+                    update.TagName, sourcePart, FormatSize(update.DownloadSize))
+                : string.IsNullOrWhiteSpace(update.SourceLabel)
+                    ? Loc.Format("Settings_UpdateFoundNoSizeFmt", update.TagName)
+                    : Loc.Format("Settings_UpdateFoundSourceFmt", update.TagName, update.SourceLabel);
         UpdateFound?.Invoke(update);
     }
 
@@ -194,7 +204,9 @@ public partial class AboutViewModel : ViewModelBase
         }
         catch (Exception ex)
         {
-            UpdateStatus = Loc.Format("Settings_UpdateFailed", ex.Message);
+            var safeMessage = MirrorChyanService.SanitizeLogMessage(ex.Message);
+            _logHub?.LogError("system", $"更新 OK脚本管家 到 {update.TagName} 失败: {safeMessage}", "更新");
+            UpdateStatus = Loc.Format("Settings_UpdateFailed", safeMessage);
             IsUpdating = false;
         }
     }

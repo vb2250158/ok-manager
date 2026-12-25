@@ -59,6 +59,12 @@ If you made your Microsoft account passwordless (removed its password on the Mic
 
 OK-Manager clears a saved password that stops working and asks again on the next connection. If it still keeps failing with the old password, open "Control Panel → Credential Manager → Windows Credentials", remove `ok-script/child-session/localhost` and `TERMSRV/localhost` (if present), and connect again.
 
+## Automatic cleanup
+
+At startup and before a new connection, OK-Manager signs out disconnected child sessions. For an incomplete sign-in, it requires both a record from the current Windows boot and confirmation from Windows that this is the current child session. It leaves the main desktop, live sessions and unrelated Remote Desktop connections alone.
+
+Signing out closes apps in that session. OK-Manager waits up to eight seconds for Windows to confirm removal. If a stuck child session still blocks a new connection, save your work and restart Windows.
+
 ## Viewing and controlling the child session
 
 | Control | What it does |

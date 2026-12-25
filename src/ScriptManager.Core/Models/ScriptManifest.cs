@@ -327,6 +327,13 @@ public sealed class ScriptManifest
     public string? FailureLogPattern { get; set; }
 
     /// <summary>
+    /// True when this manifest was prepared for an unattended queue / single-task run (as opposed to opening the
+    /// project's GUI manually with the Start button).
+    /// </summary>
+    [JsonIgnore]
+    public bool IsQueueRun { get; set; }
+
+    /// <summary>
     /// The game window to screenshot for run reports, e.g. { "process": "StarRail.exe" }. Null when the
     /// game has no fixed window (only the project's own window is captured then).
     /// </summary>

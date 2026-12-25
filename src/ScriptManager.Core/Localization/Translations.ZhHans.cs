@@ -614,7 +614,9 @@ internal static partial class Translations
         ["Settings_UpToDate"] = "已是最新版本。",
         ["Settings_NoUpdatePackage"] = "该版本没有更新包，请前往发布页下载完整安装包。",
         ["Settings_UpdateFoundFmt"] = "发现新版本 {0}（{1}更新包 {2}）。",
-        ["Settings_UpdateFoundUpToFmt"] = "发现新版本 {0}（{1}只下载有变化的文件，最多 {2}）。",
+        ["Settings_UpdateFoundUpToFmt"] = "发现新版本 {0}（{1}只下载有变化的文件，最多 {2}）。",
+        ["Settings_UpdateFoundSourceFmt"] = "发现新版本 {0}（{1}）。",
+        ["Settings_UpdateFoundNoSizeFmt"] = "发现新版本 {0}。",
         ["Settings_CheckUpdateFailed"] = "检查更新失败: {0}",
         ["Settings_ConfirmUpdateTitle"] = "更新 OK脚本管家",
         ["Settings_ConfirmUpdateBusy"] = "更新到 {0} 后 OK脚本管家 会自动重启，正在运行的项目和队列将被停止。是否继续？",

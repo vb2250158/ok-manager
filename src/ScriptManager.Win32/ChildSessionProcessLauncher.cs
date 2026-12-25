@@ -30,8 +30,12 @@ public static class ChildSessionProcessLauncher
 
     public sealed record SessionLaunchResult(bool Success, int Pid, string Message, bool Elevated)
     {
+        public bool MissingDesktop { get; init; }
+        public int HelperExitCode => Success ? 0 : MissingDesktop ? DesktopUnavailable : 1;
         public static SessionLaunchResult Fail(string message) => new(false, 0, message, Elevated: false);
     }
+
+    private const int DesktopUnavailable = 0x20000001; // Application-defined helper exit code.
 
     /// <summary>
     /// A direct launch that succeeded with an unelevated token must not satisfy callers that need an
@@ -78,7 +82,8 @@ public static class ChildSessionProcessLauncher
 
         var anchorPids = FindInteractiveProcessesInSession(targetSessionId);
         if (anchorPids.Count == 0)
-            return SessionLaunchResult.Fail($"在子会话 #{targetSessionId} 中尚未找到交互式桌面进程（explorer.exe/sihost.exe）。");
+            return SessionLaunchResult.Fail($"在子会话 #{targetSessionId} 中尚未找到交互式桌面进程（explorer.exe/sihost.exe）。")
+                with { MissingDesktop = true };
 
         string lastError = "未尝试启动。";
         foreach (var anchorPid in anchorPids)
@@ -335,6 +340,7 @@ public static class ChildSessionProcessLauncher
         string agentExePath,
         string pipeName,
         string currentAppExePath,
+        AgentLaunchTask launchTask,
         CancellationToken cancellationToken = default)
     {
         var args = $"--pipe \"{pipeName}\"";
@@ -351,6 +357,7 @@ public static class ChildSessionProcessLauncher
                 targetSessionId,
                 pipeName,
                 currentAppExePath,
+                launchTask,
                 cancellationToken).ConfigureAwait(false);
             if (taskResult.Success)
                 return taskResult;
@@ -405,10 +412,83 @@ public static class ChildSessionProcessLauncher
         }
     }
 
+    // /Run acknowledges submission only. Keep this unique task until its agent connects,
+    // the helper fails, or the connection attempt ends. Never launch a second agent on a timeout.
+    public sealed class AgentLaunchTask : IAsyncDisposable
+    {
+        internal string? Name { get; set; }
+        internal Func<CancellationToken, Task<(bool Success, string Message)>>? ServiceFallback { get; set; }
+
+        public Task<bool> WaitAsync(Task<bool> connection, CancellationToken cancellationToken, Action<string>? onFallback = null) =>
+            Name is { } name
+                ? ObserveAsync(connection, () => LogonTaskService.ReadRunStatus(name), cancellationToken, ServiceFallback, onFallback)
+                : connection;
+
+        internal static async Task<bool> ObserveAsync(
+            Task<bool> connection,
+            Func<(int State, int Result)?> readStatus,
+            CancellationToken cancellationToken,
+            Func<CancellationToken, Task<(bool Success, string Message)>>? serviceFallback = null,
+            Action<string>? onFallback = null)
+        {
+            const int ready = 3, running = 0x41301, neverRun = 0x41303, queued = 0x41325;
+            while (!connection.IsCompleted && !cancellationToken.IsCancellationRequested)
+            {
+                (int State, int Result)? status;
+                try
+                {
+                    status = readStatus();
+                }
+                catch (Exception)
+                {
+                    break; // Scheduler diagnostics unavailable. The pipe still decides readiness.
+                }
+                if (connection.IsCompleted || cancellationToken.IsCancellationRequested || status is null) break;
+                // READY also occurs before first dispatch. Only the pipe confirms readiness.
+                if (status is (ready, var result) && result is not (running or neverRun or queued))
+                {
+                    if (result == 0) break;
+                    if (result == DesktopUnavailable)
+                        throw new InvalidOperationException("SYSTEM 启动器未找到子会话交互式桌面进程（explorer.exe/sihost.exe），无法启动代理。");
+                    // A negative HRESULT (e.g. 0x80070005 when security software blocks Task Scheduler from
+                    // starting the helper) means the helper never ran, so it is safe to fall back once to the
+                    // one-shot LocalSystem service without risking a duplicate agent on the same pipe (#127).
+                    if (result < 0 && serviceFallback is not null && !connection.IsCompleted)
+                    {
+                        onFallback?.Invoke($"一次性系统任务启动失败（0x{result:X8}），正在改用一次性系统服务启动管理员代理...");
+                        var fallback = await serviceFallback(cancellationToken).ConfigureAwait(false);
+                        if (fallback.Success)
+                        {
+                            onFallback?.Invoke(fallback.Message);
+                            break;
+                        }
+                        throw new InvalidOperationException($"子会话代理启动任务失败（0x{result:X8}），备选临时系统服务也启动失败: {fallback.Message}");
+                    }
+                    throw new InvalidOperationException($"子会话代理启动任务失败（0x{result:X8}）。请查看任务计划程序事件和 SYSTEM 启动器日志。");
+                }
+                await Task.WhenAny(connection, Task.Delay(500, cancellationToken)).ConfigureAwait(false);
+            }
+            return await connection.ConfigureAwait(false);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Name is { } name)
+                await DeleteLaunchTaskAsync(name).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task DeleteLaunchTaskAsync(string taskName)
+    {
+        try { await RunSchtasksAsync($"/Delete /TN \"{taskName}\" /F", CancellationToken.None).ConfigureAwait(false); }
+        catch { } // Best effort cleanup.
+    }
+
     private static async Task<(bool Success, string Message)> LaunchViaOneShotSystemTaskAsync(
         uint targetSessionId,
         string pipeName,
         string currentAppExePath,
+        AgentLaunchTask launchTask,
         CancellationToken cancellationToken)
     {
         var taskName = $"OKManager_ChildAgent_{Guid.NewGuid():N}";
@@ -472,21 +552,15 @@ public static class ChildSessionProcessLauncher
                 return (false, $"触发一次性系统计划任务失败（退出码 {runCode}）: {runOut}");
             }
 
-            return (true, $"已通过一次性系统任务在子会话 #{targetSessionId} 中启动管理员代理。");
+            launchTask.Name = taskName;
+            launchTask.ServiceFallback = ct => LaunchViaOneShotServiceAsync(targetSessionId, pipeName, currentAppExePath, ct);
+            return (true, $"已提交一次性系统任务，请求在子会话 #{targetSessionId} 中启动管理员代理。");
         }
         finally
         {
             try { File.Delete(xmlPath); } catch { }
-            try
-            {
-                // Give Task Scheduler a moment to launch the process before deleting the task definition.
-                await Task.Delay(1500, CancellationToken.None).ConfigureAwait(false);
-                await RunSchtasksAsync($"/Delete /TN \"{taskName}\" /F", CancellationToken.None).ConfigureAwait(false);
-            }
-            catch
-            {
-                // Best effort cleanup.
-            }
+            if (launchTask.Name != taskName)
+                await DeleteLaunchTaskAsync(taskName).ConfigureAwait(false);
         }
     }
 
@@ -577,7 +651,7 @@ public static class ChildSessionProcessLauncher
                     return (false, $"StartService 失败（错误码 {err}: {new Win32Exception(err).Message}）");
                 }
 
-                return (true, $"已通过一次性系统服务在子会话 #{targetSessionId} 中启动管理员代理。");
+                return (true, $"已请求一次性系统服务在子会话 #{targetSessionId} 中启动管理员代理。");
             }
             finally
             {

@@ -132,6 +132,113 @@ public sealed class MirrorChyanTests
         Assert.Equal(DownloadSourceType.MirrorChyan, incremental.ResolvedSource?.Type);
     }
 
+    [Fact]
+    public void SanitizeLogMessage_RedactsCdkAndDownloadToken()
+    {
+        const string raw = "Failed GET https://mirrorchyan.com/api/resources/download/ABC123TOKEN?cdk=MY_SECRET_CDK&os=win";
+        var sanitized = MirrorChyanService.SanitizeLogMessage(raw);
+
+        Assert.DoesNotContain("ABC123TOKEN", sanitized);
+        Assert.DoesNotContain("MY_SECRET_CDK", sanitized);
+        Assert.Contains("/api/resources/download/[REDACTED]", sanitized);
+        Assert.Contains("cdk=[REDACTED]", sanitized);
+    }
+
+    [Fact]
+    public async Task ResolveForInstall_RefreshesStaleOrUntimestampedMirrorChyanUrl_AndReusesFreshOrGitHub()
+    {
+        var mirrorCalls = 0;
+        using var mirrorHttp = new HttpClient(new FuncHandler(_ =>
+        {
+            mirrorCalls++;
+            var body = $"{{\"code\":0,\"msg\":\"success\",\"data\":{{\"version_name\":\"v2.0.0\",\"url\":\"https://mirrorchyan.com/api/resources/download/FRESH_{mirrorCalls}\",\"channel\":\"stable\",\"filesize\":100}}}}";
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            };
+        }));
+        using var mirror = new MirrorChyanService(() => "cdk", mirrorHttp);
+        using var github = new GitHubReleaseService();
+        var paths = new AppPaths(Path.GetTempPath());
+        using var logs = new LogHubService(paths);
+        var resolver = new ReleaseResolverService(github, mirror, new GitCheckoutService(logs), new PyAppifyUpdateService(logs), paths);
+
+        // 1. Fresh MirrorChyan release (< 2 min old) is reused without re-querying.
+        var manifest = OkwwManifest();
+        var fresh = new ReleaseInfo
+        {
+            TagName = "v2.0.0",
+            Version = "2.0.0",
+            AssetName = "okww-v2.0.0.7z",
+            AssetDownloadUrl = "https://mirrorchyan.com/api/resources/download/REUSED_FRESH",
+            FetchedAtUtc = DateTimeOffset.UtcNow
+        };
+        var resolvedFresh = await resolver.ResolveForInstallAsync(manifest, fresh);
+        Assert.Equal("https://mirrorchyan.com/api/resources/download/REUSED_FRESH", resolvedFresh.AssetDownloadUrl);
+        Assert.Equal(0, mirrorCalls);
+
+        // 2. Stale MirrorChyan release (> 2 min old) is refreshed.
+        var stale = new ReleaseInfo
+        {
+            TagName = "v2.0.0",
+            Version = "2.0.0",
+            AssetName = "okww-v2.0.0.7z",
+            AssetDownloadUrl = "https://mirrorchyan.com/api/resources/download/EXPIRED",
+            FetchedAtUtc = DateTimeOffset.UtcNow.AddMinutes(-15)
+        };
+        var resolvedStale = await resolver.ResolveForInstallAsync(manifest, stale);
+        Assert.Equal("https://mirrorchyan.com/api/resources/download/FRESH_1", resolvedStale.AssetDownloadUrl);
+        Assert.NotNull(resolvedStale.FetchedAtUtc);
+        Assert.Equal(1, mirrorCalls);
+
+        // 3. Untimestamped cached release on a Local manifest resolved to MirrorChyan is refreshed.
+        var localManifest = new ScriptManifest
+        {
+            Id = "okww",
+            Name = "OK-WW",
+            Executable = "ok-ww.cmd",
+            Source = new DownloadSource { Type = DownloadSourceType.Local },
+            Sources = [manifest.Source]
+        };
+        var untimestamped = new ReleaseInfo
+        {
+            TagName = "v2.0.0",
+            Version = "2.0.0",
+            AssetName = "okww-v2.0.0.7z",
+            AssetDownloadUrl = "https://mirrorchyan.com/api/resources/download/OLD",
+            ResolvedSource = manifest.Source
+        };
+        var resolvedLocal = await resolver.ResolveForInstallAsync(localManifest, untimestamped);
+        Assert.Equal("https://mirrorchyan.com/api/resources/download/FRESH_2", resolvedLocal.AssetDownloadUrl);
+        Assert.Equal(2, mirrorCalls);
+
+        // 4. Cached GitHub release is reused regardless of age.
+        var gitHubManifest = new ScriptManifest
+        {
+            Id = "gh-app",
+            Name = "GH",
+            Executable = "gh.exe",
+            Source = new DownloadSource { Type = DownloadSourceType.GitHubRelease, Repo = "owner/repo" }
+        };
+        var oldGitHub = new ReleaseInfo
+        {
+            TagName = "v1.0.0",
+            Version = "1.0.0",
+            AssetName = "gh.zip",
+            AssetDownloadUrl = "https://github.com/owner/repo/releases/download/v1.0.0/gh.zip",
+            FetchedAtUtc = DateTimeOffset.UtcNow.AddHours(-5)
+        };
+        var resolvedGitHub = await resolver.ResolveForInstallAsync(gitHubManifest, oldGitHub);
+        Assert.Same(oldGitHub, resolvedGitHub);
+        Assert.Equal(2, mirrorCalls);
+    }
+
+    private sealed class FuncHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(handler(request));
+    }
+
     /// <summary>
     /// Live check against the real API using the test-only CDK in the git-ignored
     /// mirrorchyan.local.json at the repo root. Does nothing when that file is absent.

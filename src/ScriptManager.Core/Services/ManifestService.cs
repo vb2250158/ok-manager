@@ -194,6 +194,7 @@ public sealed class ManifestService
         copy.ManifestPath = manifest.ManifestPath;
         copy.CompletionLogPattern = manifest.CompletionLogPattern;
         copy.FailureLogPattern = manifest.FailureLogPattern;
+        copy.IsQueueRun = manifest.IsQueueRun;
         return copy;
     }
 
@@ -208,10 +209,12 @@ public sealed class ManifestService
     {
         if (string.IsNullOrWhiteSpace(manifest.QueueExecutable) && manifest.QueueArguments is null &&
             string.IsNullOrWhiteSpace(manifest.QueueCompletionPattern) &&
-            string.IsNullOrWhiteSpace(manifest.QueueFailurePattern))
+            string.IsNullOrWhiteSpace(manifest.QueueFailurePattern) &&
+            manifest.AppAdapter != ScriptAppAdapter.Maa)
             return manifest;
 
         var copy = Clone(manifest);
+        copy.IsQueueRun = true;
         if (!string.IsNullOrWhiteSpace(manifest.QueueCompletionPattern))
             copy.CompletionLogPattern = manifest.QueueCompletionPattern;
         if (!string.IsNullOrWhiteSpace(manifest.QueueFailurePattern))

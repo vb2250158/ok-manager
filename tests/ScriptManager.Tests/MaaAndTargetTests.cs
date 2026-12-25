@@ -161,7 +161,7 @@ public sealed class MaaAndTargetTests : IDisposable
             "MainAcc": {
               "Connect.Address": "127.0.0.1:5555",
               "Start.RunDirectly": "False",
-              "MainFunction.PostActions": "0",
+              "MainFunction.PostActions": "1024",
               "CustomUserKey": "keep-me"
             }
           }
@@ -181,7 +181,7 @@ public sealed class MaaAndTargetTests : IDisposable
                   "RunDirectly": false,
                   "StartEmulator": true
                 },
-                "PostActions": 0
+                "PostActions": 1024
               }
             }
           }
@@ -231,7 +231,7 @@ public sealed class MaaAndTargetTests : IDisposable
         var restoredCfg = restoredGui["Configurations"]!["MainAcc"]!.AsObject();
         Assert.Equal("127.0.0.1:5555", restoredCfg["Connect.Address"]!.GetValue<string>());
         Assert.Equal("False", restoredCfg["Start.RunDirectly"]!.GetValue<string>());
-        Assert.Equal("0", restoredCfg["MainFunction.PostActions"]!.GetValue<string>());
+        Assert.Equal("1024", restoredCfg["MainFunction.PostActions"]!.GetValue<string>());
         Assert.Null(restoredCfg["Start.OpenEmulatorAfterLaunch"]);
         Assert.Equal("2026-12-02T00:00:00Z", restoredCfg["LastRunTimestamp"]!.GetValue<string>());
 
@@ -240,7 +240,7 @@ public sealed class MaaAndTargetTests : IDisposable
         Assert.Equal("127.0.0.1:5555", restoredNewGui["ConnectSettings"]!["Address"]!.GetValue<string>());
         Assert.False(restoredNewGui["StartUpSettings"]!["RunDirectly"]!.GetValue<bool>());
         Assert.True(restoredNewGui["StartUpSettings"]!["StartEmulator"]!.GetValue<bool>());
-        Assert.Equal(0, restoredNewGui["PostActions"]!.GetValue<int>());
+        Assert.Equal(1024, restoredNewGui["PostActions"]!.GetValue<int>());
     }
 
     [Theory]
@@ -306,6 +306,74 @@ public sealed class MaaAndTargetTests : IDisposable
         Assert.True(restored["StartUpSettings"]!["StartEmulator"]!.GetValue<bool>());
         Assert.False(restored["StartUpSettings"]!["StartPcClient"]!.GetValue<bool>());
         Assert.Equal(0, restored["PostActions"]!.GetValue<int>());
+    }
+
+    [Theory]
+    [InlineData(ExecutionSessionMode.MainDesktop, 1024, 1088, 1032, 1032)]
+    [InlineData(ExecutionSessionMode.ChildSession, 1056, 1024, 1032, 1032)]
+    [InlineData(ExecutionSessionMode.MainDesktop, 64, 1024, 8, 1032)]
+    [InlineData(ExecutionSessionMode.ChildSession, 1024, 32, 1032, 8)]
+    public async Task MaaRunAdapter_PcKeepsOnlyExitClientAlongsideExitSelf(
+        ExecutionSessionMode mode, int legacy, int current, int expectedLegacy, int expectedCurrent)
+    {
+        // ExitSelf = 8, Hibernate = 32, Shutdown = 64, ExitPCClient = 1024.
+        var dir = Directory.CreateDirectory(Path.Combine(_tempDir, "config")).FullName;
+        var oldPath = Path.Combine(dir, "gui.json");
+        var newPath = Path.Combine(dir, "gui.new.json");
+        await File.WriteAllTextAsync(oldPath, $$"""
+        { "Configurations": { "Main": { "MainFunction.PostActions": "{{legacy}}" } } }
+        """);
+        await File.WriteAllTextAsync(newPath, $$"""
+        { "Current": "Main", "Configurations": { "Main": { "Gui": { "PostActions": {{current}} } } } }
+        """);
+
+        void AssertActions(int oldValue, int newValue)
+        {
+            var oldConfig = JsonNode.Parse(File.ReadAllText(oldPath))!["Configurations"]!["Main"]!;
+            var newConfig = JsonNode.Parse(File.ReadAllText(newPath))!["Configurations"]!["Main"]!;
+            Assert.Equal(newValue, newConfig["Gui"]!["PostActions"]!.GetValue<int>());
+            Assert.Equal(oldValue.ToString(), oldConfig["MainFunction.PostActions"]!.GetValue<string>());
+        }
+
+        var adapter = new MaaRunAdapter(() => null);
+        using (await adapter.PrepareAsync(new ScriptManifest { Id = "maa", Name = "MAA", Executable = "MAA.exe" },
+            _tempDir, ExecutionTarget.Desktop(mode), null, isQueueRun: true))
+        {
+            AssertActions(expectedLegacy, expectedCurrent);
+        }
+        AssertActions(legacy, current);
+    }
+
+    [Theory]
+    [InlineData(ExecutionSessionMode.MainDesktop, 64, 1032, 1088)]
+    [InlineData(ExecutionSessionMode.ChildSession, 1088, 8, 64)]
+    public async Task MaaRunAdapter_PcKeepsExitClientEditsWhenRestoringOtherActions(
+        ExecutionSessionMode mode, int saved, int edited, int expected)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(_tempDir, "config")).FullName;
+        var oldPath = Path.Combine(dir, "gui.json");
+        var newPath = Path.Combine(dir, "gui.new.json");
+        async Task WriteActions(int actions)
+        {
+            await File.WriteAllTextAsync(oldPath, $$"""
+            { "Configurations": { "Default": { "MainFunction.PostActions": "{{actions}}" } } }
+            """);
+            await File.WriteAllTextAsync(newPath, $$"""
+            { "Configurations": { "Default": { "Gui": { "PostActions": {{actions}} } } } }
+            """);
+        }
+
+        await WriteActions(saved);
+        var adapter = new MaaRunAdapter(() => null);
+        using (await adapter.PrepareAsync(new ScriptManifest { Id = "maa", Name = "MAA", Executable = "MAA.exe" },
+            _tempDir, ExecutionTarget.Desktop(mode), null, isQueueRun: true))
+        {
+            await WriteActions(edited);
+        }
+        var oldConfig = JsonNode.Parse(await File.ReadAllTextAsync(oldPath))!["Configurations"]!["Default"]!;
+        var newConfig = JsonNode.Parse(await File.ReadAllTextAsync(newPath))!["Configurations"]!["Default"]!;
+        Assert.Equal(expected.ToString(), oldConfig["MainFunction.PostActions"]!.GetValue<string>());
+        Assert.Equal(expected, newConfig["Gui"]!["PostActions"]!.GetValue<int>());
     }
 
     [Fact]

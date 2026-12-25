@@ -34,6 +34,22 @@ public sealed class QueueOutcomeTests : IDisposable
             }));
     }
 
+    [Theory]
+    [InlineData("主 WebView 已创建")]
+    [InlineData("run_pretask")]
+    public void MaaEnd_OtherLaunchProgressCannotHideCurrentWebViewStall(string milestone)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(_paths.BaseDirectory, "debug"));
+        var file = Path.Combine(dir.FullName, "mxu-tauri.log");
+        var startup = new MaaEndStartup(_paths.BaseDirectory);
+        File.WriteAllText(file, $"启动 (pid=100)\n[startup] {milestone}\n" +
+            "启动 (pid=200)\n[startup] 开始创建主 WebView\n");
+        Assert.True(startup.CheckDeadline(200, false).Failed);
+        Assert.False(startup.CheckDeadline(100, false).Failed);
+        File.AppendAllText(file, $"[startup] {milestone}\n");
+        Assert.Null(startup.CheckDeadline(200, false).Message);
+    }
+
     [Fact]
     public void MaaEnd_RequiresNewUnfinishedWebViewForThisProcess()
     {
@@ -303,6 +319,47 @@ public sealed class QueueOutcomeTests : IDisposable
     }
 
     [Theory]
+    [InlineData("委托追踪全部执行完成，共执行 4/4 个委托", true)]
+    [InlineData("委托追踪全部执行完成，共执行 3/4 个委托", false)]
+    [InlineData("委托追踪全部执行完成，共执行 0/0 个委托", false)]
+    [InlineData("地图追踪执行完成", false)]
+    public async Task BetterGi_CommissionMapErrorRequiresFullRecovery(string summary, bool recovered)
+    {
+        var run = ManifestService.CreateQueueRunManifest(Load("bettergi"));
+        const string failure = "[08:33:52 ERR] findCommissionTarget第2步失败: 无法从大地图中识别位置";
+        var result = await Run(run, [
+            "[08:31:09 ERR] 获取委托目标坐标时出错: Unexpected end of JSON input",
+            failure, "[08:33:52 INF] 执行流程步骤 1: 地图追踪",
+            "[08:35:22 INF] 委托 鸽子鸭子小孩子 执行成功", "[08:35:22 INF] " + summary,
+            "[08:37:02 INF] 检查每日奖励结果：今日奖励已领取", "[08:37:04 INF] 一条龙和配置组任务结束"]);
+        if (recovered) Assert.Null(result.ErrorMessage);
+        else Assert.Contains(failure, result.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task BetterGi_LaterGroupCannotClearEarlierMapFailure()
+    {
+        var run = ManifestService.CreateQueueRunManifest(Load("bettergi"));
+        const string failure = "[07:31:26 ERR] findCommissionTarget第2步失败: 无法从大地图中识别位置";
+        var result = await Run(run, [failure, "[07:33:39 INF] 配置组 蒙德委托 执行结束",
+            "[08:35:22 INF] 委托追踪全部执行完成，共执行 4/4 个委托", "一条龙和配置组任务结束"]);
+        Assert.Contains(failure, result.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData("[08:33:53 ERR] 领取纪行奖励失败：未传送")]
+    [InlineData("[08:33:53 ERR] 合成执行异常：超时")]
+    [InlineData("检查每日奖励结果：未领取")]
+    public async Task BetterGi_CommissionRecoveryPreservesOtherFailures(string other)
+    {
+        var run = ManifestService.CreateQueueRunManifest(Load("bettergi"));
+        var result = await Run(run, [
+            "[08:33:52 ERR] findCommissionTarget第2步失败: 无法从大地图中识别位置", other,
+            "[08:35:22 INF] 委托追踪全部执行完成，共执行 4/4 个委托", "一条龙和配置组任务结束"]);
+        Assert.Contains(other, result.ErrorMessage);
+    }
+
+    [Theory]
     [InlineData("[12:36:50 ERR] 合成执行异常：再次失败")]
     [InlineData("[12:36:50 ERR] 其他任务执行异常：失败")]
     [InlineData("检查每日奖励结果：未领取")]
@@ -312,6 +369,102 @@ public sealed class QueueOutcomeTests : IDisposable
         var result = await Run(run, ["[12:36:48 ERR] 合成执行异常：超时", "[12:36:49 INF] 重试合成",
             error, "[12:36:51 INF] 重试其他", "检查每日奖励结果：今日奖励已领取", "一条龙和配置组任务结束"]);
         Assert.Contains(error, result.ErrorMessage);
+    }
+
+    private sealed class MaaGuiLogRunner(Action writeGuiLog, bool manual = false) : IScriptSessionRunner
+    {
+        public ExecutionSessionMode SessionMode => ExecutionSessionMode.ChildSession;
+        public bool IsRunning(string scriptId) => false;
+        public Task StopAsync(string scriptId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task StopAllAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<ScriptRunResult> RunAsync(ScriptManifest manifest, string? argumentsOverride = null,
+            CancellationToken cancellationToken = default, RunCapture? capture = null)
+        {
+            writeGuiLog();
+            return Task.FromResult(new ScriptRunResult(manifest.Id, 0, manual));
+        }
+    }
+
+    [Fact]
+    public async Task Maa_QueueRunWithTaskErrorsAndExitZeroIsMarkedFailed()
+    {
+        var maa = Load("maa");
+        var installDir = _paths.ResolveInstallDirectory(maa);
+        var logFile = Path.Combine(Directory.CreateDirectory(Path.Combine(installDir, "debug")).FullName, "gui.log");
+        var past = DateTimeOffset.Now.AddMinutes(-10);
+        // Pre-existing error from an earlier run must not bleed into this run.
+        File.WriteAllText(logFile, $"[{past:yyyy-MM-dd HH:mm:ss.fff}][ERR][TaskQueueViewModel]     <2> 任务出错: 历史残留\r\n");
+
+        var runner = new MaaGuiLogRunner(() =>
+        {
+            var t = DateTimeOffset.Now;
+            File.AppendAllText(logFile,
+                $"[{t:yyyy-MM-dd HH:mm:ss.fff}][ERR][TaskQueueViewModel]     <2> 任务出错: 自动公招\r\n" +
+                $"[{t:yyyy-MM-dd HH:mm:ss.fff}][ERR][TaskQueueViewModel]     <2> 任务出错: 基建换班\r\n" +
+                $"[{t:yyyy-MM-dd HH:mm:ss.fff}][ERR][TaskQueueViewModel]     <2> 任务已结束，以下任务出现错误:\r\n" +
+                "自动公招, 基建换班, 信用收支\r\n" +
+                $"[{t:yyyy-MM-dd HH:mm:ss.fff}][INF][TaskQueueViewModel]     <2> Post actions: 退出 MAA\r\n");
+        });
+        var coordinator = new ScriptExecutionCoordinator([runner], _logs, _paths,
+            () => new RunMonitorOptions(TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(5)));
+        var result = await coordinator.RunAsync(ManifestService.CreateQueueRunManifest(maa), ExecutionSessionMode.ChildSession);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(RunHistoryItemStatus.Failed, result.GetHistoryStatus());
+        Assert.Contains("自动公招", result.ErrorMessage);
+        Assert.Contains("基建换班", result.ErrorMessage);
+        Assert.Contains("信用收支", result.ErrorMessage);
+        Assert.DoesNotContain("历史残留", result.ErrorMessage);
+        Assert.True(result.IssueCount >= 1);
+        var report = File.ReadAllText(result.ReportPath!);
+        Assert.Contains("运行失败", report);
+        Assert.Contains("自动公招", report);
+    }
+
+    [Fact]
+    public async Task Maa_CleanRunStaleLogsManualGuiAndUserStopAreNotMarkedFailed()
+    {
+        var maa = Load("maa");
+        var installDir = _paths.ResolveInstallDirectory(maa);
+        var logFile = Path.Combine(Directory.CreateDirectory(Path.Combine(installDir, "debug")).FullName, "gui.log");
+        var past = DateTimeOffset.Now.AddHours(-1);
+        File.WriteAllText(logFile, $"[{past:yyyy-MM-dd HH:mm:ss.fff}][ERR][TaskQueueViewModel]     <2> 任务出错: 旧错误\r\n");
+
+        var cleanRunner = new MaaGuiLogRunner(() =>
+        {
+            var t = DateTimeOffset.Now;
+            File.AppendAllText(logFile,
+                $"[{past:yyyy-MM-dd HH:mm:ss.fff}][ERR][TaskQueueViewModel]     <2> 任务出错: 过期时间戳\r\n" +
+                $"[{t:yyyy-MM-dd HH:mm:ss.fff}][INF][TaskQueueViewModel]     <2> 任务已全部完成\r\n");
+        });
+        var cleanCoordinator = new ScriptExecutionCoordinator([cleanRunner], _logs, _paths,
+            () => new RunMonitorOptions(TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(5)));
+        var clean = await cleanCoordinator.RunAsync(ManifestService.CreateQueueRunManifest(maa), ExecutionSessionMode.ChildSession);
+        Assert.Equal(RunHistoryItemStatus.Succeeded, clean.GetHistoryStatus());
+        Assert.Null(clean.ErrorMessage);
+        Assert.Equal(0, clean.IssueCount);
+
+        // Manual Start (without CreateQueueRunManifest) and user cancellation keep their own outcomes.
+        var errorRunner = new MaaGuiLogRunner(() =>
+        {
+            var t = DateTimeOffset.Now;
+            File.AppendAllText(logFile, $"[{t:yyyy-MM-dd HH:mm:ss.fff}][ERR][TaskQueueViewModel]     <2> Task Error: Recruit\r\n");
+        });
+        var manualCoordinator = new ScriptExecutionCoordinator([errorRunner], _logs, _paths,
+            () => new RunMonitorOptions(TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(5)));
+        var manualGui = await manualCoordinator.RunAsync(maa, ExecutionSessionMode.ChildSession);
+        Assert.Equal(RunHistoryItemStatus.Succeeded, manualGui.GetHistoryStatus());
+
+        var cancelledRunner = new MaaGuiLogRunner(() =>
+        {
+            var t = DateTimeOffset.Now;
+            File.AppendAllText(logFile, $"[{t:yyyy-MM-dd HH:mm:ss.fff}][ERR][TaskQueueViewModel]     <2> Task Error: Recruit\r\n");
+        }, manual: true);
+        var cancelCoordinator = new ScriptExecutionCoordinator([cancelledRunner], _logs, _paths,
+            () => new RunMonitorOptions(TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(5)));
+        var cancelled = await cancelCoordinator.RunAsync(ManifestService.CreateQueueRunManifest(maa), ExecutionSessionMode.ChildSession);
+        Assert.Equal(RunHistoryItemStatus.Cancelled, cancelled.GetHistoryStatus());
     }
 
     public void Dispose()

@@ -37,8 +37,20 @@ public sealed class AppUpdateInfo
     /// <summary>The whole app as a solid 7z (smaller to download in one piece than the zip); GitHub only.</summary>
     public AppUpdatePackage? FullArchivePackage { get; init; }
 
+    /// <summary>
+    /// True when the update comes from Mirror酱 and its temporary download URL should be resolved (or refreshed)
+    /// at download time rather than cached indefinitely from an earlier startup check.
+    /// </summary>
+    public bool ResolvesFromMirrorChyan { get; init; }
+
+    /// <summary>Running version used during the check, forwarded to Mirror酱 as <c>current_version</c> at download time.</summary>
+    public string? CurrentVersion { get; init; }
+
+    /// <summary>UTC timestamp when a Mirror酱 download URL attached to this info was fetched, if any.</summary>
+    public DateTimeOffset? MirrorChyanUrlFetchedAtUtc { get; init; }
+
     /// <summary>False when the release has no package the app can apply (the user must run the installer).</summary>
-    public bool CanApply => UpdatePackage is not null || FullPackage is not null || FullArchivePackage is not null;
+    public bool CanApply => UpdatePackage is not null || FullPackage is not null || FullArchivePackage is not null || ResolvesFromMirrorChyan;
 
     /// <summary>
     /// What the download costs at most. A range-readable full package nearly always costs far less, which
@@ -146,7 +158,8 @@ public sealed class AppUpdateService : IDisposable
 
     /// <summary>
     /// Returns the latest release when it is newer than <paramref name="currentVersion"/>, else null.
-    /// Uses MirrorChyan first when a CDK is configured, falling back to GitHub Releases on failure.
+    /// Uses MirrorChyan first when a CDK is configured (via a CDK-less version check so startup/background checks
+    /// do not spend daily CDK quota or cache short-lived download URLs), falling back to GitHub Releases on failure.
     /// </summary>
     public async Task<AppUpdateInfo?> CheckForUpdateAsync(string? currentVersion = null, CancellationToken cancellationToken = default)
     {
@@ -156,14 +169,14 @@ public sealed class AppUpdateService : IDisposable
         {
             try
             {
-                var (handled, mirrorUpdate) = await TryCheckMirrorChyanAsync(currentVersion, cdkOverride: null, cancellationToken)
+                var (handled, mirrorUpdate) = await TryCheckMirrorChyanVersionAsync(currentVersion, cancellationToken)
                     .ConfigureAwait(false);
                 if (handled)
                     return mirrorUpdate;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                // Fall back to GitHub Releases when MirrorChyan fails (e.g. expired CDK, quota, or network error).
+                // Fall back to GitHub Releases when MirrorChyan fails (e.g. network error).
             }
         }
 
@@ -217,18 +230,48 @@ public sealed class AppUpdateService : IDisposable
         return update;
     }
 
+    private DownloadSource CreateMirrorChyanSource() => new()
+    {
+        Type = DownloadSourceType.MirrorChyan,
+        ResourceId = _mirrorChyanResourceId,
+        Channel = "stable",
+        Os = "win",
+        Arch = null,
+        PackageExtension = ".7z"
+    };
+
+    /// <summary>
+    /// Checks Mirror酱 for a newer OK-Manager version without sending the CDK, avoiding daily quota usage
+    /// and ensuring no short-lived download link is cached before the user starts updating.
+    /// </summary>
+    private async Task<(bool Handled, AppUpdateInfo? Update)> TryCheckMirrorChyanVersionAsync(
+        string currentVersion, CancellationToken cancellationToken)
+    {
+        var result = await _mirrorChyan!
+            .CheckVersionAsync(CreateMirrorChyanSource(), FormatTag(currentVersion), cancellationToken)
+            .ConfigureAwait(false);
+        var latest = GitHubReleaseService.NormalizeVersion(result.VersionName);
+        if (CompareVersions(latest, currentVersion) <= 0)
+            return (true, null);
+
+        var tagName = string.IsNullOrWhiteSpace(result.VersionName) ? $"v{latest}" : result.VersionName;
+        return (true, new AppUpdateInfo
+        {
+            Version = latest,
+            TagName = tagName,
+            PublishedAt = null,
+            ReleaseUrl = $"https://github.com/{_repo}/releases/tag/{Uri.EscapeDataString(tagName)}",
+            Notes = ExtractReleaseBodyNotes(result.ReleaseNote),
+            SourceLabel = "Mirror酱",
+            ResolvesFromMirrorChyan = true,
+            CurrentVersion = currentVersion
+        });
+    }
+
     private async Task<(bool Handled, AppUpdateInfo? Update)> TryCheckMirrorChyanAsync(
         string currentVersion, string? cdkOverride, CancellationToken cancellationToken)
     {
-        var source = new DownloadSource
-        {
-            Type = DownloadSourceType.MirrorChyan,
-            ResourceId = _mirrorChyanResourceId,
-            Channel = "stable",
-            Os = "win",
-            Arch = null,
-            PackageExtension = ".7z"
-        };
+        var source = CreateMirrorChyanSource();
 
         var currentTag = FormatTag(currentVersion);
         var result = cdkOverride is null
@@ -259,6 +302,9 @@ public sealed class AppUpdateService : IDisposable
             ReleaseUrl = $"https://github.com/{_repo}/releases/tag/{Uri.EscapeDataString(tagName)}",
             Notes = ExtractReleaseBodyNotes(result.ReleaseNote),
             SourceLabel = "Mirror酱",
+            ResolvesFromMirrorChyan = true,
+            CurrentVersion = currentVersion,
+            MirrorChyanUrlFetchedAtUtc = DateTimeOffset.UtcNow,
             UpdatePackage = result.IsIncremental ? package : null,
             FullPackage = result.IsIncremental ? null : package
         });
@@ -385,28 +431,41 @@ public sealed class AppUpdateService : IDisposable
             Directory.Delete(workDir, recursive: true);
         Directory.CreateDirectory(workDir);
 
-        // 1. The changed files out of the full zip, with range requests.
-        if (update.FullPackage is { CanRangeRead: true } rangeable &&
-            await TryRangeUpdateAsync(rangeable, workDir, targetDir, progress, cancellationToken).ConfigureAwait(false) is { } ranged)
+        var isMirrorChyan = IsMirrorChyanUpdate(update);
+        Exception? mirrorFailure = null;
+        if (isMirrorChyan)
         {
-            return ranged;
+            var (mirrorPayload, error) = await TryDownloadFromMirrorChyanAsync(
+                update, workDir, targetDir, progress, cancellationToken).ConfigureAwait(false);
+            if (mirrorPayload is not null)
+                return mirrorPayload;
+            mirrorFailure = error;
+        }
+        else
+        {
+            // 1. The changed files out of the full zip, with range requests.
+            if (update.FullPackage is { CanRangeRead: true } rangeable &&
+                await TryRangeUpdateAsync(rangeable, workDir, targetDir, progress, cancellationToken).ConfigureAwait(false) is { } ranged)
+            {
+                return ranged;
+            }
+
+            // 2. The update package, when the install has every other file of the new version.
+            if (update.UpdatePackage is { } delta &&
+                await TryWholeAsync(delta, workDir, "update", targetDir, progress, cancellationToken).ConfigureAwait(false) is { } patched)
+            {
+                return patched;
+            }
+
+            // 3. The whole app in one download: the 7z (smaller), else the zip.
+            if ((update.FullArchivePackage ?? update.FullPackage) is { } whole &&
+                await TryWholeAsync(whole, workDir, "full", targetDir, progress, cancellationToken).ConfigureAwait(false) is { } complete)
+            {
+                return complete;
+            }
         }
 
-        // 2. The update package, when the install has every other file of the new version.
-        if (update.UpdatePackage is { } delta &&
-            await TryWholeAsync(delta, workDir, "update", targetDir, progress, cancellationToken).ConfigureAwait(false) is { } patched)
-        {
-            return patched;
-        }
-
-        // 3. The whole app in one download: the 7z (smaller), else the zip.
-        if ((update.FullArchivePackage ?? update.FullPackage) is { } whole &&
-            await TryWholeAsync(whole, workDir, "full", targetDir, progress, cancellationToken).ConfigureAwait(false) is { } complete)
-        {
-            return complete;
-        }
-
-        // 4. Mirror酱 fell short (e.g. it still served an older kind of package): the release on GitHub.
+        // 4. Mirror酱 fell short (e.g. expired/failing download link, quota/CDK failure, or an older package): the release on GitHub.
         if (update.SourceLabel != "GitHub")
         {
             var (zip, archive) = await ResolveGitHubFullPackagesAsync(update.TagName, cancellationToken).ConfigureAwait(false);
@@ -422,7 +481,99 @@ public sealed class AppUpdateService : IDisposable
             }
         }
 
+        if (mirrorFailure is not null)
+            throw mirrorFailure;
+
         throw new InvalidOperationException("没有可用的更新包能补齐本地缺少的文件，请下载完整安装包进行安装。");
+    }
+
+    private static bool IsMirrorChyanUpdate(AppUpdateInfo update)
+        => update.ResolvesFromMirrorChyan || string.Equals(update.SourceLabel, "Mirror酱", StringComparison.Ordinal);
+
+    private bool HasFreshMirrorChyanUrl(AppUpdateInfo update)
+        => (update.UpdatePackage is not null || update.FullPackage is not null)
+           && update.MirrorChyanUrlFetchedAtUtc is { } fetchedAt
+           && (DateTimeOffset.UtcNow - fetchedAt) < MirrorChyanService.DownloadUrlFreshness;
+
+    private async Task<(string? Payload, Exception? Error)> TryDownloadFromMirrorChyanAsync(
+        AppUpdateInfo update,
+        string workDir,
+        string targetDir,
+        IProgress<InstallProgressReport>? progress,
+        CancellationToken cancellationToken)
+    {
+        var active = update;
+        if (!HasFreshMirrorChyanUrl(active) && _mirrorChyan is { HasCdk: true })
+        {
+            var (refreshed, resolveError) = await TryResolveMirrorChyanPackageAsync(active, progress, cancellationToken)
+                .ConfigureAwait(false);
+            if (refreshed is null)
+                return (null, resolveError);
+            active = refreshed;
+        }
+
+        var retriedExpiredUrl = false;
+        while (true)
+        {
+            var package = active.UpdatePackage ?? active.FullPackage;
+            var folderName = active.UpdatePackage is not null ? "update" : "full";
+            if (package is null)
+                return (null, null);
+
+            try
+            {
+                var payload = await TryWholeAsync(package, workDir, folderName, targetDir, progress, cancellationToken)
+                    .ConfigureAwait(false);
+                return (payload, null);
+            }
+            catch (HttpRequestException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                TryDeleteDirectory(Path.Combine(workDir, folderName));
+                if (!retriedExpiredUrl
+                    && MirrorChyanService.IsExpiredDownloadStatus(ex.StatusCode)
+                    && _mirrorChyan is { HasCdk: true })
+                {
+                    retriedExpiredUrl = true;
+                    Log?.Invoke($"Mirror酱 下载链接返回 HTTP {(int)ex.StatusCode!.Value}，正在重新获取下载地址并重试。");
+                    var (refreshed, resolveError) = await TryResolveMirrorChyanPackageAsync(update, progress, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (refreshed is not null)
+                    {
+                        active = refreshed;
+                        continue;
+                    }
+                    return (null, resolveError ?? ex);
+                }
+
+                var sanitized = MirrorChyanService.SanitizeLogMessage(ex.Message);
+                Log?.Invoke($"从 Mirror酱 下载 {package.Name} 失败（{sanitized}），改为从 GitHub 下载。");
+                return (null, ex);
+            }
+        }
+    }
+
+    private async Task<(AppUpdateInfo? Resolved, Exception? Error)> TryResolveMirrorChyanPackageAsync(
+        AppUpdateInfo update,
+        IProgress<InstallProgressReport>? progress,
+        CancellationToken cancellationToken)
+    {
+        progress?.Report(new InstallProgressReport("获取下载地址", 0, Detail: "正在从 Mirror酱 获取下载地址..."));
+        try
+        {
+            var (handled, resolved) = await TryCheckMirrorChyanAsync(
+                update.CurrentVersion ?? CurrentVersion, cdkOverride: null, cancellationToken).ConfigureAwait(false);
+            if (handled && resolved is not null && (resolved.UpdatePackage is not null || resolved.FullPackage is not null))
+                return (resolved, null);
+
+            Log?.Invoke("Mirror酱 未返回有效下载地址，改为从 GitHub 下载。");
+            return (null, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            var sanitized = MirrorChyanService.SanitizeLogMessage(ex.Message);
+            Log?.Invoke($"从 Mirror酱 获取下载地址失败（{sanitized}），改为从 GitHub 下载。");
+            return (null, ex);
+        }
     }
 
     /// <summary>

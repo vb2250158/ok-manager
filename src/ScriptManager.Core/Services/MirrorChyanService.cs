@@ -1,6 +1,8 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using ScriptManager.Core.Models;
 
 namespace ScriptManager.Core.Services;
@@ -9,10 +11,16 @@ namespace ScriptManager.Core.Services;
 /// Resolves the latest version and download link of a resource published on MirrorChyan
 /// (https://mirrorchyan.com). A valid CDK is required for the response to include a download URL.
 /// </summary>
-public sealed class MirrorChyanService : IDisposable
+public sealed partial class MirrorChyanService : IDisposable
 {
     public const string ApiBaseUrl = "https://mirrorchyan.com/api/resources";
     private const string ClientUserAgent = "OK-Manager";
+
+    /// <summary>
+    /// Maximum age for reusing a Mirror酱 download URL without re-querying. Mirror酱 temporary
+    /// download links expire quickly (around 10 minutes) and return HTTP 404 once expired.
+    /// </summary>
+    public static readonly TimeSpan DownloadUrlFreshness = TimeSpan.FromMinutes(2);
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttpClient;
@@ -131,9 +139,30 @@ public sealed class MirrorChyanService : IDisposable
             AssetSizeBytes = data.FileSize,
             IsPrerelease = !string.Equals(data.Channel, "stable", StringComparison.OrdinalIgnoreCase),
             Sha256 = data.Sha256,
-            IsIncremental = data.IsIncremental
+            IsIncremental = data.IsIncremental,
+            FetchedAtUtc = DateTimeOffset.UtcNow
         };
     }
+
+    /// <summary>HTTP status codes returned when a temporary Mirror酱 download URL has expired or been revoked.</summary>
+    public static bool IsExpiredDownloadStatus(HttpStatusCode? statusCode)
+        => statusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden or HttpStatusCode.Gone;
+
+    /// <summary>Redacts Mirror酱 CDK query values and temporary download tokens before logging.</summary>
+    public static string SanitizeLogMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            return string.Empty;
+
+        var sanitized = CdkQueryParamRegex().Replace(message, "$1[REDACTED]");
+        return DownloadTokenRegex().Replace(sanitized, "$1[REDACTED]");
+    }
+
+    [GeneratedRegex(@"(?i)(\bcdk=)[^&\s""'\)\]]+")]
+    private static partial Regex CdkQueryParamRegex();
+
+    [GeneratedRegex(@"(?i)(/api/resources/download/)[^\s""'?#\)\]]+")]
+    private static partial Regex DownloadTokenRegex();
 
     public static string BuildLatestUrl(DownloadSource source, string cdk, string? currentVersion)
     {

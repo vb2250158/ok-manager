@@ -346,6 +346,12 @@ public sealed class ReleaseInfo
     /// </summary>
     [JsonIgnore]
     public DownloadSource? ResolvedSource { get; set; }
+
+    /// <summary>
+    /// UTC timestamp when this release's download URL was fetched (used to avoid reusing expired Mirror酱 links).
+    /// </summary>
+    [JsonIgnore]
+    public DateTimeOffset? FetchedAtUtc { get; init; }
 }
 
 public sealed record InstallProgressReport(

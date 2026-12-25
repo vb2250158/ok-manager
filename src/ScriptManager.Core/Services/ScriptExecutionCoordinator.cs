@@ -48,6 +48,7 @@ public sealed class ScriptExecutionCoordinator
         }
 
         var monitor = StartMonitor(manifest, mode, argumentsOverride);
+        var maaProgress = StartMaaOutcomeWatcher(manifest);
         using var completion = CompletionWatcher.TryStart(manifest, cancellationToken, _logs);
         ScriptRunResult result;
         try
@@ -90,8 +91,24 @@ public sealed class ScriptExecutionCoordinator
             _logs.LogInfo(manifest.Id, "已按完成标志结束脚本，本次运行视为成功。", "调度器");
             result = result with { ExitCode = 0, WasCancelled = false, ErrorMessage = null };
         }
+        else if (!result.WasCancelled && result.ErrorMessage is null && !cancellationToken.IsCancellationRequested &&
+                 maaProgress?.ReadFailureSummary(DateTimeOffset.Now.AddSeconds(5)) is { } maaError)
+        {
+            // MAA exits with code 0 after running its post-action even when queued tasks failed (#130).
+            _logs.LogError(manifest.Id, maaError, "调度器");
+            result = result with { ErrorMessage = maaError };
+        }
 
         return monitor is null ? result : FinishMonitor(monitor, manifest, result);
+    }
+
+    private MaaTaskProgress? StartMaaOutcomeWatcher(ScriptManifest manifest)
+    {
+        if (manifest.AppAdapter != ScriptAppAdapter.Maa || !manifest.IsQueueRun) return null;
+        var installDir = _paths?.ResolveInstallDirectory(manifest) ?? manifest.InstallDirectory;
+        return !string.IsNullOrWhiteSpace(installDir) && Path.IsPathFullyQualified(installDir)
+            ? new MaaTaskProgress(installDir, DateTimeOffset.Now)
+            : null;
     }
 
     /// <summary>

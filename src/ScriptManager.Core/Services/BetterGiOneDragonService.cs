@@ -12,15 +12,16 @@ public static class BetterGiOneDragonService
 {
     public const string StartOneDragonArgument = "startOneDragon";
 
-    // BetterGI logs an ERR on every attempt. Only an explicit retry of that same task
-    // supersedes the exception. The final attempt remains failed if there is no retry.
+    // Keep attempt errors until the same task retries or reports explicit recovery.
     internal sealed class AttemptFailures
     {
         private readonly Dictionary<string, string> _pending = new(StringComparer.Ordinal);
+        private string? _commissionMapError;
+        private string? _unrecoveredMapError;
 
         public string? First
         {
-            get { lock (_pending) return _pending.Values.FirstOrDefault(); }
+            get { lock (_pending) return _unrecoveredMapError ?? _commissionMapError ?? _pending.Values.FirstOrDefault(); }
         }
 
         public bool Observe(string line, bool failed)
@@ -31,9 +32,28 @@ public static class BetterGiOneDragonService
             var message = line.AsSpan(index + marker.Length).Trim();
             if (!failed)
             {
-                if (message.StartsWith("重试", StringComparison.Ordinal))
-                    lock (_pending) _pending.Remove(message[2..].Trim().ToString());
+                lock (_pending)
+                {
+                    if (message.StartsWith("重试", StringComparison.Ordinal))
+                        _pending.Remove(message[2..].Trim().ToString());
+                    // #124: map tracking can recover from a failed coordinate lookup.
+                    // Only accept explicit completion in the same configuration group.
+                    if (message.SequenceEqual("委托追踪全部执行完成，共执行 4/4 个委托"))
+                        _commissionMapError = null;
+                    else if (message.StartsWith("配置组 ", StringComparison.Ordinal) &&
+                             message.EndsWith(" 执行结束", StringComparison.Ordinal))
+                    {
+                        _unrecoveredMapError ??= _commissionMapError;
+                        _commissionMapError = null;
+                    }
+                }
                 return false;
+            }
+
+            if (message.SequenceEqual("findCommissionTarget第2步失败: 无法从大地图中识别位置"))
+            {
+                lock (_pending) _commissionMapError ??= line.Trim();
+                return true;
             }
 
             var end = message.IndexOf("执行异常", StringComparison.Ordinal);

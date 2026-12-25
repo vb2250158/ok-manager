@@ -8,8 +8,8 @@ namespace ScriptManager.Core.Services.RunAdapters;
 /// <summary>
 /// Run adapter for MaaAssistantArknights (MAA).
 /// Mirrors AUTO-MAS's dual-config injection for both <c>config/gui.json</c> and <c>config/gui.new.json</c>:
-/// enables <c>RunDirectly</c> and sets <c>PostActions = 8</c> (exit MAA after completion), then restores the
-/// touched keys when the run finishes so manual GUI launches remain unaffected.
+/// enables <c>RunDirectly</c> and exits MAA on completion, preserving the PC client exit choice on desktop.
+/// Restores the touched keys when the run finishes so manual GUI launches remain unaffected.
 /// <list type="bullet">
 /// <item>Emulator targets: injects the instance's ADB address and disables MAA's own emulator auto-launch.</item>
 /// <item>Desktop targets (main desktop or Child Session): switches the connection to MAA's <c>PC</c> mode,
@@ -21,7 +21,9 @@ namespace ScriptManager.Core.Services.RunAdapters;
 public sealed class MaaRunAdapter : IScriptRunAdapter
 {
     private const string LogSource = "MAA 适配";
-    private const int PostActionExitSoftware = 8;
+    // MAA PostActionSetting.PostActions flags.
+    private const int PostActionExitSoftware = 1 << 3;
+    private const int PostActionExitPcClient = 1 << 10;
 
     /// <summary>MAA's <c>ConnectConfig.PC</c>: bind the PC client window instead of connecting over ADB.</summary>
     internal const string PcConnectConfigName = "PC";
@@ -84,6 +86,7 @@ public sealed class MaaRunAdapter : IScriptRunAdapter
 
         var activeConfigName = PatchConfigs(
             installDirectory,
+            pcMode: false,
             legacy: set =>
             {
                 if (legacyIsPc)
@@ -105,7 +108,9 @@ public sealed class MaaRunAdapter : IScriptRunAdapter
             $"已为 MAA 注入模拟器连接配置（方案: {activeConfigName}，ADB: {adbAddress}，完成后自动退出）。",
             LogSource);
 
-        return Task.FromResult(new PreparedScriptRun(manifest, argumentsOverride, CreateCleanup(manifest, sessions, logs)));
+        var runManifest = manifest.IsQueueRun ? manifest : ManifestService.Clone(manifest);
+        runManifest.IsQueueRun = true;
+        return Task.FromResult(new PreparedScriptRun(runManifest, argumentsOverride, CreateCleanup(manifest, sessions, logs)));
     }
 
     private PreparedScriptRun PreparePcClientRun(
@@ -124,6 +129,7 @@ public sealed class MaaRunAdapter : IScriptRunAdapter
 
         PatchConfigs(
             installDirectory,
+            pcMode: true,
             legacy: set =>
             {
                 set("Connect.ConnectConfig", JsonValue.Create(PcConnectConfigName));
@@ -154,6 +160,7 @@ public sealed class MaaRunAdapter : IScriptRunAdapter
         // PC mode binds the game window through Win32 input, which MAA only allows when elevated
         // (otherwise it asks to restart itself as administrator and the unattended run is lost).
         var runManifest = ManifestService.Clone(manifest);
+        runManifest.IsQueueRun = true;
         runManifest.RequiresAdmin = true;
         runManifest.GameWindow ??= new GameWindowSpec { Process = ArknightsPcClientLocator.GameExecutableName };
 
@@ -218,6 +225,7 @@ public sealed class MaaRunAdapter : IScriptRunAdapter
     /// </summary>
     private static string PatchConfigs(
         string installDirectory,
+        bool pcMode,
         Action<Action<string, JsonNode?>> legacy,
         Action<Action<string[], JsonNode?>> gui,
         out List<IDisposable> sessions)
@@ -229,6 +237,12 @@ public sealed class MaaRunAdapter : IScriptRunAdapter
         var hasGuiJson = File.Exists(guiJsonPath);
         var hasGuiNewJson = File.Exists(guiNewJsonPath);
         var activeConfigName = ResolveActiveConfigurationName(guiJsonPath, guiNewJsonPath);
+
+        // Only carry over ExitPCClient. Other saved actions can shut down or suspend the PC.
+        int QueuePostActions(JsonNode? saved) => PostActionExitSoftware |
+            (pcMode ? (ReadActions(saved) ?? 0) & PostActionExitPcClient : 0);
+
+        const string legacyActionsKey = "MainFunction.PostActions";
 
         sessions = new List<IDisposable>();
         try
@@ -248,14 +262,20 @@ public sealed class MaaRunAdapter : IScriptRunAdapter
                         legacy(SetConfig);
                         SetConfig("Start.RunDirectly", JsonValue.Create("True"));
                         SetConfig("Start.StartGame", JsonValue.Create("True"));
-                        SetConfig("MainFunction.PostActions", JsonValue.Create(PostActionExitSoftware.ToString()));
+                        var actions = QueuePostActions(root["Configurations"]![activeConfigName]![legacyActionsKey]);
+                        SetConfig(legacyActionsKey, JsonValue.Create(actions.ToString()));
                         set(["Global", "Announcement.DoNotShowAnnouncement"], JsonValue.Create("True"));
                         set(["Global", "VersionUpdate.doNotShowUpdate"], JsonValue.Create("True"));
                     },
                     createIfMissing: !hasGuiNewJson);
 
                 if (session is not null)
+                {
                     sessions.Add(session);
+                    if (pcMode)
+                        session.MergeOnRestore(["Configurations", activeConfigName, legacyActionsKey],
+                            (saved, current) => RestoreActions(saved, current, asString: true));
+                }
             }
 
             if (hasGuiNewJson)
@@ -268,13 +288,19 @@ public sealed class MaaRunAdapter : IScriptRunAdapter
                         gui(SetGui);
                         SetGui(["StartUpSettings", "RunDirectly"], JsonValue.Create(true));
                         SetGui(["RuntimeSettings", "StartGame"], JsonValue.Create(true));
-                        SetGui(["PostActions"], JsonValue.Create(PostActionExitSoftware));
+                        var actions = QueuePostActions(root["Configurations"]![activeConfigName]!["Gui"]!["PostActions"]);
+                        SetGui(["PostActions"], JsonValue.Create(actions));
                         set(["AnnouncementInfo", "DoNotShow"], JsonValue.Create(true));
                         set(["Update", "DoNotShowUpdate"], JsonValue.Create(true));
                     });
 
                 if (session is not null)
+                {
                     sessions.Add(session);
+                    if (pcMode)
+                        session.MergeOnRestore(["Configurations", activeConfigName, "Gui", "PostActions"],
+                            (saved, current) => RestoreActions(saved, current, asString: false));
+                }
             }
         }
         catch
@@ -284,6 +310,23 @@ public sealed class MaaRunAdapter : IScriptRunAdapter
         }
 
         return activeConfigName;
+    }
+
+    private static int? ReadActions(JsonNode? value) =>
+        value is JsonValue && int.TryParse(value.ToString(), out var flags) && flags >= 0 ? flags : null;
+
+    // ExitPCClient belongs to the user even while the queue controls the other bits.
+    private static JsonNode? RestoreActions(JsonNode? saved, JsonNode? current, bool asString)
+    {
+        if (ReadActions(current) is not int now)
+            return saved;
+
+        var original = ReadActions(saved) ?? 0;
+        var restored = (original & ~PostActionExitPcClient) | (now & PostActionExitPcClient);
+        if (original == restored)
+            return saved;
+
+        return asString ? JsonValue.Create(restored.ToString()) : JsonValue.Create(restored);
     }
 
     private static Action CreateCleanup(ScriptManifest manifest, List<IDisposable> sessions, LogHubService? logs) => () =>

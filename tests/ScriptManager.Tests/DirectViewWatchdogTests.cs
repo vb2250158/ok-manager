@@ -4,6 +4,14 @@ namespace ScriptManager.Tests;
 
 public sealed class DirectViewWatchdogTests
 {
+    [Fact]
+    public void OffscreenPointFallsBackToThePrimaryMonitor()
+    {
+        var primary = DirectViewMonitor.Primary;
+        if (primary == 0) return; // No interactive display on this test host.
+        Assert.Equal(primary, DirectViewMonitor.FromPointOrPrimary(new System.Drawing.Point(int.MaxValue, 0)));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(123)]

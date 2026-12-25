@@ -35,7 +35,29 @@ public sealed class ReleaseResolverService
         if (manifest.Source.Type is not (DownloadSourceType.GitHubRelease or DownloadSourceType.Local or DownloadSourceType.MirrorChyan)) return null;
         var installDir = _paths.ResolveInstallDirectory(manifest);
         var app = File.Exists(_paths.ResolveExecutablePath(manifest)) ? PyAppifyUpdateService.FindApp(installDir) : null;
-        return manifest.Source.Type == DownloadSourceType.MirrorChyan && app is not { IsPackage: true } ? null : app;
+        if (app is null || app.IsPackage) return app;
+
+        // #129: ok-nte-zip and the catalog archives do not select a region. An installed
+        // Global profile has its own tag repository, even after a MirrorChyan install.
+        if (manifest.Id == "ok-nte" && UsesGlobalProfile(app))
+        {
+            if (!GitCli.IsAvailable())
+                throw new InvalidOperationException("请安装 Git for Windows 或使用 OK-NTE 启动器更新 Global 版本。");
+            return app;
+        }
+        return manifest.Source.Type == DownloadSourceType.MirrorChyan ? null : app;
+    }
+
+    private static bool UsesGlobalProfile(PyAppifyApp app)
+    {
+        var json = JsonNode.Parse(File.ReadAllText(app.AppJsonPath));
+        if ((string?)json?["current_profile"] != "Global") return false;
+        // Legacy PyAppify inherits missing keys from the first (China) profile.
+        var profile = json["profiles"]?.AsArray().OfType<JsonObject>()
+            .FirstOrDefault(p => (string?)p["name"] == "Global");
+        if (string.IsNullOrWhiteSpace((string?)profile?["git_url"]))
+            throw new InvalidDataException("OK-NTE Global 配置缺少更新仓库，请在项目启动器中检查版本设置。");
+        return true;
     }
 
     /// <summary>
@@ -49,8 +71,16 @@ public sealed class ReleaseResolverService
     {
         var app = FindIncrementalApp(manifest);
         if (app is null) return null;
-        if (app.IsPackage) return PackageSources(app, manifest.Source.Type).Any() ? app : null;
+        if (app.IsPackage) return ResolvePackageSources(manifest, app).Count > 0 ? app : null;
         return GitCli.IsAvailable() || app.ManagedLauncher is not null ? app : null;
+    }
+
+    private List<DownloadSource> ResolvePackageSources(ScriptManifest manifest, PyAppifyApp app)
+    {
+        var sources = PackageSources(app, manifest.Source.Type).ToList();
+        if (sources.Count == 0 && manifest.Id == "ok-nte" && app.ReadPackage().Profile == "Global")
+            throw new InvalidOperationException("未找到 OK-NTE Global 更新源，请使用项目启动器更新。");
+        return sources;
     }
 
     // Background checks only read metadata. The bundled Python runs on explicit update.
@@ -281,20 +311,55 @@ public sealed class ReleaseResolverService
         ScriptManifest manifest,
         CancellationToken cancellationToken = default)
     {
-        if (FindIncrementalApp(manifest) is { IsPackage: true } package)
+        var installed = FindIncrementalApp(manifest);
+        if (installed is { IsPackage: true } package)
         {
-            var sources = PackageSources(package, manifest.Source.Type).ToList();
+            var sources = ResolvePackageSources(manifest, package);
             if (sources.Count > 0) return CheckPackageReleaseAsync(package, sources, cancellationToken);
         }
+        else if (installed is not null && GitCli.IsAvailable())
+            return _pyAppify.CheckLatestAsync(manifest, installed, cancellationToken);
+
         return manifest.Source.Type switch
         {
             DownloadSourceType.MirrorChyan => _mirrorChyan.CheckLatestReleaseAsync(manifest, currentVersion: null, cancellationToken),
             DownloadSourceType.GitCheckout => _gitCheckout.CheckLatestAsync(manifest, cancellationToken),
-            DownloadSourceType.GitHubRelease or DownloadSourceType.Local when FindGitUpdatableApp(manifest) is { } app
-                => _pyAppify.CheckLatestAsync(manifest, app, cancellationToken),
             DownloadSourceType.Local => CheckLocalLatestReleaseAsync(manifest, cancellationToken),
             _ => _gitHub.CheckLatestReleaseAsync(manifest, cancellationToken)
         };
+    }
+
+    /// <summary>
+    /// Returns a release ready to download for <paramref name="manifest"/>. Reuses <paramref name="cachedRelease"/>
+    /// for stable URLs (GitHub / DirectUrl) or very recent Mirror酱 responses, and re-queries Mirror酱 when the
+    /// cached temporary download URL is missing a fetch timestamp or older than
+    /// <see cref="MirrorChyanService.DownloadUrlFreshness"/>.
+    /// </summary>
+    public Task<ReleaseInfo> ResolveForInstallAsync(
+        ScriptManifest manifest,
+        ReleaseInfo? cachedRelease,
+        CancellationToken cancellationToken = default)
+    {
+        if (cachedRelease is { AssetDownloadUrl.Length: > 0 } known)
+        {
+            if (!IsMirrorChyanRelease(manifest, known))
+                return Task.FromResult(known);
+
+            if (known.FetchedAtUtc is { } fetchedAt && (DateTimeOffset.UtcNow - fetchedAt) < MirrorChyanService.DownloadUrlFreshness)
+                return Task.FromResult(known);
+        }
+
+        return CheckLatestReleaseAsync(manifest, cancellationToken);
+    }
+
+    public static bool IsMirrorChyanRelease(ScriptManifest manifest, ReleaseInfo? release)
+    {
+        if (release?.ResolvedSource?.Type == DownloadSourceType.MirrorChyan)
+            return true;
+        if (manifest.Source.Type == DownloadSourceType.MirrorChyan)
+            return true;
+        return Uri.TryCreate(release?.AssetDownloadUrl, UriKind.Absolute, out var uri)
+               && uri.Host.EndsWith("mirrorchyan.com", StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task<ReleaseInfo> CheckPackageReleaseAsync(PyAppifyApp app, List<DownloadSource> sources, CancellationToken ct)
