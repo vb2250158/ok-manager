@@ -14,11 +14,15 @@ public static partial class RunReportWriter
             DailyResetSchedule.GetLogicalDate(Item.EndedAt, Scope.ResetHour) == Scope.GameDay;
     }
 
-    internal static void WriteIndex(AppPaths paths, List<RunHistoryEntry> entries, Func<bool> superseded)
+    internal sealed record HistoryPage(string Navigation, string Body, Dictionary<(string, string), int> Accounts);
+
+    private static bool IndexRootReady(AppPaths paths) =>
+        (Directory.CreateDirectory(paths.LogsDirectory).Attributes & FileAttributes.ReparsePoint) == 0 &&
+        (Directory.CreateDirectory(RunMonitor.ReportsRoot(paths)).Attributes & FileAttributes.ReparsePoint) == 0;
+
+    internal static HistoryPage? BuildHistoryPage(AppPaths paths, List<RunHistoryEntry> entries, Func<bool> superseded)
     {
-        var root = RunMonitor.ReportsRoot(paths);
-        if ((File.GetAttributes(paths.LogsDirectory) & FileAttributes.ReparsePoint) != 0 ||
-            (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) return;
+        if (!IndexRootReady(paths)) return null;
         var now = DateTimeOffset.Now;
         var rows = entries.SelectMany(entry => entry.Items.Select(item =>
             new IndexRow(item, DailyAttemptPolicy.ReadScope(item, now), entry.IsIncomplete)))
@@ -33,20 +37,14 @@ public static partial class RunReportWriter
             .GroupBy(s => (s.GameDay, s.ScriptId, s.AccountKey)).Where(g => g.Count() > 1)
             .SelectMany(g => g.Select((scope, i) => (scope, number: i + 1))).ToDictionary(p => p.scope, p => p.number);
         var html = new StringBuilder();
-        html.Append($$"""
-            <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1">
-            <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';base-uri 'none'">
-            <title>账号进度 · OK-Manager</title><style>{{Css}}{{IndexCss}}</style></head><body><main>
-            <header><p class="eyebrow">OK-Manager · 本机运行报告</p><h1>账号进度</h1>
-            <p class="muted">生成于 {{now:yyyy-MM-dd HH:mm:ss zzz}} · <a href="index.html">刷新</a></p>
-            """);
         if (days.FirstOrDefault(d => !d.Key.HasValue) is { } pending)
             html.Append($"""<p><a href="#d-unknown">未确认游戏日 · {pending.Count()} 条</a>　其中 {pending.Count(IsPreflightFailure)} 条预检失败</p>""");
         html.Append("""<nav aria-label="游戏日">""");
         foreach (var day in days.Where(d => d.Key.HasValue))
             html.Append($"""<a href="#{DayId(day.Key)}">{day.Key:yyyy-MM-dd}</a>""");
         html.Append("</nav></header>");
+        var navigation = html.ToString();
+        html.Clear();
         if (days.Count == 0) html.Append("<section>暂无运行记录</section>");
         foreach (var day in days)
         {
@@ -55,7 +53,7 @@ public static partial class RunReportWriter
             // A missing account is not a shared account. Never roll several unknown runs into one.
             foreach (var group in day.GroupBy(r => (r.Scope, Separate: string.IsNullOrWhiteSpace(r.Scope?.AccountKey) ? r.Item : null)))
             {
-                if (superseded()) return;
+                if (superseded()) return null;
                 var latest = group.First();
                 var item = latest.Item;
                 var alias = "角色未核实";
@@ -67,7 +65,7 @@ public static partial class RunReportWriter
                     alias = $"目标账号 {number}";
                 }
                 var name = !string.IsNullOrWhiteSpace(item.ScriptName) ? item.ScriptName : item.ScriptId;
-                var title = E(IndexName(item, name));
+                var title = E(ProjectTitle(item.ScriptId, name, item.AccountKey, item.March7thAccountKey));
                 if (latest.Scope is { } scope)
                 {
                     if (targets.TryGetValue(scope, out var target)) alias += $" · 任务 {target}";
@@ -78,7 +76,7 @@ public static partial class RunReportWriter
                 bool claimed = false, available = false;
                 foreach (var row in group)
                 {
-                    if (superseded()) return;
+                    if (superseded()) return null;
                     if (row.Scope != null && row.Item.AttemptId is { } attempt && !seen.Add(attempt)) continue;
                     var conflict = repeated.Contains(row.Item.ReportId) || duplicateAttempts.Contains((row.Scope, row.Item.AttemptId));
                     var (links, original) = conflict ? ("报告归属冲突", false) : IndexLinks(paths, row.Item);
@@ -105,11 +103,59 @@ public static partial class RunReportWriter
             <footer class="muted">展开查看各次记录。账号编号仅区分本页绑定。领取结论来自当次运行历史，原图与回放请按同一次记录核对。</footer>
             </main></body></html>
             """);
-        if (superseded()) return;
+        return new(navigation, html.ToString(), accounts);
+    }
+
+    internal static void WriteIndex(AppPaths paths, HistoryPage page,
+        RunHistoryStoreService.TargetSnapshot[] targets, Func<bool> superseded)
+    {
+        if (superseded() || !IndexRootReady(paths)) return;
+        var root = RunMonitor.ReportsRoot(paths);
+        var html = new StringBuilder();
+        html.Append($$"""
+            <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';base-uri 'none'">
+            <title>账号进度 · OK-Manager</title><style>{{Css}}{{IndexCss}}</style></head><body><main>
+            <header><p class="eyebrow">OK-Manager · 本机运行报告</p><h1>账号进度</h1>
+            <p class="muted">生成于 {{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}} · <a href="index.html">刷新</a></p>
+            {{page.Navigation}}
+            """);
+        if (targets.Length > 0)
+        {
+            var aliases = new Dictionary<(string, string), int>(page.Accounts);
+            html.Append("""<aside aria-labelledby="progress"><h2 id="progress">生成时正在进行</h2>""");
+            foreach (var row in targets)
+            {
+                var alias = "角色未核实";
+                if (row.AccountKey is { Length: > 0 } key)
+                {
+                    if (!aliases.TryGetValue((row.ScriptId, key), out var number))
+                        aliases[(row.ScriptId, key)] = number = aliases.Count + 1;
+                    alias = $"目标账号 {number}";
+                }
+                var stage = row.Stage switch
+                {
+                    RunHistoryStoreService.TargetStage.Started => "助手已启动",
+                    RunHistoryStoreService.TargetStage.Verifying => "核验中",
+                    _ => "准备中"
+                };
+                var title = E(ProjectTitle(row.ScriptId, row.Name, row.AccountKey));
+                html.Append($$"""
+                    <div class="progress-row"><span><strong>{{title}}</strong> · {{alias}}</span>
+                    <span class="badge">{{stage}}</span><time class="time" datetime="{{row.Since:O}}">{{row.Since:MM-dd HH:mm:ss}}</time></div>
+                    """);
+            }
+            html.Append("</aside>");
+        }
         var temp = Path.Combine(root, $".index-{Guid.NewGuid():N}.tmp");
         try
         {
-            File.WriteAllText(temp, html.ToString());
+            using (var writer = new StreamWriter(temp))
+            {
+                writer.Write(html);
+                writer.Write(page.Body);
+            }
             if (!superseded()) File.Move(temp, Path.Combine(root, "index.html"), overwrite: true);
         }
         finally { File.Delete(temp); }
@@ -117,11 +163,19 @@ public static partial class RunReportWriter
 
     private static string DayId(DateOnly? day) => "d-" + (day?.ToString("yyyyMMdd") ?? "unknown");
 
-    private static string IndexName(RunHistoryItem item, string? name)
+    private static string ProjectTitle(string id, string? name, string? binding, string? native = null)
+    {
+        if (!CustomScriptService.IsCustomId(id)) return DisplayName(name, binding, native);
+        if (OfficialLauncher.PublicGameName(id) is { } game) return game;
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(id.ToUpperInvariant()));
+        return "自定义项目 " + Convert.ToHexString(digest.AsSpan(0, 4));
+    }
+
+    private static string DisplayName(string? name, string? binding, string? native = null)
     {
         if (string.IsNullOrWhiteSpace(name) ||
-            item.AccountKey is { Length: > 0 } key && name.Contains(key, StringComparison.OrdinalIgnoreCase) ||
-            item.March7thAccountKey is { Length: > 0 } account && name.Contains(account, StringComparison.OrdinalIgnoreCase))
+            binding is { Length: > 0 } key && name.Contains(key, StringComparison.OrdinalIgnoreCase) ||
+            native is { Length: > 0 } account && name.Contains(account, StringComparison.OrdinalIgnoreCase))
             return "匿名项目";
         return SafeText(name);
     }
@@ -159,7 +213,8 @@ public static partial class RunReportWriter
         try
         {
             if (item.ReportId is not { } id || id == Guid.Empty || string.IsNullOrEmpty(item.ScriptId) ||
-                IndexName(item, item.ScriptId) != item.ScriptId || MatchingReport(paths, item, id) is not { } report)
+                DisplayName(item.ScriptId, item.AccountKey, item.March7thAccountKey) != item.ScriptId ||
+                MatchingReport(paths, item, id) is not { } report)
                 return (links, false);
             using (var reader = new StreamReader(OpenEvidence(report.FullName)))
             {
@@ -205,13 +260,17 @@ public static partial class RunReportWriter
         nav{flex-wrap:nowrap;overflow:auto;padding:4px 2px}nav a{color:inherit;text-decoration:none;white-space:nowrap;padding:6px 10px;border:1px solid var(--line);border-radius:6px}
         main:has(section:target) section:not(:target),main:not(:has(section:target)) section:not(:first-of-type){display:none}
         section{scroll-margin-top:190px}details+details{border-top:1px solid var(--line)}
-        summary,.columns{display:grid;grid-template-columns:minmax(0,1.25fr) 1fr 1fr 1.25fr 12px;gap:10px;align-items:center;padding:12px;overflow-wrap:anywhere}
+        summary,.columns,.progress-row{display:grid;grid-template-columns:minmax(0,1.25fr) 1fr 1fr 1.25fr 12px;gap:10px;align-items:center;padding:12px;overflow-wrap:anywhere}
         .columns,.attempt{background:var(--bg);border-radius:6px;padding:8px 12px;font-size:13px}
         small,.columns{color:var(--muted)}small{display:block;margin-top:2px}summary{cursor:pointer}
         summary::after{content:"⌄"}details[open] summary::after{transform:rotate(180deg)}
         .badge{justify-self:start}.attempt{justify-content:space-between;margin-bottom:8px}
         a:focus-visible,summary:focus-visible{outline:2px solid var(--good);outline-offset:-2px}
-        @media(max-width:740px){main{padding:10px}header,section{padding:12px}.columns{display:none}
+        aside{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:20px;margin-bottom:16px}
+        .progress-row{padding:0 12px}.progress-row>span:first-child{grid-column:span 2}
+        .progress-row+.progress-row{margin-top:10px}.progress-row .badge{background:var(--code)}
+        @media(max-width:740px){main{padding:10px}header,section,aside{padding:12px}.columns{display:none}
+        .progress-row{grid-template-columns:1fr auto;gap:4px;padding:0}
         header{display:block}header nav{max-width:100%}
         summary{grid-template-columns:1fr 1fr 10px;padding:10px 0;gap:6px}summary::after{grid-column:3;grid-row:1/4}
         summary>span:nth-child(-n+2){grid-column:1/3}summary>span:nth-child(2){font-size:13px}

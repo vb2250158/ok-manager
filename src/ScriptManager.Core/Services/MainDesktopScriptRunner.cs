@@ -127,6 +127,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                 return new ScriptRunResult(manifest.Id, -1, false, "Process.Start returned false.") { PreflightFailed = true };
             }
             started = ScriptRunResult.ProcessStartedAt(process);
+            manifest.AssistantStarted?.Invoke(started.Value);
 
             if (!needsElevation)
             {

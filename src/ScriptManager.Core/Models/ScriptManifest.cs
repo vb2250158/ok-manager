@@ -113,6 +113,22 @@ public sealed class DownloadSource
 
 public sealed class ScriptManifest
 {
+    // Per-dispatch receipt only. Never attach a callback to the catalog, a profile or an IPC payload.
+    [JsonIgnore]
+    internal Action<DateTimeOffset>? AssistantStarted { get; private set; }
+
+    internal ScriptManifest WithStartReceipt(Action<DateTimeOffset> handler)
+    {
+        var copy = (ScriptManifest)MemberwiseClone();
+        copy.AssistantStarted = at =>
+        {
+            // Observing a receipt must not unwind Process.Start or the pipe reader.
+            try { handler(at); }
+            catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("Progress unavailable ({0}).", ex.GetType().Name); }
+        };
+        return copy;
+    }
+
     /// <summary>Only the queue requires a game window. Opening the assistant's settings does not.</summary>
     [JsonIgnore]
     internal bool RequiresOfficialClient { get; private set; }

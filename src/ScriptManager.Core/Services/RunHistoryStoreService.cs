@@ -143,7 +143,8 @@ public sealed partial class RunHistoryStoreService
         var current = now ?? DateTimeOffset.Now;
         var cutoff = current - (maxAge ?? TimeSpan.FromDays(RetentionDays));
 
-        if (!File.Exists(HistoryFilePath))
+        // A crash during the first target may have left only a timestamped progress page.
+        if (!File.Exists(HistoryFilePath) && !File.Exists(Path.Combine(RunMonitor.ReportsRoot(_paths), "index.html")))
             return;
 
         _ioLock.Wait();
@@ -245,15 +246,17 @@ public sealed partial class RunHistoryStoreService
     // Called in durable write order. Only one background writer runs, and a burst of
     // checkpoints leaves just the latest pending snapshot. No index I/O holds _ioLock.
     private readonly object _indexGate = new();
-    private List<RunHistoryEntry>? _pendingIndex;
+    private sealed record IndexUpdate(List<RunHistoryEntry>? Entries, TargetSnapshot[] Targets);
+    private IndexUpdate? _pendingIndex;
+    private RunReportWriter.HistoryPage? _historyPage;
     private Task? _indexWriter;
     internal Task IndexReady { get { lock (_indexGate) return _indexWriter ?? Task.CompletedTask; } }
 
-    private void QueueIndex(List<RunHistoryEntry> entries)
+    private void QueueIndex(List<RunHistoryEntry>? entries = null)
     {
         lock (_indexGate)
         {
-            _pendingIndex = entries;
+            _pendingIndex = new(entries ?? _pendingIndex?.Entries, [.. _targets.Values]);
             _indexWriter ??= Task.Run(WritePendingIndex);
         }
     }
@@ -262,7 +265,7 @@ public sealed partial class RunHistoryStoreService
     {
         while (true)
         {
-            List<RunHistoryEntry> snapshot;
+            IndexUpdate snapshot;
             lock (_indexGate)
             {
                 if (_pendingIndex == null)
@@ -273,7 +276,20 @@ public sealed partial class RunHistoryStoreService
                 snapshot = _pendingIndex;
                 _pendingIndex = null;
             }
-            try { RunReportWriter.WriteIndex(_paths, snapshot, () => Volatile.Read(ref _pendingIndex) != null); }
+            try
+            {
+                // A phase change never rescans the report folders. Rebuild the history only on
+                // a durable write/cleanup or first use, and never reuse pre-cleanup HTML on failure.
+                if (snapshot.Entries != null || _historyPage == null)
+                {
+                    _historyPage = null;
+                    _historyPage = RunReportWriter.BuildHistoryPage(_paths, snapshot.Entries ?? ReadCleanupHistory(),
+                        () => Volatile.Read(ref _pendingIndex)?.Entries != null);
+                }
+                if (_historyPage != null)
+                    RunReportWriter.WriteIndex(_paths, _historyPage, snapshot.Targets,
+                        () => Volatile.Read(ref _pendingIndex) != null);
+            }
             catch (Exception ex)
             {
                 System.Diagnostics.Trace.TraceWarning("Report index not refreshed ({0}).", ex.GetType().Name);

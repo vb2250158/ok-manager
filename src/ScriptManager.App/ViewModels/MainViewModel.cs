@@ -1423,14 +1423,17 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     var stepPrefix = targets.Count > 1 ? $"[{tIndex + 1}/{targets.Count}] " : string.Empty;
                     var capturedTargetIndex = tIndex;
                     var targetStartedAt = DateTimeOffset.Now;
+                    using var progress = _runHistoryStore.BeginTarget(script.Manifest, targetStartedAt, marchAccountKey);
+                    using var stopProgress = scriptCt.Register(progress.Dispose);
                     DailyAttemptScope? requested = null;
-                    void OnDispatch()
+                    ScriptManifest OnDispatch(ScriptManifest manifest)
                     {
                         if (target.Kind == ExecutionTargetKind.Desktop && OfficialLauncher.CommitWarning(script.Id) is { } warning)
                             _logHub.LogWarning(script.Id, warning, "官方启动器");
                         // Freeze the requested account before launch. The helper's receipt determines the day.
                         targetStartedAt = DateTimeOffset.Now;
                         requested = ScopeFor(target, targetStartedAt);
+                        return progress.Observe(manifest, requested);
                     }
 
                     ScriptRunResult result;
@@ -1473,8 +1476,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                                         headless: mode != ExecutionSessionMode.ChildSession);
                                 prepared = await _runAdapters.PrepareAsync(
                                     runManifest, script.InstallDirectory, target, targetArguments, isQueueRun: true, _logHub, scriptCt);
-                                OnDispatch();
-                                result = await _coordinator.RunAsync(prepared.Manifest, mode, prepared.ArgumentsOverride, scriptCt, GetTimeoutError);
+                                result = await _coordinator.RunAsync(OnDispatch(prepared.Manifest), mode,
+                                    prepared.ArgumentsOverride, scriptCt, GetTimeoutError);
                             }
                             catch (OperationCanceledException) when (scriptCt.IsCancellationRequested)
                             {
@@ -1554,6 +1557,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     if (DailyAttemptPolicy.RecordReceipt(row, requested, result,
                         AttemptHistory(), AppState.ClearedAttempts) is { } scope)
                     {
+                        if (result.WasCancelled || wasTimeout) progress.Dispose();
+                        else progress.Verifying();
                         // A failure proof expires quickly. Check it before reading a potentially long replay.
                         if (itemStatus == RunHistoryItemStatus.Failed)
                             release = result.CloseClaimedClientAsync(row, scriptCt);
@@ -1563,6 +1568,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         row.ClaimReason = claim.Reason;
                         row.PostClaimFile = claim.PostClaimFile;
                     }
+                    progress.Dispose();
                     AppendResult(row);
                     if (await (release ?? result.CloseClaimedClientAsync(row, scriptCt)) is { } closeStatus)
                         _logHub.LogInfo(script.Id, closeStatus, "官方启动器");
@@ -1991,7 +1997,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         bool parallelPhase,
         Func<string?> resolveNextEmulatorKey,
         Func<string?> getTimeoutError,
-        Action onDispatch,
+        Func<ScriptManifest, ScriptManifest> onDispatch,
         CancellationToken ct)
     {
         var label = $"{instance.BrandName} #{instance.Index}";
@@ -2020,9 +2026,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             prepared = await _runAdapters.PrepareAsync(
                 runManifest, script.InstallDirectory, liveTarget, arguments, isQueueRun: true, _logHub, ct);
 
-            onDispatch();
             return await _coordinator.RunAsync(
-                prepared.Manifest, ExecutionSessionMode.MainDesktop, prepared.ArgumentsOverride, ct, getTimeoutError);
+                onDispatch(prepared.Manifest), ExecutionSessionMode.MainDesktop, prepared.ArgumentsOverride, ct, getTimeoutError);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

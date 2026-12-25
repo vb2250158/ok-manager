@@ -21,6 +21,7 @@ public sealed class ChildSessionPipeHost : IDisposable
         public Task<ScriptRunResult> Task => _result.Task;
         public bool Started { get; set; }
         public DateTimeOffset? StartedAt { get; set; }
+        public Action<DateTimeOffset>? AssistantStarted { get; init; }
         private int _stopping;
 
         public async Task LimitStopAsync(string id, TimeSpan grace)
@@ -149,7 +150,7 @@ public sealed class ChildSessionPipeHost : IDisposable
             return new ScriptRunResult(manifest.Id, -1, false, "Child Session runner agent is not connected.") { PreflightFailed = true };
         }
 
-        var tcs = new PendingRun();
+        var tcs = new PendingRun { AssistantStarted = manifest.AssistantStarted };
         if (!_pendingRuns.TryAdd(manifest.Id, tcs))
         {
             return new ScriptRunResult(manifest.Id, -1, false, $"Script '{manifest.Id}' is already running in Child Session.") { PreflightFailed = true };
@@ -500,6 +501,7 @@ public sealed class ChildSessionPipeHost : IDisposable
                 {
                     pending.Started = true;
                     pending.StartedAt = msg.AssistantStartedAt;
+                    if (msg.AssistantStartedAt is { } at) pending.AssistantStarted?.Invoke(at);
                 }
                 if (msg.ScriptId is not null && _captures.TryGetValue(msg.ScriptId, out var started))
                     started.OnStarted?.Invoke();
