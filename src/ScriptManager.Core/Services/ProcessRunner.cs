@@ -11,10 +11,21 @@ public sealed record ProcessResult(int ExitCode, string StdOut, string StdErr)
 /// <summary>Runs a console tool (git, python, pip) hidden, capturing UTF-8 output, killable on cancel.</summary>
 public static class ProcessRunner
 {
-    public static async Task<ProcessResult> RunAsync(
+    public static Task<ProcessResult> RunAsync(
         string fileName,
         IEnumerable<string> arguments,
         string workingDirectory,
+        Action<string>? onLine = null,
+        IReadOnlyDictionary<string, string>? environment = null,
+        CancellationToken cancellationToken = default) =>
+        RunFilteredAsync(fileName, arguments, workingDirectory, null, onLine, environment, cancellationToken);
+
+    // An optional protocol line may be consumed only from the child's own stdout, never stderr.
+    internal static async Task<ProcessResult> RunFilteredAsync(
+        string fileName,
+        IEnumerable<string> arguments,
+        string workingDirectory,
+        Func<string, bool>? consumeStdout,
         Action<string>? onLine = null,
         IReadOnlyDictionary<string, string>? environment = null,
         CancellationToken cancellationToken = default)
@@ -47,7 +58,7 @@ public static class ProcessRunner
         var stderr = new StringBuilder();
         process.OutputDataReceived += (_, e) =>
         {
-            if (e.Data is null) return;
+            if (e.Data is null || consumeStdout?.Invoke(e.Data) == true) return;
             lock (stdout) stdout.AppendLine(e.Data);
             onLine?.Invoke(e.Data);
         };

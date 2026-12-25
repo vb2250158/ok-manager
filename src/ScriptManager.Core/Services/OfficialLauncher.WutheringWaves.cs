@@ -11,6 +11,64 @@ public static partial class OfficialLauncher
     internal sealed record StartupOrigin(Window Host, long Requested);
     internal sealed record StartupRelay(int Pid, long Created, string Image);
 
+    // Keep the initial watchdog active even if the probe stalls before it can read the screen.
+    // Its linked parent retains the original user cancellation and total timeout throughout.
+    internal sealed class StartupWait : IDisposable
+    {
+        private readonly CancellationTokenSource _wait;
+        private readonly Func<ulong> _clock;
+        private readonly ulong _total;
+        private int _read;
+        private volatile bool _updating;
+        internal CancellationToken Token { get; }
+        internal ulong Deadline { get; }
+        internal string Tag { get; } = Guid.NewGuid().ToString("N");
+
+        internal static StartupWait? For(OfficialLauncherProfile profile, CancellationToken total) =>
+            profile.StartupUpdateProbeSha256 == null ? null : new(profile.TimeoutSeconds, total, GetTickCount64);
+
+        internal StartupWait(int seconds, CancellationToken total, Func<ulong> clock)
+        {
+            _clock = clock;
+            var start = clock();
+            var initial = Math.Min(180, seconds);
+            Deadline = start + (ulong)initial * 1000;
+            _total = start + (ulong)seconds * 1000;
+            _wait = CancellationTokenSource.CreateLinkedTokenSource(total);
+            Token = _wait.Token;
+            _wait.CancelAfter(TimeSpan.FromSeconds(initial));
+        }
+
+        internal void Check()
+        {
+            Token.ThrowIfCancellationRequested();
+            if (_clock() >= (_updating ? _total : Deadline)) throw new OperationCanceledException();
+        }
+
+        internal bool Consume(string line, Window original)
+        {
+            // Only the first line from this particular probe can acknowledge a verified update.
+            if (Interlocked.Exchange(ref _read, 1) != 0 ||
+                line != FormattableString.Invariant($"OK_MANAGER_UPDATE_OBSERVED {Tag} {original.Pid} {original.Created}") ||
+                Token.IsCancellationRequested || _clock() >= Deadline) return false;
+            try
+            {
+                _wait.CancelAfter(Timeout.Infinite);
+                if (_clock() >= Deadline)
+                {
+                    _ = _wait.CancelAsync();
+                    return false;
+                }
+            }
+            catch (ObjectDisposedException) { return false; }
+            if (Token.IsCancellationRequested) return false;
+            _updating = true;
+            return true;
+        }
+
+        public void Dispose() => _wait.Dispose();
+    }
+
     internal static Dictionary<string, string> ClientEnvironment(string id, Window window) => new()
     {
         ["OK_MANAGER_SCRIPT_ID"] = id,
@@ -58,8 +116,9 @@ public static partial class OfficialLauncher
     }
 
     private static async Task<Window> InspectStartupAsync(OfficialLauncherProfile profile, ProcessStartInfo helper,
-        StartupOrigin? origin, Window original, CancellationToken token)
+        StartupOrigin? origin, Window original, StartupWait startup)
     {
+        var token = startup.Token;
         if (origin == null || !MatchesLauncherDigest(origin.Host.Image, profile.UiLauncherSha256))
             throw new InvalidOperationException("鸣潮启动器指纹不符，请核对官方安装版本。");
         var probe = StartupProbePath(helper);
@@ -78,9 +137,13 @@ public static partial class OfficialLauncher
         environment["OK_MANAGER_RELAY_CREATED"] = relay.Created.ToString(CultureInfo.InvariantCulture);
         environment["OK_MANAGER_RELAY_IMAGE"] = relay.Image;
         environment["OK_MANAGER_PROBE_OWNER"] = Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
-        token.ThrowIfCancellationRequested();
-        var result = await ProcessRunner.RunAsync(helper.FileName, ["-I", "-B", "-X", "utf8", "-u", probe],
-            helper.WorkingDirectory, environment: environment, cancellationToken: token).ConfigureAwait(false);
+        environment["OK_MANAGER_STARTUP_DEADLINE_MS"] = startup.Deadline.ToString(CultureInfo.InvariantCulture);
+        environment["OK_MANAGER_STARTUP_UPDATE_TAG"] = startup.Tag;
+        startup.Check();
+        var result = await ProcessRunner.RunFilteredAsync(helper.FileName, ["-I", "-B", "-X", "utf8", "-u", probe],
+            helper.WorkingDirectory, line => startup.Consume(line, original), environment: environment,
+            cancellationToken: token).ConfigureAwait(false);
+        startup.Check();
         return await VerifyStartupAsync(original, relay, result, DateTime.UtcNow.ToFileTimeUtc(),
             () => FindWindow(profile.ClientPath, profile.ClientTitle, out _),
             (window, exited) => ReadRelay(profile, origin, window, exited),
@@ -92,6 +155,7 @@ public static partial class OfficialLauncher
         Func<CancellationToken, Task> delay, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (result.ExitCode == 27) throw new OperationCanceledException();
         if (result.ExitCode != 0)
             throw new InvalidOperationException(result.ExitCode switch
             {

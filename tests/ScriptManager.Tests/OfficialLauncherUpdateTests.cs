@@ -18,6 +18,109 @@ public sealed class OfficialLauncherUpdateTests
     private const string Restart = "OK_MANAGER_RESTART 160 13 170 420";
 
     [Fact]
+    public async Task OnlyTheOptedInProbeGetsAnInitialLimit()
+    {
+        using var total = new CancellationTokenSource();
+        Assert.Null(StartupWait.For(Profile, total.Token));
+        var other = new OfficialLauncherProfile(Profile.LauncherPath, Path.Combine(Root, "AzurPromilia.exe"), TimeoutSeconds: 1200);
+        Assert.Null(Validate("ok-ap", other));
+        Assert.Null(StartupWait.For(other, total.Token));
+        var enabled = Profile with { TimeoutSeconds = 1200, UiLauncherSha256 = Digest, StartupUpdateProbeSha256 = Digest };
+        using var wait = StartupWait.For(enabled, total.Token);
+        Assert.NotNull(wait);
+        wait.Check();
+        var pending = new TaskCompletionSource<Window>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observe = ObserveWithDeadlineAsync(() => pending.Task, wait.Token);
+        total.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => observe);
+        pending.SetResult(Original);
+    }
+
+    private static string Notice(StartupWait wait) =>
+        FormattableString.Invariant($"OK_MANAGER_UPDATE_OBSERVED {wait.Tag} {Original.Pid} {Original.Created}");
+
+    [Fact]
+    public async Task NoSignalClosesTheInitialWindowEvenWhenTheProbeIsHung()
+    {
+        using var wait = new StartupWait(1, default, () => 10);
+        Assert.Equal(1010UL, wait.Deadline);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Task.Delay(Timeout.Infinite, wait.Token).WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.False(wait.Consume(Notice(wait), Original));
+    }
+
+    [Fact]
+    public void AnUpdateKeepsTheOriginalBudgetAndUserStop()
+    {
+        using var total = new CancellationTokenSource();
+        ulong now = 100;
+        using var wait = new StartupWait(1200, total.Token, () => now);
+        Assert.Equal(180100UL, wait.Deadline);
+        now = wait.Deadline - 1;
+        Assert.True(wait.Consume(Notice(wait), Original));
+        Assert.False(wait.Consume(Notice(wait), Original));
+        now = 1200099;
+        wait.Check();
+        now++;
+        Assert.Throws<OperationCanceledException>(wait.Check);
+        total.Cancel();
+        Assert.True(wait.Token.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void NoOldOrMalformedNoticeCanExtendTheWait()
+    {
+        using var other = new StartupWait(1200, default, () => 0);
+        foreach (var value in new[] { Notice(other), "OK_MANAGER_UPDATE_OBSERVED", "", "OK_MANAGER_READY" })
+        {
+            ulong now = 0;
+            using var wait = new StartupWait(1200, default, () => now);
+            Assert.False(wait.Consume(value, Original));
+            Assert.False(wait.Consume(Notice(wait), Original));
+            now = wait.Deadline;
+            Assert.Throws<OperationCanceledException>(wait.Check);
+        }
+        using var changed = new StartupWait(1200, default, () => 0);
+        Assert.False(changed.Consume(Notice(changed), Original with { Created = Original.Created + 1 }));
+        using var stopped = new CancellationTokenSource();
+        using var cancelled = new StartupWait(1200, stopped.Token, () => 0);
+        stopped.Cancel();
+        Assert.False(cancelled.Consume(Notice(cancelled), Original));
+        other.Dispose();
+        Assert.False(other.Consume(Notice(other), Original));
+    }
+
+    [Fact]
+    public void ASignalCrossingTheDeadlineCannotDisableTheWatchdog()
+    {
+        var ticks = new Queue<ulong>([0, 179999, 180000]);
+        using var wait = new StartupWait(1200, default, ticks.Dequeue);
+        Assert.False(wait.Consume(Notice(wait), Original));
+        Assert.True(wait.Token.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task OnlyStandardOutputCarriesTheAcknowledgement()
+    {
+        var lines = new List<string>();
+        var result = await ProcessRunner.RunFilteredAsync(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            ["/d", "/c", "(echo notice)&(echo notice 1>&2)&(echo ready)"], Path.GetTempPath(),
+            line => { lines.Add(line); return line == "notice"; });
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(["notice", "ready"], lines);
+        Assert.Equal("ready", result.StdOut);
+        Assert.Equal("notice", result.StdErr);
+    }
+
+    [Fact]
+    public async Task ExpiredProbeCannotHandOffEvenWithReadyOutput()
+    {
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            VerifyStartupAsync(Original, Relay, new(27, "OK_MANAGER_READY", ""), 200,
+                () => throw new Exception(), (_, _) => throw new Exception(), _ => Task.CompletedTask, default));
+    }
+
+    [Fact]
     public void OnlyTheVersionedKuroPageCanOptIn()
     {
         Assert.Null(Validate("okww", Profile));

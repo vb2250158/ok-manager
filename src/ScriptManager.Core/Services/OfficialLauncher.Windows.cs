@@ -27,22 +27,31 @@ public static partial class OfficialLauncher
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(profile.TimeoutSeconds));
         var token = timeout.Token;
+        using var startup = StartupWait.For(profile, token);
+        var waitToken = startup?.Token ?? token;
         var reason = "等待官方启动器或游戏窗口";
         try
         {
             // A nonresponsive UIA provider must not hold the manager's queue. Recheck the token before every action.
             var startedHere = false;
             StartupOrigin? origin = null;
-            var window = await ObserveWithDeadlineAsync(() => WaitForClientAsync(() => InspectWithToken(profile, token),
-                ct => Task.Delay(1000, ct), message => Volatile.Write(ref reason, message), token,
+            Observation Observe()
+            {
+                var observation = InspectWithToken(profile, waitToken);
+                startup?.Check();
+                return observation;
+            }
+            var window = await ObserveWithDeadlineAsync(() => WaitForClientAsync(Observe,
+                ct => Task.Delay(1000, ct), message => Volatile.Write(ref reason, message), waitToken,
                 () => startedHere = true, starting: host => origin = new(host, DateTime.UtcNow.ToFileTimeUtc()),
                 afterStart: profile.EndfieldPage == null ? null : () => WaitForEndfield(profile)),
-                token).ConfigureAwait(false);
-            if (startedHere && profile.StartupUpdateProbeSha256 != null)
+                waitToken).ConfigureAwait(false);
+            if (startedHere && startup != null)
             {
                 Volatile.Write(ref reason, "等待鸣潮启动更新或登录画面");
-                window = await InspectStartupAsync(profile, helper, origin, window, token).ConfigureAwait(false);
+                window = await InspectStartupAsync(profile, helper, origin, window, startup).ConfigureAwait(false);
             }
+            startup?.Check();
             token.ThrowIfCancellationRequested();
             foreach (var (key, value) in ClientEnvironment(id, window)) helper.Environment[key] = value;
             return startedHere && profile.CloseStartedClient && IsNewClient(id, origin, window)
