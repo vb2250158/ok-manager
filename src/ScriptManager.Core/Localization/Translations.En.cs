@@ -697,6 +697,9 @@ internal static partial class Translations
         ["Main_ChildRepairDone"] = "Child session environment repaired.",
         ["Main_ChildConnecting"] = "Connecting loopback RDP child session and starting agent...",
         ["Main_ChildConnected"] = "Child session connected; agent is ready.",
+        ["Main_ChildDisconnectError"] = "Child session disconnect error. Task results unchanged.",
+        ["Main_ChildDisconnectWithFailures"] = "Some tasks failed. Child session disconnect error.",
+        ["Main_ChildDisconnectAfterStop"] = "Stopped. Child session disconnect error.",
         ["Main_ChildDisconnected"] = "Child session disconnected.",
 
         // Notifications

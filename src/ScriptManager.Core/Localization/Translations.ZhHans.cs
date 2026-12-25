@@ -697,6 +697,9 @@ internal static partial class Translations
         ["Main_ChildRepairDone"] = "子会话环境修复完成。",
         ["Main_ChildConnecting"] = "正在连接本地回环 RDP 子会话并启动代理...",
         ["Main_ChildConnected"] = "子会话已连接，运行代理已就绪。",
+        ["Main_ChildDisconnectError"] = "子会话断开异常，任务结果不变。",
+        ["Main_ChildDisconnectWithFailures"] = "有任务失败，子会话断开异常。",
+        ["Main_ChildDisconnectAfterStop"] = "任务已停止，子会话断开异常。",
         ["Main_ChildDisconnected"] = "子会话已断开连接。",
 
         // Notifications

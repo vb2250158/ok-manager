@@ -697,6 +697,9 @@ internal static partial class Translations
         ["Main_ChildRepairDone"] = "子工作階段環境修復完成。",
         ["Main_ChildConnecting"] = "正在連線本機迴路 RDP 子工作階段並啟動代理...",
         ["Main_ChildConnected"] = "子工作階段已連線，執行代理已就緒。",
+        ["Main_ChildDisconnectError"] = "子工作階段中斷連線異常，工作結果不變。",
+        ["Main_ChildDisconnectWithFailures"] = "有工作失敗，子工作階段中斷連線異常。",
+        ["Main_ChildDisconnectAfterStop"] = "工作已停止，子工作階段中斷連線異常。",
         ["Main_ChildDisconnected"] = "子工作階段已中斷連線。",
 
         // Notifications

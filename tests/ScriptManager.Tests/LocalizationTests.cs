@@ -59,6 +59,26 @@ public sealed class LocalizationTests : IDisposable
         Assert.Equal("OK-Manager v1.2.3", Loc.Format("App_WindowTitle", "1.2.3"));
     }
 
+    [Theory]
+    [InlineData(AppLanguage.En)]
+    [InlineData(AppLanguage.ZhHans)]
+    [InlineData(AppLanguage.ZhHant)]
+    public void ChildDisconnectMessagesDistinguishResultsAndStayOnOneLine(AppLanguage language)
+    {
+        var keys = new[] { "Main_ChildDisconnectError", "Main_ChildDisconnectWithFailures", "Main_ChildDisconnectAfterStop" };
+        var labels = keys.Select(key => Loc.Get(key, language)).ToList();
+        Assert.Equal(keys.Length, labels.Distinct().Count());
+        foreach (var key in keys.Append("Settings_UpdateFoundNoSizeFmt"))
+        {
+            Assert.Contains(key, Loc.GetKeys(language));
+            var label = Loc.Get(key, language);
+            Assert.False(string.IsNullOrWhiteSpace(label));
+            Assert.DoesNotContain("\r", label);
+            Assert.DoesNotContain("\n", label);
+            Assert.NotEqual(Loc.Get("Main_ExecFailed", language), label);
+        }
+    }
+
     [Fact]
     public void AllLanguages_HaveIdenticalTranslationKeys()
     {

@@ -1034,17 +1034,22 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private async Task RunQueueFromUiAsync(ScriptItemViewModel? item)
     {
         // Relay commands surface uncaught exceptions on the UI dispatcher.
-        try { await RunQueueAsync(isAutomatic: false, only: item); }
+        var disconnectFailed = false;
+        try
+        {
+            await RunQueueAsync(isAutomatic: false, only: item, onDisconnectFailure: () => disconnectFailed = true);
+        }
         catch (Exception ex)
         {
             if (_disposed) return;
-            StatusBarText = Loc.Get("Main_ExecFailed");
+            if (!disconnectFailed) StatusBarText = Loc.Get("Main_ExecFailed");
             _logHub.LogError(item?.Id ?? "system", ex.Message, item?.Name ?? Loc.Get("Common_System"));
         }
     }
 
     internal async Task RunQueueFromCommandAsync(QueueRunOptions options)
     {
+        var disconnectFailed = false;
         try
         {
             await InitializeAsync(); // A second instance can connect before the first window opens.
@@ -1055,12 +1060,17 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 _logHub.LogInfo("system", "队列为空或已有任务运行，未重复启动。", "队列");
                 return;
             }
-            await RunQueueAsync(isAutomatic: false, options: options);
+            await RunQueueAsync(isAutomatic: false, options: options, onDisconnectFailure: () => disconnectFailed = true);
         }
         catch (Exception ex)
         {
             // Both startup and pipe activation run in async UI event handlers.
             if (_disposed) return;
+            if (disconnectFailed)
+            {
+                _logHub.LogError("child-session", ex.Message, Loc.Get("Child_Title"));
+                return;
+            }
             StatusBarText = Loc.Get("Main_ExecFailed");
             _logHub.LogError("system", $"命令行队列执行失败：{ex.Message}", "队列");
         }
@@ -1080,8 +1090,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     /// <param name="flows">Snapshot independent of manual queue toggles.</param>
     /// <param name="scheduledSlot">Original local time of the batch, used to gate power actions.</param>
     /// <param name="options">One-shot explicit filters. Never saved as a scheduler setting.</param>
+    /// <param name="onDisconnectFailure">Keep command handlers from replacing the specific cleanup result.</param>
     private async Task RunQueueAsync(bool isAutomatic, ScriptItemViewModel? only = null,
-        IReadOnlyList<PlanFlow>? flows = null, DateTime? scheduledSlot = null, QueueRunOptions? options = null)
+        IReadOnlyList<PlanFlow>? flows = null, DateTime? scheduledSlot = null, QueueRunOptions? options = null,
+        Action? onDisconnectFailure = null)
     {
         using var run = await _runHistoryStore.EnterRunAsync();
         if (_disposed) return;
@@ -1152,6 +1164,9 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             _queueKeepAwake ??= new KeepAwakeHold("queue");
         _childController.IsAutomaticQueue = isAutomatic;
         var generation = ++_queueGeneration;
+        StatusBarText = single
+            ? Loc.Get("Scripts_QueueBadgeRunning")
+            : Loc.Format("Main_QueueRunningCount", initialQueued.Count);
         _queueCts = new CancellationTokenSource();
         var ct = _queueCts.Token;
         var failed = false;
@@ -1176,6 +1191,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         var queueStartedAt = DateTimeOffset.Now;
         var liveEntry = new RunHistoryEntry { IsQueueRun = !single, StartedAt = queueStartedAt };
         var runItems = liveEntry.Items;
+        string DisconnectStatus() => Loc.Get(ct.IsCancellationRequested
+            ? "Main_ChildDisconnectAfterStop"
+            : runItems.Any(item => item.Status == RunHistoryItemStatus.Failed)
+                ? "Main_ChildDisconnectWithFailures"
+                : "Main_ChildDisconnectError");
         // Keep the live rows visible until the persisted entry reaches ReportsVm, even
         // when a later slot starts while this queue is saving its history.
         _pendingQueueHistory.Add(liveEntry);
@@ -1858,7 +1878,9 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 script.QueueStatus = ct.IsCancellationRequested ? QueueItemStatus.Cancelled : null;
             }
 
-            if (ct.IsCancellationRequested)
+            if (childRelease.Error is not null)
+                QueueVm.QueueStatusText = DisconnectStatus();
+            else if (ct.IsCancellationRequested)
                 QueueVm.QueueStatusText = Loc.Get("Main_QueueStopped");
             else if (!failed && childSessionLoginCancelReason is null && skippedTargets > 0)
                 QueueVm.QueueStatusText = Loc.Format("Main_QueueFilteredCount", skippedTargets);
@@ -1922,8 +1944,18 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 wasCancelled = await _scheduledHandoff.FinishAsync(scheduledSlot, CloseDevicesAsync,
                     ReleaseQueueAsync, CheckScheduledMinute);
             }
-            catch
+            catch (Exception error)
             {
+                if (ReferenceEquals(error, childRelease.Error))
+                {
+                    onDisconnectFailure?.Invoke();
+                    // Saving the old checkpoints can yield to the next queue. Only its owner may update the bar.
+                    if (!_disposed && generation == _queueGeneration)
+                    {
+                        StatusBarText = DisconnectStatus();
+                        if (!single) QueueVm.QueueStatusText = StatusBarText;
+                    }
+                }
                 // A disconnect failure must not turn a partial checkpoint into a completed queue.
                 try
                 {
