@@ -12,7 +12,8 @@ public sealed record OfficialLauncherProfile(
     string StartButton = "开始游戏", string UpdateButton = "更新", int TimeoutSeconds = 180,
     string? HelperPath = null, string[]? HelperArguments = null, string? HelperWorkingDirectory = null,
     bool CloseStartedClient = false, string? UiLauncherSha256 = null, string? StartupUpdateProbeSha256 = null,
-    bool MatchHoyoButtonPair = false, string? WeGameEntrySha256 = null, bool HandoffForeground = false);
+    bool MatchHoyoButtonPair = false, string? WeGameEntrySha256 = null, bool HandoffForeground = false,
+    EndfieldPage? EndfieldPage = null);
 
 public static partial class OfficialLauncher
 {
@@ -148,6 +149,12 @@ public static partial class OfficialLauncher
             (id != "custom-ok-nikke-cn" || !IsDigest(entry) ||
              !IsWeGameBrowser(profile) || !IsDigest(profile.UiLauncherSha256)))
             return "国服启动器需要已核实的 WeGame 专属入口和页面程序。";
+        if (profile.EndfieldPage is { } page &&
+            (id != "ok-end-field" || profile.Arguments is not ["--game=endfield", "--reason=4"] ||
+             profile.StartButton != "开始游戏" || profile.UiLauncherPath is not { } view || !Matches(view, "Games.exe") ||
+             !Version.TryParse(Path.GetDirectoryName(Path.GetRelativePath(Path.GetDirectoryName(profile.LauncherPath)!, view)), out _) ||
+             !IsDigest(profile.UiLauncherSha256) || !IsEndfieldPage(page)))
+            return Localization.Loc.Get("EF_Binding");
         if (profile.UiLauncherPath is { } ui)
         {
             var root = Path.GetDirectoryName(Path.GetFullPath(profile.LauncherPath)) + Path.DirectorySeparatorChar;

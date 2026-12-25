@@ -702,6 +702,18 @@ internal static partial class Translations
         ["Main_ChildRepairDone"] = "子会话环境修复完成。",
         ["Main_ChildConnecting"] = "正在连接本地回环 RDP 子会话并启动代理...",
         ["Main_ChildConnected"] = "子会话已连接，运行代理已就绪。",
+        ["EF_Binding"] = "请核对终末地的官方启动器和页面配置。",
+        ["EF_Version"] = "终末地启动器已变更，请核对官方版本。",
+        ["EF_Window"] = "等待终末地启动器主窗口",
+        ["EF_Size"] = "等待终末地启动器恢复已验证的尺寸和缩放",
+        ["EF_Selected"] = "等待选中终末地并显示游戏标题",
+        ["EF_Start"] = "等待终末地唯一可用的开始游戏按钮",
+        ["EF_Changed"] = "终末地窗口或桌面输入已变化，未点击。",
+        ["EF_Idle"] = "等待终末地启动器可用和桌面空闲",
+        ["EF_Visible"] = "等待终末地启动器前台显示且无遮挡",
+        ["EF_Client"] = "等待官方启动器打开终末地",
+        ["EF_Capture"] = "无法读取终末地启动器画面，未点击。",
+        ["EF_TimeoutFmt"] = "终末地超时，已跳过此项（{0}）。",
         ["Main_ChildDisconnectError"] = "子会话断开异常，任务结果不变。",
         ["Main_ChildDisconnectWithFailures"] = "有任务失败，子会话断开异常。",
         ["Main_ChildDisconnectAfterStop"] = "任务已停止，子会话断开异常。",

@@ -702,6 +702,18 @@ internal static partial class Translations
         ["Main_ChildRepairDone"] = "Child session environment repaired.",
         ["Main_ChildConnecting"] = "Connecting loopback RDP child session and starting agent...",
         ["Main_ChildConnected"] = "Child session connected; agent is ready.",
+        ["EF_Binding"] = "Check the official Endfield launcher and page settings.",
+        ["EF_Version"] = "The Endfield launcher changed. Verify the official version.",
+        ["EF_Window"] = "Waiting for the Endfield launcher window",
+        ["EF_Size"] = "Waiting for the verified Endfield window size and scale",
+        ["EF_Selected"] = "Waiting for the selected Endfield page and title",
+        ["EF_Start"] = "Waiting for a single enabled Endfield start button",
+        ["EF_Changed"] = "Endfield window or desktop input changed. No click sent.",
+        ["EF_Idle"] = "Waiting for an available Endfield launcher and an idle desktop",
+        ["EF_Visible"] = "Waiting for the Endfield launcher to be visible in front",
+        ["EF_Client"] = "Waiting for the official launcher to open Endfield",
+        ["EF_Capture"] = "Could not read the Endfield launcher. No click sent.",
+        ["EF_TimeoutFmt"] = "Endfield timed out ({0}). Skipping this task.",
         ["Main_ChildDisconnectError"] = "Child session disconnect error. Task results unchanged.",
         ["Main_ChildDisconnectWithFailures"] = "Some tasks failed. Child session disconnect error.",
         ["Main_ChildDisconnectAfterStop"] = "Stopped. Child session disconnect error.",

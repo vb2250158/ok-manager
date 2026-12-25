@@ -55,7 +55,7 @@ public static partial class OfficialLauncher
         var hwnd = window.Handle;
         var lastInput = InputTick();
         var repositioned = false;
-        if (unchecked((uint)Environment.TickCount - lastInput) < 4200) return false;
+        if (!DesktopIdleForClick((uint)Environment.TickCount, lastInput)) return false;
         if (!MatchesLauncherDigest(window.Image, button.Profile.UiLauncherSha256))
             throw new InvalidOperationException("白银之城启动器指纹缺失或已更改，请核对官方安装版本。");
 
@@ -173,7 +173,8 @@ public static partial class OfficialLauncher
     // The Qt launcher can remain behind a different launcher even after SetForegroundWindow.
     // Only cycle the verified target once. Check the actual foreground, not an API return value.
     internal static void RecoverSilverForeground(Func<bool> foreground, Action checkUnchanged,
-        Action activate, Func<bool> minimize, Action restore, Action raise, Action<int> pause, CancellationToken token)
+        Action activate, Func<bool> minimize, Action restore, Action raise, Action<int> pause, CancellationToken token,
+        string? failure = null)
     {
         bool NeedsFocus()
         {
@@ -188,7 +189,7 @@ public static partial class OfficialLauncher
         activate();
         pause(400);
         if (!NeedsFocus()) return;
-        if (!minimize()) throw new InvalidOperationException("白银之城启动器未能最小化，未点击。");
+        if (!minimize()) throw new InvalidOperationException(failure ?? "白银之城启动器未能最小化，未点击。");
         try { pause(500); }
         finally { restore(); }
         token.ThrowIfCancellationRequested();
@@ -200,7 +201,7 @@ public static partial class OfficialLauncher
 
     internal static void ClickVerifiedSilver(SilverButton expected, Func<SilverButton?> inspectVisible,
         Action<int> pause, Action<int, int> move, Func<(int X, int Y)> cursor,
-        Action down, Action up, CancellationToken token)
+        Action down, Action up, CancellationToken token, string? failure = null)
     {
         SilverButton Check()
         {
@@ -208,7 +209,7 @@ public static partial class OfficialLauncher
             var found = inspectVisible();
             token.ThrowIfCancellationRequested();
             if (found == null || found.Window != expected.Window || found.Profile != expected.Profile)
-                throw new InvalidOperationException("白银之城按钮或窗口发生变化，未点击。");
+                throw new InvalidOperationException(failure ?? "白银之城按钮或窗口发生变化，未点击。");
             return found;
         }
 
@@ -217,14 +218,14 @@ public static partial class OfficialLauncher
         var stable = Check();
         if (stable != first)
         {
-            if (first != expected) throw new InvalidOperationException("白银之城开始按钮位置不稳定，未点击。");
+            if (first != expected) throw new InvalidOperationException(failure ?? "白银之城开始按钮位置不稳定，未点击。");
             pause(530);
-            if (Check() != stable) throw new InvalidOperationException("白银之城开始按钮位置不稳定，未点击。");
+            if (Check() != stable) throw new InvalidOperationException(failure ?? "白银之城开始按钮位置不稳定，未点击。");
         }
         move(stable.Center.X, stable.Center.Y);
         pause(180);
-        if (Check() != stable) throw new InvalidOperationException("白银之城开始按钮已移动，未点击。");
-        if (cursor() != stable.Center) throw new InvalidOperationException("光标位置发生变化，未点击。");
+        if (Check() != stable) throw new InvalidOperationException(failure ?? "白银之城开始按钮已移动，未点击。");
+        if (cursor() != stable.Center) throw new InvalidOperationException(failure ?? "光标位置发生变化，未点击。");
         token.ThrowIfCancellationRequested();
         down();
         try { pause(90); }

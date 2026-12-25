@@ -35,7 +35,8 @@ public static partial class OfficialLauncher
             StartupOrigin? origin = null;
             var window = await ObserveWithDeadlineAsync(() => WaitForClientAsync(() => InspectWithToken(profile, token),
                 ct => Task.Delay(1000, ct), message => Volatile.Write(ref reason, message), token,
-                () => startedHere = true, starting: host => origin = new(host, DateTime.UtcNow.ToFileTimeUtc())),
+                () => startedHere = true, starting: host => origin = new(host, DateTime.UtcNow.ToFileTimeUtc()),
+                afterStart: profile.EndfieldPage == null ? null : () => WaitForEndfield(profile)),
                 token).ConfigureAwait(false);
             if (startedHere && profile.StartupUpdateProbeSha256 != null)
             {
@@ -50,6 +51,8 @@ public static partial class OfficialLauncher
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            if (profile.EndfieldPage != null)
+                throw new TimeoutException(Localization.Loc.Format("EF_TimeoutFmt", Volatile.Read(ref reason)));
             throw new TimeoutException($"{Volatile.Read(ref reason)}超时，已跳过该项。");
         }
     }
@@ -59,7 +62,8 @@ public static partial class OfficialLauncher
 
     internal static async Task<Window> WaitForClientAsync(Func<Observation> inspect,
         Func<CancellationToken, Task> delay, Action<string> status, CancellationToken token, Action? started = null,
-        Func<SilverButton, CancellationToken, bool>? press = null, Action<Window>? starting = null)
+        Func<SilverButton, CancellationToken, bool>? press = null, Action<Window>? starting = null,
+        Func<Observation>? afterStart = null)
     {
         var sent = new HashSet<Step>();
         Window? previous = null;
@@ -68,7 +72,8 @@ public static partial class OfficialLauncher
         {
             token.ThrowIfCancellationRequested();
             Observation current;
-            try { current = inspect(); }
+            // Once the verified start action was sent, a changing launcher page is no longer relevant.
+            try { current = afterStart != null && sent.Contains(Step.Start) ? afterStart() : inspect(); }
             catch (FileNotFoundException) when (sent.Contains(Step.Update))
             {
                 // Self-updates may temporarily replace the executable. Never fall back to the game binary.
@@ -120,6 +125,8 @@ public static partial class OfficialLauncher
         {
             if (IsIconic(launcher.Handle))
                 return new(Step.Restore, () => ShowWindowAsync(launcher.Handle, 4 /* SW_SHOWNOACTIVATE */));
+            if (profile.EndfieldPage is { } page)
+                return InspectEndfieldPage(profile, launcher, page, token);
             try
             {
                 var state = InspectControls(profile, launcher);
@@ -143,6 +150,14 @@ public static partial class OfficialLauncher
         foreach (var argument in profile.Arguments ?? []) start.ArgumentList.Add(argument);
         return new(Step.Launch, () =>
         {
+            if (profile.EndfieldPage is { } page)
+            {
+                if (!MatchesLauncherDigest(profile.LauncherPath, page.RootSha256))
+                    throw new InvalidOperationException(Localization.Loc.Get("EF_Version"));
+                FindWindow(profile.ClientPath, profile.ClientTitle, out var active);
+                token.ThrowIfCancellationRequested();
+                if (active) return;
+            }
             using var process = Process.Start(start) ?? throw new InvalidOperationException("官方启动器未启动。");
         });
     }
