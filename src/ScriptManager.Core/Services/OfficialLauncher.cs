@@ -12,7 +12,7 @@ public sealed record OfficialLauncherProfile(
     string StartButton = "开始游戏", string UpdateButton = "更新", int TimeoutSeconds = 180,
     string? HelperPath = null, string[]? HelperArguments = null, string? HelperWorkingDirectory = null,
     bool CloseStartedClient = false, string? UiLauncherSha256 = null, string? StartupUpdateProbeSha256 = null,
-    bool MatchHoyoButtonPair = false);
+    bool MatchHoyoButtonPair = false, string? WeGameEntrySha256 = null);
 
 public static partial class OfficialLauncher
 {
@@ -144,6 +144,10 @@ public static partial class OfficialLauncher
             string.Equals(Path.GetFileName(path), file, StringComparison.OrdinalIgnoreCase);
         if (!Matches(profile.ClientPath, game.Client) || !Matches(profile.LauncherPath, game.Launcher))
             return "绑定的启动器或游戏程序与当前游戏不符。";
+        if (profile.WeGameEntrySha256 is { } entry &&
+            (id != "custom-ok-nikke-cn" || !IsDigest(entry) ||
+             !IsWeGameBrowser(profile) || !IsDigest(profile.UiLauncherSha256)))
+            return "国服启动器需要已核实的 WeGame 专属入口和页面程序。";
         if (profile.UiLauncherPath is { } ui)
         {
             var root = Path.GetDirectoryName(Path.GetFullPath(profile.LauncherPath)) + Path.DirectorySeparatorChar;
@@ -153,7 +157,7 @@ public static partial class OfficialLauncher
                 (id == "okww" && Matches(ui, "launcher_main.exe") && profile.Arguments is ["--game", "Aki"])) &&
                 Regex.IsMatch(versionFolder ?? "", @"\A[0-9]+(?:\.[0-9]+){3}\z") && Version.TryParse(versionFolder, out _);
             if (!(Matches(ui, game.Launcher) || (id is "zzz-od" or "m7a" && Matches(ui, "HYP.exe")) ||
-                 versionedUi ||
+                 versionedUi || (profile.WeGameEntrySha256 != null && IsWeGameBrowser(profile)) ||
                  (id == "ok-nte" && Matches(ui, "NTEGame.exe")) ||
                  (id == "ok-end-field" && Matches(ui, "Games.exe"))) ||
                 !Path.GetFullPath(ui).StartsWith(root, StringComparison.OrdinalIgnoreCase))

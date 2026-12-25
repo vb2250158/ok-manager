@@ -33,7 +33,7 @@ public static partial class OfficialLauncher
             // A nonresponsive UIA provider must not hold the manager's queue. Recheck the token before every action.
             var startedHere = false;
             StartupOrigin? origin = null;
-            var window = await ObserveWithDeadlineAsync(() => WaitForClientAsync(() => Inspect(profile),
+            var window = await ObserveWithDeadlineAsync(() => WaitForClientAsync(() => InspectWithToken(profile, token),
                 ct => Task.Delay(1000, ct), message => Volatile.Write(ref reason, message), token,
                 () => startedHere = true, starting: host => origin = new(host, DateTime.UtcNow.ToFileTimeUtc())),
                 token).ConfigureAwait(false);
@@ -104,11 +104,15 @@ public static partial class OfficialLauncher
         }
     }
 
-    private static Observation Inspect(OfficialLauncherProfile profile)
+    private static Observation Inspect(OfficialLauncherProfile profile) => InspectWithToken(profile, default);
+
+    private static Observation InspectWithToken(OfficialLauncherProfile profile, CancellationToken token)
     {
         var client = FindWindow(profile.ClientPath, profile.ClientTitle, out var running);
         if (client != null) return new(Step.Ready, Client: client, Reason: "复核游戏窗口");
         if (running) return new(Step.Wait, Reason: "等待已运行的游戏窗口就绪");
+        if (profile.WeGameEntrySha256 != null)
+            return InspectWeGame(profile, token);
         var launcher = FindWindow(profile.LauncherPath, null, out _);
         if (profile.UiLauncherPath is { } ui)
             launcher = FindWindow(ui, null, out _) ?? launcher;
