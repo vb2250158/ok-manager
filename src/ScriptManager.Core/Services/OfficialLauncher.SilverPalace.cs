@@ -54,33 +54,43 @@ public static partial class OfficialLauncher
         var window = button.Window;
         var hwnd = window.Handle;
         var lastInput = InputTick();
+        var repositioned = false;
         if (unchecked((uint)Environment.TickCount - lastInput) < 4200) return false;
         if (!MatchesLauncherDigest(window.Image, button.Profile.UiLauncherSha256))
             throw new InvalidOperationException("白银之城启动器指纹缺失或已更改，请核对官方安装版本。");
 
-        bool Unobstructed() => IsWindowEnabled(hwnd) && GetLastActivePopup(hwnd) == hwnd && !IsIconic(hwnd) &&
+        bool Quiet() => IsWindowEnabled(hwnd) && GetLastActivePopup(hwnd) == hwnd &&
             InputTick() == lastInput && GetAsyncKeyState(1) >= 0 && GetAsyncKeyState(2) >= 0 && GetAsyncKeyState(4) >= 0;
 
-        bool OwnsButton() => GetForegroundWindow() == hwnd &&
+        bool Foreground() => GetForegroundWindow() == hwnd;
+        bool OwnsButton() => Foreground() &&
             button.OwnsAll((x, y) => GetAncestor(WindowFromPoint(new(x, y)), 2 /* GA_ROOT */) == hwnd);
 
-        SilverButton? ReadVisible()
+        void CheckUnchanged()
         {
             // A ready or pending client, different UI, popup, changed process, or new input invalidates the click.
             var current = Inspect(button.Profile);
             if (current.Silver is not { } next)
                 throw new InvalidOperationException($"白银之城启动器未点击，{current.Reason}。");
-            if (!IsOriginalOwner(window) || next.Window != window)
+            if (!IsOriginalOwner(window) || next.Window != window || next.Profile != button.Profile)
                 throw new InvalidOperationException("白银之城启动器进程或窗口已更换，未点击。");
-            if (next != button)
-                throw new InvalidOperationException("白银之城开始按钮已移动，未点击。");
-            if (!Unobstructed())
+            if (!Quiet() || IsIconic(hwnd))
                 throw new InvalidOperationException("白银之城启动器出现弹窗或桌面输入发生变化，未点击。");
-            if (GetForegroundWindow() != hwnd)
+            // Restoring the same Qt window can reflow its unique label once before the cursor moves.
+            if (next == button) return;
+            if (repositioned) throw new InvalidOperationException("白银之城开始按钮位置不稳定，未点击。");
+            repositioned = true;
+            button = next;
+        }
+
+        SilverButton ReadVisible()
+        {
+            CheckUnchanged();
+            if (!Foreground())
                 throw new InvalidOperationException("白银之城启动器未获得前台，未点击。");
             if (!OwnsButton())
                 throw new InvalidOperationException("白银之城开始按钮被其他窗口遮挡，未点击。");
-            return next;
+            return button;
         }
 
         void Pause(int milliseconds)
@@ -88,7 +98,7 @@ public static partial class OfficialLauncher
             if (token.WaitHandle.WaitOne(milliseconds)) token.ThrowIfCancellationRequested();
         }
 
-        if (!IsOriginalOwner(window) || !IsWindowVisible(hwnd) || !Unobstructed())
+        if (!IsOriginalOwner(window) || !IsWindowVisible(hwnd) || !Quiet() || IsIconic(hwnd))
             throw new InvalidOperationException("白银之城启动器窗口已变更或有其他操作，未点击。");
 
         // UIA reports physical screen coordinates. Scope DPI awareness and z-order to this one click.
@@ -98,15 +108,40 @@ public static partial class OfficialLauncher
         void Restore()
         {
             if (Interlocked.Exchange(ref restoreZOrder, 0) == 1 && IsOriginalOwner(window))
-                SetWindowPos(hwnd, -2 /* HWND_NOTOPMOST */, 0, 0, 0, 0, 19 | 0x4000 /* ASYNCWINDOWPOS */);
+            {
+                const uint flags = 19 | 0x4000; // no move, size or activation; dispatch asynchronously
+                if (!SetWindowPos(hwnd, -2 /* HWND_NOTOPMOST */, 0, 0, 0, 0, flags) && IsOriginalOwner(window))
+                    SetWindowPos(hwnd, -2, 0, 0, 0, 0, flags);
+            }
+        }
+
+        void RestoreMinimized()
+        {
+            // Balance even a canceled asynchronous minimize without activating on input or a popup.
+            var activate = false;
+            try { activate = !token.IsCancellationRequested && IsOriginalOwner(window) && IsIconic(hwnd) && Quiet(); }
+            finally
+            {
+                if (IsOriginalOwner(window) && !ShowWindowAsync(hwnd, activate ? 9 /* SW_RESTORE */ : 4 /* SW_SHOWNOACTIVATE */)
+                    && IsOriginalOwner(window) && !ShowWindowAsync(hwnd, 4))
+                {
+                    token.ThrowIfCancellationRequested();
+                    throw new InvalidOperationException("白银之城启动器未能还原，未点击。");
+                }
+            }
         }
 
         using var cleanup = token.Register(Restore);
         try
         {
             token.ThrowIfCancellationRequested();
+            RecoverSilverForeground(Foreground, CheckUnchanged, () => SetForegroundWindow(hwnd),
+                () => ShowWindowAsync(hwnd, 6 /* SW_MINIMIZE */), RestoreMinimized,
+                () => BringWindowToTop(hwnd), Pause, token);
             if (!OwnsButton())
             {
+                CheckUnchanged();
+                token.ThrowIfCancellationRequested();
                 var alreadyTopmost = (GetWindowLongW(hwnd, -20 /* GWL_EXSTYLE */) & 8) != 0;
                 if (!SetWindowPos(hwnd, -1 /* HWND_TOPMOST */, 0, 0, 0, 0, 3))
                     throw new InvalidOperationException("无法显示白银之城启动器，未点击。");
@@ -135,24 +170,61 @@ public static partial class OfficialLauncher
         }
     }
 
+    // The Qt launcher can remain behind a different launcher even after SetForegroundWindow.
+    // Only cycle the verified target once. Check the actual foreground, not an API return value.
+    internal static void RecoverSilverForeground(Func<bool> foreground, Action checkUnchanged,
+        Action activate, Func<bool> minimize, Action restore, Action raise, Action<int> pause, CancellationToken token)
+    {
+        bool NeedsFocus()
+        {
+            token.ThrowIfCancellationRequested();
+            if (foreground()) return false;
+            checkUnchanged();
+            token.ThrowIfCancellationRequested();
+            return !foreground();
+        }
+
+        if (!NeedsFocus()) return;
+        activate();
+        pause(400);
+        if (!NeedsFocus()) return;
+        if (!minimize()) throw new InvalidOperationException("白银之城启动器未能最小化，未点击。");
+        try { pause(500); }
+        finally { restore(); }
+        token.ThrowIfCancellationRequested();
+        pause(500);
+        if (!NeedsFocus()) return;
+        raise();
+        pause(300);
+    }
+
     internal static void ClickVerifiedSilver(SilverButton expected, Func<SilverButton?> inspectVisible,
         Action<int> pause, Action<int, int> move, Func<(int X, int Y)> cursor,
         Action down, Action up, CancellationToken token)
     {
-        void Check()
+        SilverButton Check()
         {
             token.ThrowIfCancellationRequested();
-            if (inspectVisible() != expected) throw new InvalidOperationException("白银之城按钮或窗口发生变化，未点击。");
+            var found = inspectVisible();
             token.ThrowIfCancellationRequested();
+            if (found == null || found.Window != expected.Window || found.Profile != expected.Profile)
+                throw new InvalidOperationException("白银之城按钮或窗口发生变化，未点击。");
+            return found;
         }
 
-        Check();
+        var first = Check();
         pause(530);
-        Check();
-        move(expected.Center.X, expected.Center.Y);
+        var stable = Check();
+        if (stable != first)
+        {
+            if (first != expected) throw new InvalidOperationException("白银之城开始按钮位置不稳定，未点击。");
+            pause(530);
+            if (Check() != stable) throw new InvalidOperationException("白银之城开始按钮位置不稳定，未点击。");
+        }
+        move(stable.Center.X, stable.Center.Y);
         pause(180);
-        Check();
-        if (cursor() != expected.Center) throw new InvalidOperationException("光标位置发生变化，未点击。");
+        if (Check() != stable) throw new InvalidOperationException("白银之城开始按钮已移动，未点击。");
+        if (cursor() != stable.Center) throw new InvalidOperationException("光标位置发生变化，未点击。");
         token.ThrowIfCancellationRequested();
         down();
         try { pause(90); }
@@ -171,6 +243,8 @@ public static partial class OfficialLauncher
     [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref InputInfo input);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint hwnd);
+    [DllImport("user32.dll")] private static extern bool BringWindowToTop(nint hwnd);
     [DllImport("user32.dll")] private static extern nint GetAncestor(nint hwnd, uint flags);
     [DllImport("user32.dll")] private static extern nint WindowFromPoint(System.Drawing.Point point);
     [DllImport("user32.dll")] private static extern int GetWindowLongW(nint hwnd, int index);

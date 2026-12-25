@@ -77,6 +77,72 @@ public sealed class OfficialLauncherSilverTests
         Assert.False((b with { Width = 0 }).OwnsAll((_, _) => true));
     }
 
+    [Theory]
+    [InlineData("already", "")]
+    [InlineData("activate", "activate")]
+    [InlineData("restore", "activate minimize restore")]
+    [InlineData("raise", "activate minimize restore raise")]
+    [InlineData("denied", "activate minimize restore raise")]
+    public void OnlyTheVerifiedLauncherIsRecoveredOnceBeforeTheOriginalClickChecks(string success, string sequence)
+    {
+        var button = Trace();
+        var foreground = success == "already";
+        var operations = new List<string>();
+        var presses = 0;
+        void Act(string name)
+        {
+            operations.Add(name);
+            foreground = success == name;
+        }
+        RecoverSilverForeground(() => foreground, () => { }, () => Act("activate"),
+            () => { Act("minimize"); return true; }, () => Act("restore"), () => Act("raise"),
+            _ => { }, default);
+        Assert.Equal(sequence, string.Join(" ", operations));
+        void Click() => ClickVerifiedSilver(button, () => foreground ? button : null,
+            _ => { }, (_, _) => { }, () => button.Center, () => presses++, () => { }, default);
+        if (success == "denied") Assert.Throws<InvalidOperationException>(Click);
+        else Click();
+        Assert.Equal(success == "denied" ? 0 : 1, presses);
+    }
+
+    [Theory]
+    [InlineData(1, "")]
+    [InlineData(2, "activate")]
+    [InlineData(3, "activate minimize restore")]
+    public void AChangedWindowOrPopupStopsTheNextActivation(int change, string sequence)
+    {
+        var operations = new List<string>();
+        int reads = 0;
+        Assert.Throws<InvalidOperationException>(() => RecoverSilverForeground(() => false,
+            () => { if (++reads == change) throw new InvalidOperationException("changed"); },
+            () => operations.Add("activate"), () => { operations.Add("minimize"); return true; },
+            () => operations.Add("restore"), () => operations.Add("raise"), _ => { }, default));
+        Assert.Equal(sequence, string.Join(" ", operations));
+    }
+
+    [Fact]
+    public void CancellationDuringMinimizeStillBalancesTheWindowAndDoesNotRaiseIt()
+    {
+        using var stop = new CancellationTokenSource();
+        int minimized = 0, restored = 0, raised = 0;
+        Assert.ThrowsAny<OperationCanceledException>(() => RecoverSilverForeground(() => false, () => { },
+            () => { }, () => { minimized++; return true; }, () => restored++, () => raised++, _ =>
+            {
+                if (minimized != 0) stop.Cancel();
+                stop.Token.ThrowIfCancellationRequested();
+            }, stop.Token));
+        Assert.Equal((1, 1, 0), (minimized, restored, raised));
+    }
+
+    [Fact]
+    public void AFailedMinimizeCannotRestoreOrRaiseAnotherWindow()
+    {
+        int changes = 0;
+        Assert.Throws<InvalidOperationException>(() => RecoverSilverForeground(() => false, () => { },
+            () => { }, () => false, () => changes++, () => changes++, _ => { }, default));
+        Assert.Equal(0, changes);
+    }
+
     [Fact]
     public async Task ADelayedClientNeedsOnePressAndTwoMatchingWindowChecks()
     {
@@ -100,6 +166,54 @@ public sealed class OfficialLauncherSilverTests
         Assert.Equal(1, started);
         Assert.Equal(3, inspections);
         Assert.Equal([530, 180, -1, 90, -2], events);
+    }
+
+    [Theory]
+    [InlineData(1, 3)]
+    [InlineData(2, 4)]
+    public void AStableReflowUsesOnlyTheNewCenterAfterTwoEqualObservations(int shiftedAt, int expectedReads)
+    {
+        var original = Trace();
+        var shifted = original with { X = 1260, Y = 677, Width = 129, Height = 21 };
+        int reads = 0, downs = 0, ups = 0;
+        var moves = new List<(int X, int Y)>();
+        ClickVerifiedSilver(original, () => ++reads >= shiftedAt ? shifted : original, _ => { },
+            (x, y) => moves.Add((x, y)), () => moves.Single(), () => downs++, () => ups++, default);
+        Assert.Equal((expectedReads, 1, 1), (reads, downs, ups));
+        Assert.Equal(shifted.Center, Assert.Single(moves));
+    }
+
+    [Theory]
+    [InlineData("drift")]
+    [InlineData("replaced")]
+    [InlineData("obscured")]
+    [InlineData("input")]
+    [InlineData("stop")]
+    public void ReflowCannotRetryOnContinuedMovementOrAChangedTarget(string condition)
+    {
+        var b = Trace();
+        var shifted = b with { Y = 677 };
+        int reads = 0, actions = 0;
+        using var stop = new CancellationTokenSource();
+        SilverButton? Inspect()
+        {
+            if (++reads == 1) return b;
+            if (reads == 2) return shifted;
+            if (condition == "stop") stop.Cancel();
+            return condition switch
+            {
+                "drift" => b,
+                "replaced" => shifted with { Window = b.Window with { Created = 456 } },
+                "obscured" => null,
+                "input" => throw new InvalidOperationException("input"),
+                _ => shifted
+            };
+        }
+        void Click() => ClickVerifiedSilver(b, Inspect, _ => { }, (_, _) => actions++, () => shifted.Center,
+            () => actions++, () => actions++, stop.Token);
+        if (condition == "stop") Assert.ThrowsAny<OperationCanceledException>(Click);
+        else Assert.Throws<InvalidOperationException>(Click);
+        Assert.Equal((3, 0), (reads, actions));
     }
 
     [Fact]
