@@ -106,8 +106,31 @@ public static partial class RunReportWriter
         return new(navigation, html.ToString(), accounts);
     }
 
+    private static string ScheduleLine(RunHistoryStoreService.ScheduleSnapshot? schedule)
+    {
+        var current = schedule?.Mode switch
+        {
+            RunHistoryStoreService.ScheduleMode.Off => "定时模式未开启",
+            RunHistoryStoreService.ScheduleMode.NoTimes => "无启用时段",
+            RunHistoryStoreService.ScheduleMode.NoProjects => "时段未选项目",
+            RunHistoryStoreService.ScheduleMode.Enabled => "时段已启用",
+            _ => "定时状态未知"
+        };
+        if (schedule?.Last is not { } last) return current + " · 本次启动后暂无时段记录";
+        var decision = last.Decision switch
+        {
+            ScheduleDecision.Busy => "队列忙，未派发",
+            ScheduleDecision.NoProjects => "无可用项目，未派发",
+            ScheduleDecision.SucceededToday => "助手当天已成功，未派发",
+            ScheduleDecision.Requested => "已请求派发",
+            _ => "派发结果未知"
+        };
+        return $"{current} · 本次启动后最近时段 <time datetime=\"{last.Slot:yyyy-MM-ddTHH:mm}\">{last.Slot:MM-dd HH:mm}</time> · <strong>{decision}</strong>";
+    }
+
     internal static void WriteIndex(AppPaths paths, HistoryPage page,
-        RunHistoryStoreService.TargetSnapshot[] targets, Func<bool> superseded)
+        RunHistoryStoreService.TargetSnapshot[] targets, RunHistoryStoreService.ScheduleSnapshot? schedule,
+        Func<bool> superseded)
     {
         if (superseded() || !IndexRootReady(paths)) return;
         var root = RunMonitor.ReportsRoot(paths);
@@ -119,6 +142,7 @@ public static partial class RunReportWriter
             <title>账号进度 · OK-Manager</title><style>{{Css}}{{IndexCss}}</style></head><body><main>
             <header><p class="eyebrow">OK-Manager · 本机运行报告</p><h1>账号进度</h1>
             <p class="muted">生成于 {{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}} · <a href="index.html">刷新</a></p>
+            <p class="schedule">{{ScheduleLine(schedule)}}</p>
             {{page.Navigation}}
             """);
         if (targets.Length > 0)
@@ -257,6 +281,7 @@ public static partial class RunReportWriter
         a{color:var(--good)}nav,.attempt{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
         header{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
         header h1,header p{grid-column:1;margin:0 0 5px}header nav{grid-column:2;grid-row:1/5;max-width:48vw}
+        .schedule{font-size:13px}.schedule time,.schedule strong{white-space:nowrap}
         nav{flex-wrap:nowrap;overflow:auto;padding:4px 2px}nav a{color:inherit;text-decoration:none;white-space:nowrap;padding:6px 10px;border:1px solid var(--line);border-radius:6px}
         main:has(section:target) section:not(:target),main:not(:has(section:target)) section:not(:first-of-type){display:none}
         section{scroll-margin-top:190px}details+details{border-top:1px solid var(--line)}

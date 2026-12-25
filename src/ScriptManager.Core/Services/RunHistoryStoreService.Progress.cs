@@ -2,8 +2,40 @@ using ScriptManager.Core.Models;
 
 namespace ScriptManager.Core.Services;
 
+public enum ScheduleDecision { Busy, NoProjects, SucceededToday, Requested }
+
 public sealed partial class RunHistoryStoreService
 {
+    // Only the current manager process can explain why it consumed a slot.
+    // Never infer a dispatch from LastFiredSlot, a manual run or a prior index.
+    internal enum ScheduleMode { Unknown, Off, NoTimes, NoProjects, Enabled }
+    internal sealed record ScheduleSnapshot(ScheduleMode Mode, (DateTime Slot, ScheduleDecision Decision)? Last);
+    private ScheduleSnapshot? _schedule;
+
+    public void ObserveSchedule(AppState state, (DateTime Slot, ScheduleDecision Decision)? latest = null)
+    {
+        ScheduleMode mode;
+        try
+        {
+            var start = state.QueueStartMode;
+            mode = !Enum.IsDefined(start) ? ScheduleMode.Unknown :
+                start != QueueAutoRunMode.Scheduled ? ScheduleMode.Off :
+                state.ActiveSchedule().Any() ? ScheduleMode.Enabled :
+                state.Scheduling.Groups.Any(g => g.Enabled && g.Times.Any(t => t.ActiveTimeOfDay.HasValue))
+                    ? ScheduleMode.NoProjects : ScheduleMode.NoTimes;
+        }
+        catch (Exception) { mode = ScheduleMode.Unknown; }
+
+        lock (_indexGate)
+        {
+            if (latest is { } incoming && _schedule?.Last is { } last && incoming.Slot < last.Slot) return;
+            var next = new ScheduleSnapshot(mode, latest ?? _schedule?.Last);
+            if (next == _schedule) return;
+            _schedule = next;
+            QueueIndex();
+        }
+    }
+
     // Keep the target handle, not a script id, as the key. Late receipts must not affect a retry.
     private readonly Dictionary<TargetProgress, TargetSnapshot> _targets = [];
     internal enum TargetStage { Preparing, Started, Verifying }

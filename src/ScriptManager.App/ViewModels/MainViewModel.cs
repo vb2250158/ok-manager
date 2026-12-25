@@ -379,6 +379,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             if (_disposed) return;
+            _runHistoryStore.ObserveSchedule(AppState);
             StartAutoRunMonitor();
             // A cold --run-queue owns the first dispatch. Plans are still checked every 15 seconds.
             if (_allowOnStartAutoRun) _ = EvaluateQueueTriggerAsync();
@@ -561,6 +562,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         };
         SchedulingVm.ScheduleChanged += () =>
         {
+            _runHistoryStore.ObserveSchedule(AppState);
             PowerCountdownVm.CancelIfActive();
             _ = SyncWakeTaskAsync();
         };
@@ -2809,7 +2811,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             var completed = CompletedProjects(timestamp);
             var known = ScriptsVm.Scripts.Select(x => x.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var flows = batch.BuildFlows(completed.Contains, known.Contains);
-            var skippedCompleted = flows.Count == 0 && batch.SelectProjects(_ => false).Overlaps(completed);
+            // A removed project with an old success is unavailable, not a new daily success.
+            var skippedCompleted = flows.Count == 0 && batch.BuildFlows(_ => false, known.Contains).Count > 0;
             var availability = batch.Availability(now,
                 stopped || QueueVm.IsStopping || QueueVm.IsSingleRunActive || (_appendPlans is null && QueueVm.IsQueueRunning),
                 _appendPlans is null ? ScriptsVm.Scripts.Select(x => x.RunState) : []);
@@ -2817,8 +2820,15 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             batch.MarkFired();
             if (flows.Count == 0 || availability == ScheduledAvailability.Busy)
             {
-                var reason = flows.Count > 0 ? "Sched_SkippedBusyLog" :
-                    skippedCompleted ? "Sched_SkippedDoneLog" : "Sched_SkippedEmptyLog";
+                var decision = flows.Count > 0 ? ScheduleDecision.Busy :
+                    skippedCompleted ? ScheduleDecision.SucceededToday : ScheduleDecision.NoProjects;
+                _runHistoryStore.ObserveSchedule(AppState, (batch.Slot, decision));
+                var reason = decision switch
+                {
+                    ScheduleDecision.Busy => "Sched_SkippedBusyLog",
+                    ScheduleDecision.SucceededToday => "Sched_SkippedDoneLog",
+                    _ => "Sched_SkippedEmptyLog"
+                };
                 _logHub.LogInfo("system", Loc.Format(reason, dueText), Loc.Get("Common_System"));
                 return SaveScheduleAsync();
             }
@@ -2827,6 +2837,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             var save = SaveScheduleAsync();
             _logHub.LogInfo("system", Loc.Format("Sched_TriggeredLog", dueText), Loc.Get("Common_System"));
             ReleasePreRunKeepAwake();
+            _runHistoryStore.ObserveSchedule(AppState, (batch.Slot, ScheduleDecision.Requested));
             if (_appendPlans is { } append) append(flows, batch.Slot, dueText);
             else _ = StartPlansAsync(flows, batch.Slot, dueText);
             return save;

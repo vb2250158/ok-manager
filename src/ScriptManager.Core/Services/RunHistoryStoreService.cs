@@ -246,7 +246,7 @@ public sealed partial class RunHistoryStoreService
     // Called in durable write order. Only one background writer runs, and a burst of
     // checkpoints leaves just the latest pending snapshot. No index I/O holds _ioLock.
     private readonly object _indexGate = new();
-    private sealed record IndexUpdate(List<RunHistoryEntry>? Entries, TargetSnapshot[] Targets);
+    private sealed record IndexUpdate(List<RunHistoryEntry>? Entries, TargetSnapshot[] Targets, ScheduleSnapshot? Schedule);
     private IndexUpdate? _pendingIndex;
     private RunReportWriter.HistoryPage? _historyPage;
     private Task? _indexWriter;
@@ -256,7 +256,7 @@ public sealed partial class RunHistoryStoreService
     {
         lock (_indexGate)
         {
-            _pendingIndex = new(entries ?? _pendingIndex?.Entries, [.. _targets.Values]);
+            _pendingIndex = new(entries ?? _pendingIndex?.Entries, [.. _targets.Values], _schedule);
             _indexWriter ??= Task.Run(WritePendingIndex);
         }
     }
@@ -287,7 +287,7 @@ public sealed partial class RunHistoryStoreService
                         () => Volatile.Read(ref _pendingIndex)?.Entries != null);
                 }
                 if (_historyPage != null)
-                    RunReportWriter.WriteIndex(_paths, _historyPage, snapshot.Targets,
+                    RunReportWriter.WriteIndex(_paths, _historyPage, snapshot.Targets, snapshot.Schedule,
                         () => Volatile.Read(ref _pendingIndex) != null);
             }
             catch (Exception ex)

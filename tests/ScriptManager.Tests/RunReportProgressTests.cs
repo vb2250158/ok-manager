@@ -297,4 +297,134 @@ public sealed class RunReportProgressTests : IAsyncLifetime
         Assert.Equal(1, (await result.WaitAsync(timeout.Token)).ExitCode);
         Assert.Equal(hasTime, (await Read()).Contains("助手已启动"));
     }
+
+    private static AppState TimedState() => new()
+    {
+        QueueAutoRunMode = QueueAutoRunMode.Scheduled,
+        LastAutoQueueRunLogicalDate = "2026-12-25",
+        Scheduling = new()
+        {
+            Groups = [new()
+            {
+                Name = "private-plan", Mode = PlanMode.Timeline, Times = [new()
+                {
+                    Time = "05:00", LastFiredSlot = "2026-12-25T05:00",
+                    Tasks = new PlanTasks { Projects = { ["private-id"] = "private-task" } }
+                }]
+            }]
+        }
+    };
+
+    [Fact]
+    public async Task TimedModeDoesNotInferDispatchFromClockEditsOrOtherStartupModes()
+    {
+        var state = TimedState();
+        var time = state.Scheduling.Groups[0].Times[0];
+        foreach (var mode in new[] { QueueAutoRunMode.Never, QueueAutoRunMode.ImmediateOnStart })
+        {
+            state.QueueAutoRunMode = mode;
+            _store.ObserveSchedule(state);
+            Assert.Contains("定时模式未开启", await Read());
+        }
+        state.QueueAutoRunMode = QueueAutoRunMode.Scheduled;
+        time.Enabled = false;
+        _store.ObserveSchedule(state);
+        Assert.Contains("无启用时段", await Read());
+        time.Enabled = true;
+        time.Tasks.Projects.Clear();
+        _store.ObserveSchedule(state);
+        Assert.Contains("时段未选项目", await Read());
+        time.Tasks.Projects.Add("private-id", "private-task");
+        _store.ObserveSchedule(state);
+        var html = await Read();
+        Assert.Contains("时段已启用", html);
+        Assert.Contains("本次启动后暂无时段记录", html);
+        foreach (var key in new[] { "private-", "2026-12-25T05:00", "未派发", "已请求派发", "助手已启动" })
+            Assert.DoesNotContain(key, html);
+        state.Scheduling = null!;
+        _store.ObserveSchedule(state);
+        Assert.Contains("定时状态未知", await Read());
+        Assert.False(File.Exists(_store.HistoryFilePath));
+    }
+
+    [Theory]
+    [InlineData(ScheduleDecision.Busy, "队列忙，未派发")]
+    [InlineData(ScheduleDecision.NoProjects, "无可用项目，未派发")]
+    [InlineData(ScheduleDecision.SucceededToday, "助手当天已成功，未派发")]
+    [InlineData(ScheduleDecision.Requested, "已请求派发")]
+    public async Task ADispatchDecisionIsNotAReceiptAndDoesNotOutliveTheProcess(ScheduleDecision decision, string label)
+    {
+        var state = TimedState();
+        var slot = new DateTime(2026, 12, 25, 5, 0, 0);
+        _store.ObserveSchedule(state, (slot, decision));
+        var html = await Read();
+        Assert.Contains("本次启动后最近时段", html);
+        Assert.Contains("2026-12-25T05:00", html);
+        Assert.Contains(label, html);
+        foreach (var key in new[] { "private-", "助手已启动", "曾核实已领", "生成时正在进行" })
+            Assert.DoesNotContain(key, html);
+
+        using (var manual = _store.BeginTarget("demo", "手动项目", _when))
+        {
+            manual.Observe(new ScriptManifest { Id = "demo" }, Scope(null)).AssistantStarted!(_when);
+            html = await Read();
+            Assert.Contains(label, html);
+            Assert.Contains("助手已启动", html);
+            Assert.Single(html.Split("助手已启动").Skip(1));
+        }
+        state.QueueAutoRunMode = QueueAutoRunMode.Never;
+        _store.ObserveSchedule(state);
+        html = await Read();
+        Assert.Contains("定时模式未开启", html);
+        Assert.Contains(label, html);
+        Assert.DoesNotContain("助手已启动", html);
+        var fresh = new RunHistoryStoreService(_paths);
+        fresh.PruneExpired();
+        fresh.ObserveSchedule(state);
+        await fresh.IndexReady;
+        html = File.ReadAllText(Index);
+        Assert.Contains("本次启动后暂无时段记录", html);
+        Assert.DoesNotContain(label, html);
+        Assert.False(File.Exists(_store.HistoryFilePath));
+    }
+
+    [Fact]
+    public async Task LateSlotAndHistoryRefreshCannotReplaceANewerDecision()
+    {
+        var state = TimedState();
+        var slot = new DateTime(2026, 12, 25, 5, 0, 0);
+        await _store.AddAsync(new RunHistoryEntry
+        {
+            StartedAt = _when, EndedAt = _when,
+            Items = [new() { ScriptId = "demo", ScriptName = "较早记录", StartedAt = _when, EndedAt = _when }]
+        });
+        await Task.WhenAll(Enumerable.Range(0, 40).Select(i => Task.Run(() =>
+            _store.ObserveSchedule(state, (slot.AddMinutes(-i), i == 0 ? ScheduleDecision.Busy : ScheduleDecision.Requested)))));
+        await _store.CleanAsync(ReportRange.All, _when);
+        _store.ObserveSchedule(state, (slot.AddMinutes(-1), ScheduleDecision.Requested));
+        var html = await Read();
+        Assert.Contains("队列忙，未派发", html);
+        Assert.Contains("2026-12-25T05:00", html);
+        foreach (var key in new[] { "已请求派发", "较早记录", "private-" }) Assert.DoesNotContain(key, html);
+        Assert.Empty(_store.Load());
+    }
+
+    [Fact]
+    public async Task LockedSchedulePageKeepsPriorSnapshotUntilNextProgressEvent()
+    {
+        var state = TimedState();
+        _store.ObserveSchedule(state);
+        var old = await Read();
+        using (File.Open(Index, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            _store.ObserveSchedule(state, (new DateTime(2026, 12, 25, 5, 0, 0), ScheduleDecision.Requested));
+            Assert.Equal(old, await Read());
+        }
+        using var manual = _store.BeginTarget("demo", "普通任务", _when);
+        var html = await Read();
+        Assert.Contains("已请求派发", html);
+        Assert.Contains("准备中", html);
+        Assert.DoesNotContain("助手已启动", html);
+        Assert.False(File.Exists(_store.HistoryFilePath));
+    }
 }
