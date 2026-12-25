@@ -60,6 +60,7 @@ public static class ProcessRunner
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             process.Start();
         }
         catch (System.ComponentModel.Win32Exception ex)

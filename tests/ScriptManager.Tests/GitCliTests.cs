@@ -7,6 +7,14 @@ public sealed class GitCliTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "GitCliTests_" + Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public async Task CancelledCheckDoesNotStartGit()
+    {
+        // Even a missing checkout must not be opened once the queue has stopped.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            GitCli.RunAsync(_root, ["--version"], new CancellationToken(canceled: true)));
+    }
+
+    [Fact]
     public void IsOnPath_FindsGitExeOrCmd()
     {
         var withExe = Path.Combine(_root, "exe");

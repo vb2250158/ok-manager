@@ -67,7 +67,8 @@ public sealed partial class PyAppifyUpdateService
                 await UpdateWithPyAppifyAsync(manifest.Id, app, release.TagName, progress, ct, path).ConfigureAwait(false);
                 return;
             }
-            catch (Exception) when (download.IsIncremental && !ct.IsCancellationRequested && app.ReadInstalledVersion() == current)
+            catch (Exception ex) when (download.IsIncremental && ex is not QueueDownloadStalledException &&
+                !ct.IsCancellationRequested && app.ReadInstalledVersion() == current)
             {
                 _logs.LogWarning(manifest.Id, "增量更新失败，改为下载完整更新包。", "pyappify");
                 current = null;

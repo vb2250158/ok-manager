@@ -7,6 +7,9 @@ using SharpCompress.Common;
 
 namespace ScriptManager.Core.Services;
 
+public sealed class QueueDownloadStalledException()
+    : TimeoutException("队列更新下载连续 120 秒未收到数据。");
+
 public sealed class InstallerService : IDisposable
 {
     private readonly AppPaths _paths;
@@ -45,6 +48,39 @@ public sealed class InstallerService : IDisposable
             };
             _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("OK-Manager", "1.0"));
             _ownsHttpClient = true;
+        }
+    }
+
+    // A queue wrapper borrows the existing client. Manual downloads keep their own lifetime.
+    private TimeProvider? QueueClock { get; init; }
+    public InstallerService ForQueueDownloads() => ForQueueDownloads(TimeProvider.System);
+    internal InstallerService ForQueueDownloads(TimeProvider clock) =>
+        new(_paths, _logs, _http) { QueueClock = clock };
+
+    private async ValueTask<T> ReadNetworkAsync<T>(Func<CancellationToken, ValueTask<T>> read, CancellationToken stop)
+    {
+        if (QueueClock is null) return await read(stop).ConfigureAwait(false);
+
+        stop.ThrowIfCancellationRequested();
+        // Give each network read a fresh idle window. Never abandon a read in flight or
+        // include disk writes, verification, installation or rollback in its deadline.
+        using var idle = new CancellationTokenSource(TimeSpan.FromMinutes(2), QueueClock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop, idle.Token);
+        try
+        {
+            var result = await read(linked.Token).ConfigureAwait(false);
+            if (linked.IsCancellationRequested)
+            {
+                // A handler may return headers after cancellation, before the caller owns the response.
+                if (result is HttpResponseMessage response) response.Dispose();
+                linked.Token.ThrowIfCancellationRequested();
+            }
+            return result;
+        }
+        catch (Exception) when (idle.IsCancellationRequested)
+        {
+            stop.ThrowIfCancellationRequested();
+            throw new QueueDownloadStalledException();
         }
     }
 
@@ -335,8 +371,8 @@ public sealed class InstallerService : IDisposable
     {
         // Report before waiting for headers so even a stalled connection can be detected.
         progress?.Report(new InstallProgressReport("下载中", 0, TotalBytes: expectedSize, IsDownloading: true));
-        using var response = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
+        using var response = await ReadNetworkAsync<HttpResponseMessage>(
+            ct => new(_http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)), cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
 
         var totalBytes = response.Content.Headers.ContentLength ?? expectedSize;
@@ -346,7 +382,8 @@ public sealed class InstallerService : IDisposable
 
         try
         {
-            await using (var sourceStream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
+            await using (var sourceStream = await ReadNetworkAsync<Stream>(
+                ct => new(response.Content.ReadAsStreamAsync(ct)), cancellationToken).ConfigureAwait(false))
             await using (var targetStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
             {
                 var buffer = new byte[81920];
@@ -354,7 +391,8 @@ public sealed class InstallerService : IDisposable
                 int read;
                 var lastReported = DateTimeOffset.MinValue;
 
-                while ((read = await sourceStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+                Func<CancellationToken, ValueTask<int>> readChunk = ct => sourceStream.ReadAsync(buffer, ct);
+                while ((read = await ReadNetworkAsync(readChunk, cancellationToken).ConfigureAwait(false)) > 0)
                 {
                     await targetStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
                     totalRead += read;

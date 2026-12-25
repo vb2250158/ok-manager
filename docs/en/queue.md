@@ -58,6 +58,8 @@ If a selected task becomes unavailable, OK-Manager keeps your selection and asks
 
 ### Run timeout
 
+When automatic updates before a queue run are enabled, the version check and the wait for download response headers each get two minutes. The manager requests cancellation if either times out or a download stalls for two minutes. Large downloads can continue while data keeps arriving. If the check fails, the manager ignores earlier update offers. Once cleanup finishes, installed projects can run their current version. Stopping the queue still cancels the run.
+
 Click the down arrow beside **Run task** and choose a timeout on the left (1 hour by default, from 15 minutes up to 12 hours or no timeout). On timeout the project's process tree is terminated, the project is marked failed and skipped, and the queue moves on, so one stuck project cannot block the rest.
 
 ## Task plans
