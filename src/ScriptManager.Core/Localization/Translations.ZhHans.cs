@@ -663,6 +663,11 @@ internal static partial class Translations
         ["Main_StartedInMode"] = "已启动「{0}」（{1}）。",
         ["Main_ManuallyStopped"] = "已手动停止。",
         ["Main_ErrorFmt"] = "错误: {0}",
+        ["Handoff_AlreadyForeground"] = "游戏窗口已在前台。",
+        ["Handoff_LeftAlone"] = "保留当前前台窗口，由助手检查游戏是否就绪。",
+        ["Handoff_Activated"] = "已将游戏切换到前台。",
+        ["Handoff_NotConfirmed"] = "未确认游戏已切换到前台，由助手检查游戏是否就绪。",
+        ["Handoff_ClientChanged"] = "原游戏窗口已退出或发生变化，助手未启动。",
         ["Main_ExitedWithCode"] = "已退出（退出码 {0}）。",
         ["Main_StoppingProcessTree"] = "正在结束进程树...",
         ["Main_QueueAllAlreadyDone"] = "队列中的所有项目均已完成，无需重复执行。",

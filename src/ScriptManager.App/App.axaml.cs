@@ -73,6 +73,7 @@ public partial class App : Application
             desktop.ShutdownRequested += (_, _) =>
             {
                 _isExiting = true;
+                mainVm.SetManagerWindow(0);
                 SingleInstance?.StopListening();
                 Loc.LanguageChanged -= OnLanguageChanged;
                 DisposeTrayIcon();
@@ -112,6 +113,7 @@ public partial class App : Application
             var initialized = false;
             mainWindow.Opened += async (_, _) =>
             {
+                mainVm.SetManagerWindow(mainWindow.TryGetPlatformHandle()?.Handle ?? 0);
                 if (initialized) return;
                 initialized = true;
                 StartupTrace.Mark("window-opened");

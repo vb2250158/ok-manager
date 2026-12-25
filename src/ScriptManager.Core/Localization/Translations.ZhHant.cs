@@ -663,6 +663,11 @@ internal static partial class Translations
         ["Main_StartedInMode"] = "已啟動「{0}」（{1}）。",
         ["Main_ManuallyStopped"] = "已手動停止。",
         ["Main_ErrorFmt"] = "錯誤: {0}",
+        ["Handoff_AlreadyForeground"] = "遊戲視窗已在前景。",
+        ["Handoff_LeftAlone"] = "保留目前的前景視窗，由助手檢查遊戲是否就緒。",
+        ["Handoff_Activated"] = "已將遊戲切換至前景。",
+        ["Handoff_NotConfirmed"] = "未確認遊戲已切換至前景，由助手檢查遊戲是否就緒。",
+        ["Handoff_ClientChanged"] = "原遊戲視窗已結束或發生變化，助手未啟動。",
         ["Main_ExitedWithCode"] = "已結束（結束碼 {0}）。",
         ["Main_StoppingProcessTree"] = "正在結束處理程序樹...",
         ["Main_QueueAllAlreadyDone"] = "佇列中的所有專案均已完成，無需重複執行。",

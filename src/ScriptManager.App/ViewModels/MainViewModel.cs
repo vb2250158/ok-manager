@@ -2080,6 +2080,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     /// <summary>Set by the main window: shows the always-on-top power countdown.</summary>
     public Action<PowerCountdownViewModel>? ShowPowerCountdownHandler { get; set; }
 
+    internal void SetManagerWindow(nint handle) => _mainRunner.SetManagerWindow(handle);
+
     /// <summary>Set by the application host: exits the app cleanly without a confirmation dialog.</summary>
     public Action? RequestExitHandler { get; set; }
 

@@ -12,7 +12,7 @@ public sealed record OfficialLauncherProfile(
     string StartButton = "开始游戏", string UpdateButton = "更新", int TimeoutSeconds = 180,
     string? HelperPath = null, string[]? HelperArguments = null, string? HelperWorkingDirectory = null,
     bool CloseStartedClient = false, string? UiLauncherSha256 = null, string? StartupUpdateProbeSha256 = null,
-    bool MatchHoyoButtonPair = false, string? WeGameEntrySha256 = null);
+    bool MatchHoyoButtonPair = false, string? WeGameEntrySha256 = null, bool HandoffForeground = false);
 
 public static partial class OfficialLauncher
 {

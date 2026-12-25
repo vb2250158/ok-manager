@@ -13,7 +13,11 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
     private readonly IWindowCapturer? _capturer;
     private readonly ConcurrentDictionary<string, ActiveProcess> _active = new(StringComparer.OrdinalIgnoreCase);
 
+    private nint _managerWindow;
+
     public ExecutionSessionMode SessionMode => ExecutionSessionMode.MainDesktop;
+
+    public void SetManagerWindow(nint handle) => Volatile.Write(ref _managerWindow, handle);
 
     public MainDesktopScriptRunner(AppPaths paths, LogHubService logs, IProcessJobFactory jobFactory, IWindowCapturer? capturer = null)
     {
@@ -100,6 +104,12 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
 
             var close = await OfficialLauncher.PrepareHelperAsync(manifest.Id, launch.OfficialLauncher, psi, active.Cts.Token)
                 .ConfigureAwait(false);
+            if (launch.OfficialLauncher is { HandoffForeground: true } profile)
+            {
+                var outcome = await OfficialLauncher.HandoffAsync(profile, CaptureWindowIdentity.FromHelper(psi),
+                    () => Volatile.Read(ref _managerWindow), active.Cts.Token).ConfigureAwait(false);
+                _logs.LogInfo(manifest.Id, Localization.Loc.Get($"Handoff_{outcome}"), "Runner");
+            }
             var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
             active.Process = process;
 

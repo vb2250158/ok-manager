@@ -663,6 +663,11 @@ internal static partial class Translations
         ["Main_StartedInMode"] = "Started \"{0}\" ({1}).",
         ["Main_ManuallyStopped"] = "Stopped manually.",
         ["Main_ErrorFmt"] = "Error: {0}",
+        ["Handoff_AlreadyForeground"] = "The game is already in the foreground.",
+        ["Handoff_LeftAlone"] = "Foreground left unchanged. The helper will check whether the game is ready.",
+        ["Handoff_Activated"] = "The game is now in the foreground.",
+        ["Handoff_NotConfirmed"] = "Could not confirm foreground activation. The helper will check whether the game is ready.",
+        ["Handoff_ClientChanged"] = "The original game window closed or changed. The helper did not start.",
         ["Main_ExitedWithCode"] = "Exited (exit code {0}).",
         ["Main_StoppingProcessTree"] = "Stopping process tree...",
         ["Main_QueueAllAlreadyDone"] = "All queued projects have already completed.",
