@@ -228,6 +228,14 @@ public sealed partial class WindowCapturer : IWindowCapturer
     private static void SaveJpeg(Bitmap bitmap, string path)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        WriteJpeg(bitmap, path, null);
+    }
+
+    /// <summary>Encode a client bitmap with the capture settings, leaving the caller's stream open.</summary>
+    public static void EncodeClientJpeg(Bitmap bitmap, Stream destination) => WriteJpeg(bitmap, null, destination);
+
+    private static void WriteJpeg(Bitmap bitmap, string? path, Stream? destination)
+    {
         var scale = Math.Min(1.0, (double)MaxImageWidth / bitmap.Width);
         using var output = scale < 1.0
             ? new Bitmap(bitmap, new Size((int)(bitmap.Width * scale), (int)(bitmap.Height * scale)))
@@ -235,13 +243,15 @@ public sealed partial class WindowCapturer : IWindowCapturer
 
         if (JpegCodec is null)
         {
-            output.Save(path, ImageFormat.Jpeg);
+            if (path is not null) output.Save(path, ImageFormat.Jpeg);
+            else output.Save(destination!, ImageFormat.Jpeg);
             return;
         }
 
         using var parameters = new EncoderParameters(1);
         parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, JpegQuality);
-        output.Save(path, JpegCodec, parameters);
+        if (path is not null) output.Save(path, JpegCodec, parameters);
+        else output.Save(destination!, JpegCodec, parameters);
     }
 
     private static string GetTitle(IntPtr hwnd)

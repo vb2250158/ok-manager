@@ -15,6 +15,7 @@ internal sealed class DailyClaimTemplates
     private readonly List<Patch> _identity = [], _panel = [], _claimed = [], _pending = [];
     private ClaimIdentityReference[][]? _choices;
     private Size _size;
+    internal Size FrameSize => _size;
     public HashSet<string> SourceHashes { get; } = new(StringComparer.Ordinal);
 
     public static DailyClaimTemplates? Load(string root, DailyClaimProfile profile, ClaimBinding? binding,

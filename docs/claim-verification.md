@@ -77,7 +77,7 @@ dotnet test tests/ScriptManager.Tests/ScriptManager.Tests.csproj --filter FullyQ
 
 ### 按清单复验多款游戏
 
-把清单、角色配置和独立测试帧放在仓库外的私有目录。清单是 JSON 数组，每组固定一款游戏、一个目标和一个已启用的账号。以下示例用同一角色的待领和已领帧。
+把清单、角色配置和独立测试帧放在仓库外的私有目录。清单是 JSON 数组，每组固定一款游戏、一个目标和一个已启用的账号。以下示例用同一角色的待领报告图和已领客户区原图。
 
 ```json
 [
@@ -88,19 +88,24 @@ dotnet test tests/ScriptManager.Tests/ScriptManager.Tests.csproj --filter FullyQ
     "AccountKey": "<已核实的私有绑定键>",
     "Frames": [
       {"File":"frames/before.jpg","Expect":{"PanelMatched":true,"IdentityMatched":true,"ClaimedMatched":false,"PendingMatched":true}},
-      {"File":"frames/after.jpg","Expect":{"PanelMatched":true,"IdentityMatched":true,"ClaimedMatched":true,"PendingMatched":false}}
+      {"File":"frames/after.png","Input":"client-png","Expect":{"PanelMatched":true,"IdentityMatched":true,"ClaimedMatched":true,"PendingMatched":false}}
     ]
   }
 ]
 ```
 
-`Root` 和 `File` 都相对于清单目录。示例从 `sample-build/custom/claim-profiles/sample.json` 读取规则。配置就在清单所在目录下时用 `"Root":"."`。样本限本地目录内的 `.png`、`.jpg` 和 `.jpeg` 文件名后缀，禁用上级路径、网络盘和目录联接。仅三月七另填 `"NativeKey":"current"` 或指定的单账号键。批量模式拒绝匿名绑定。
+`Root` 和 `File` 都相对于清单目录。示例从 `sample-build/custom/claim-profiles/sample.json` 读取规则。配置就在清单所在目录下时用 `"Root":"."`。样本限本地目录内的 PNG 或 JPEG，文件后缀须匹配实际格式。禁用上级路径、网络盘和目录联接。仅三月七另填 `"NativeKey":"current"` 或指定的单账号键。批量模式拒绝匿名绑定。
+
+- 省略 `Input` 或填 `"report"` 时直接检查报告图，不再压缩。已经保存的报告应使用此模式。
+- `"Input":"client-png"` 只接受完整客户区原始 PNG。按物理像素读入，在内存中复用采集器的等比缩小和 JPEG 编码，宽度上限 1280，不放大，质量 72。不要传入带边框的窗口图、截取的局部或改名的 JPEG。
+
+两种模式都要求最终像素尺寸与模板完全一致。采集器将 3440×1440 缩成 1280×535。传入错误尺寸会报 `size-mismatch`，即使预期为四项未命中也不会通过。原始文件或转换后的 JPEG 命中模板文件摘要会报 `reference-frame`。从裁片拼成校准图时，可在组内的 `CalibrationSourceSha256` 数组中列出校准原图的 SHA-256（每项 64 个十六进制字符），两种摘要都会与此表比对。摘要只能识别字节一致的文件，请另选独立帧。
 
 ```powershell
 dotnet run --file tools/inspect-claim-frames.cs -- --manifest "<私有目录>\cases.local.json"
 pwsh -NoProfile -File tools/test-inspect-claim-frames.ps1
 ```
 
-第一条命令按清单顺序复验。SDK 已构建该工具且源码未变时，可在 `run` 后加 `--no-build` 离线重复运行。第二条用合成图自测工具。每帧的四个布尔值都要明确填写。面板不匹配时四项都为 `false`。与校准文件字节相同的图即使改名也会失败，裁切或重新编码校准图也不能当独立样本。
+第一条命令按清单顺序复验。SDK 已构建该工具且源码未变时，可在 `run` 后加 `--no-build` 离线重复运行。第二条用合成图自测工具。每帧的四个布尔值都要明确填写。尺寸正确但面板不匹配时四项都为 `false`。
 
 错误行只给出从 1 开始的组号和帧号、错误类别以及可用的观察值。缺少角色配置文件或账号键不符时跳过该组，缺帧时继续下一帧，最后汇总实际检查的帧数和失败数。退出码 `0` 表示所有观察符合预期，`1` 表示有组或帧失败，`2` 表示清单无法读取、为空或格式无效。通过回归不写入领取记录。

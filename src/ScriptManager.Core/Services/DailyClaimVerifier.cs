@@ -61,17 +61,42 @@ public static class DailyClaimVerifier
         return Guid.TryParseExact(binding.AccountKey, "N", out var alias) && alias != Guid.Empty ? binding : null;
     }
 
+    private static DailyClaimTemplates? LoadFrameTemplates(AppPaths paths, string scriptId, string targetKey,
+        string? march7thAccountKey, string? accountKey)
+    {
+        var profile = Load(paths, scriptId);
+        bool unbound = targetKey == "-" && march7thAccountKey is null;
+        var binding = unbound ? null : Binding(profile, targetKey, march7thAccountKey);
+        if (profile is null || !unbound && binding is null ||
+            accountKey is not null && binding?.AccountKey != accountKey) return null;
+        return DailyClaimTemplates.Load(ProfileRoot(paths), profile, binding, null);
+    }
+
+    /// <summary>One bound set of templates for offline inspection, with no access to run history.</summary>
+    public sealed class ReplayProfile
+    {
+        private readonly DailyClaimTemplates _templates;
+        internal ReplayProfile(DailyClaimTemplates templates) => _templates = templates;
+        public Size FrameSize => _templates.FrameSize;
+        public bool IsReferenceFrame(string sha256) => _templates.SourceHashes.Contains(sha256.ToLowerInvariant());
+        public DailyFrameObservation Observe(Bitmap frame) => _templates.Observe(frame);
+    }
+
+    public static ReplayProfile? OpenReplayProfile(AppPaths paths, string scriptId, string targetKey,
+        string? march7thAccountKey, string accountKey)
+    {
+        if (string.IsNullOrEmpty(accountKey) || targetKey == "-") return null;
+        var templates = LoadFrameTemplates(paths, scriptId, targetKey, march7thAccountKey, accountKey);
+        return templates is null ? null : new ReplayProfile(templates);
+    }
+
     /// <summary>Pure template inspection for local replay QA. Never writes history or declares a reward.</summary>
     public static DailyFrameObservation? InspectFrame(AppPaths paths, string scriptId, string targetKey,
         string? march7thAccountKey, string frameFile)
     {
         try
         {
-            var profile = Load(paths, scriptId);
-            bool unbound = targetKey == "-" && march7thAccountKey is null;
-            var binding = unbound ? null : Binding(profile, targetKey, march7thAccountKey);
-            if (profile is null || !unbound && binding is null) return null;
-            var templates = DailyClaimTemplates.Load(ProfileRoot(paths), profile, binding, null);
+            var templates = LoadFrameTemplates(paths, scriptId, targetKey, march7thAccountKey, null);
             if (templates is null) return null;
             using var stream = File.OpenRead(frameFile);
             if (stream.Length is 0 or > 32 * 1024 * 1024) return null;
