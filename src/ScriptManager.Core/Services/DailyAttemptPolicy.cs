@@ -45,6 +45,36 @@ public static class DailyAttemptPolicy
         return false;
     }
 
+    // A later target can take the queue across reset while its evidence is being checked.
+    // Keep skips provisional until every decision is in. Never re-read a replay to finalize a skip.
+    public static async Task<(List<ExecutionTarget> Remaining, List<ExecutionTarget> Skipped)> FilterTargetsAsync(
+        IReadOnlyList<ExecutionTarget> targets,
+        Func<ExecutionTarget, DateTimeOffset, DailyAttemptScope> resolve,
+        Func<DailyAttemptScope, DateTimeOffset, Task<bool>> shouldSkip, TimeProvider? clock = null)
+    {
+        clock ??= TimeProvider.System;
+        var matches = new DailyAttemptScope?[targets.Count];
+        for (var i = 0; i < targets.Count; i++)
+        {
+            var now = clock.GetLocalNow();
+            var scope = resolve(targets[i], now);
+            if (await shouldSkip(scope, now)) matches[i] = scope;
+        }
+
+        var remaining = new List<ExecutionTarget>();
+        var skipped = new List<ExecutionTarget>();
+        var finalTime = clock.GetLocalNow();
+        for (var i = 0; i < targets.Count; i++)
+        {
+            var target = targets[i];
+            if (matches[i] is { } match && resolve(target, finalTime) == match)
+                skipped.Add(target);
+            else
+                remaining.Add(target);
+        }
+        return (remaining, skipped);
+    }
+
     /// <summary>The official launcher may spend minutes updating across the game reset.
     /// Keep the original row time for report identity and date the attempt by the process receipt.</summary>
     public static DailyAttemptScope? RecordReceipt(RunHistoryItem item, DailyAttemptScope? requested,

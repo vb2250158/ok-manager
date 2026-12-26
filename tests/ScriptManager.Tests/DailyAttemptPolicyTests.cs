@@ -24,6 +24,84 @@ public sealed class DailyAttemptPolicyTests
         });
     }
 
+    private sealed class FilterClock(DateTimeOffset at) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = at;
+        public override DateTimeOffset GetUtcNow() => Now.ToUniversalTime();
+    }
+
+    [Theory]
+    [InlineData("during-second", "AB", "AB")]
+    [InlineData("during-first", "AB", "AB")]
+    [InlineData("rebind-first", "A", "A")]
+    [InlineData("split-day", "A", "A")]
+    [InlineData("both-new", "", "")]
+    [InlineData("both-old", "AB", "AB")]
+    [InlineData("invalid-first", "A", "A")]
+    [InlineData("unclaimed-first", "A", "")]
+    public async Task ExplicitFiltersUseOneFinalScopeCheckInTargetOrder(string scenario, string done, string ran)
+    {
+        var reset = Now.AddMinutes(15); // 05:00 local
+        var other = ExecutionTarget.Emulator(new EmulatorInstanceInfo("mumu", EmulatorType.MuMu,
+            "MuMu", "", "1", "B", EmulatorInstanceStatus.Offline, ""));
+        ExecutionTarget[] targets = [Target, other];
+        var start = reset.AddMinutes(-5);
+        var attempt = new QueueAttempt(start, targets.Length);
+        var roles = new[] { "first", "second" };
+        DailyAttemptScope Resolve(ExecutionTarget target, DateTimeOffset at) =>
+            new(Scope.ScriptId, Scope.TaskName, QueueAttempt.KeyFor(target), roles[target == Target ? 0 : 1],
+                DailyResetSchedule.GetLogicalDate(at, 5), 5);
+
+        var history = new List<RunHistoryItem>();
+        foreach (var target in targets)
+        {
+            var old = scenario is "during-second" or "during-first" or "both-old" ||
+                target == Target && scenario == "split-day";
+            var started = reset.AddMinutes(old ? -2 : 1);
+            var item = attempt.Record(target, new RunHistoryItem
+            {
+                ScriptId = Scope.ScriptId, TaskName = Scope.TaskName,
+                StartedAt = start, EndedAt = started.AddSeconds(10), Status = RunHistoryItemStatus.Succeeded,
+                ExitCode = 0, ReportId = Guid.NewGuid(), ReportPath = "report.html"
+            });
+            var result = new ScriptRunResult(Scope.ScriptId, 0, false)
+            {
+                AssistantStartedAt = target == Target && scenario == "invalid-first" ? start.AddSeconds(-1) : started
+            };
+            DailyAttemptPolicy.RecordReceipt(item, Resolve(target, start), result, history, []);
+            history.Add(item);
+        }
+
+        foreach (var reverse in new[] { false, true })
+        foreach (var options in new[] { new QueueRunOptions(SkipIfDone: true), new(1), new() })
+        {
+            var clock = new FilterClock(reset.AddSeconds(scenario is "during-second" or "during-first" ? -1 : 120));
+            roles[0] = "first";
+            var checks = 0;
+            var verified = new List<RunHistoryItem>();
+            var selected = await DailyAttemptPolicy.FilterTargetsAsync(targets, Resolve, (scope, now) =>
+            {
+                var skip = DailyAttemptPolicy.ShouldSkip(options, scope, reverse ? history.AsEnumerable().Reverse() : history,
+                    [], now, item =>
+                    {
+                        verified.Add(item);
+                        return item == history[0] && scenario == "unclaimed-first" ? new(false, false, "pending") : Confirm(item);
+                    });
+                checks++;
+                if (checks == 2 && scenario == "rebind-first") roles[0] = "replacement";
+                if ((checks == 2 && scenario == "during-second") || (checks == 1 && scenario == "during-first"))
+                    clock.Now = reset.AddSeconds(1);
+                return Task.FromResult(skip);
+            }, clock);
+
+            var expected = !options.Filtered ? "AB" : options.SkipIfDone ? done : ran;
+            Assert.Equal(targets.Where(t => expected.Contains(t == Target ? 'A' : 'B')), selected.Remaining);
+            Assert.Equal(targets.Where(t => !expected.Contains(t == Target ? 'A' : 'B')), selected.Skipped);
+            Assert.Equal(2, checks);
+            Assert.Equal(verified.Count, verified.Distinct().Count());
+        }
+    }
+
     [Fact]
     public void DispatchCountIsIndependentOfExitCodeAndDeduplicatesPendingAndSavedRows()
     {

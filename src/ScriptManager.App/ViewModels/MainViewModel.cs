@@ -1413,24 +1413,17 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 var selectedCount = targets.Count;
                 if (options is { Filtered: true })
                 {
-                    var remainingTargets = new List<ExecutionTarget>();
-                    foreach (var target in targets)
+                    var filtered = await DailyAttemptPolicy.FilterTargetsAsync(targets, ScopeFor, (scope, now) =>
                     {
-                        var now = DateTimeOffset.Now;
-                        var scope = ScopeFor(target, now);
                         var history = AttemptHistory().ToArray(); // Do not enumerate live UI lists off-thread.
                         var cleared = AppState.ClearedAttempts;
-                        var skip = await Task.Run(() => DailyAttemptPolicy.ShouldSkip(
+                        return Task.Run(() => DailyAttemptPolicy.ShouldSkip(
                             options, scope, history, cleared, now, item => VerifyClaim(item, scope)));
-                        if (!skip || ScopeFor(target, DateTimeOffset.Now) != scope)
-                        {
-                            remainingTargets.Add(target);
-                            continue;
-                        }
-                        skippedTargets++;
+                    });
+                    skippedTargets += filtered.Skipped.Count;
+                    foreach (var target in filtered.Skipped)
                         _logHub.LogInfo(script.Id, Loc.Format("Main_QueueFilteredTarget", target.ShortDisplayName), "队列");
-                    }
-                    targets = remainingTargets;
+                    targets = filtered.Remaining;
                     if (targets.Count == 0)
                     {
                         script.QueueStatus = null;
