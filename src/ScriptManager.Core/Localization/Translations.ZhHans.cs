@@ -702,6 +702,10 @@ internal static partial class Translations
         ["Main_ChildRepairDone"] = "子会话环境修复完成。",
         ["Main_ChildConnecting"] = "正在连接本地回环 RDP 子会话并启动代理...",
         ["Main_ChildConnected"] = "子会话已连接，运行代理已就绪。",
+        ["NTE_Client"] = "已点击「开始游戏」，但未等到异环游戏窗口。",
+        ["NTE_Changed"] = "未能确认异环的「开始游戏」按钮可安全点击。",
+        ["NTE_Version"] = "异环启动器文件指纹不符，请核对官方版本并更新绑定。",
+        ["NTE_TimeoutFmt"] = "{0}本次启动超时，已跳过此项。",
         ["WG_Binding"] = "请核对国服 WeGame 专页入口和启动按钮配置。",
         ["WG_Version"] = "WeGame 文件已变更，请核对官方版本。",
         ["WG_Ocr"] = "请核对同版本管理器代理和 Windows 简体中文光学字符识别组件。",

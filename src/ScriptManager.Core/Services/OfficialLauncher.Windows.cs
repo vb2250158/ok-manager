@@ -14,6 +14,7 @@ public static partial class OfficialLauncher
         HoyoPair? Pair = null)
     {
         internal Window? WeGameBackground { get; init; }
+        internal NtePair? Nte { get; init; }
     }
 
     /// <summary>Runs on the same Windows session as the helper. Only the helper receives the verified window.</summary>
@@ -28,29 +29,36 @@ public static partial class OfficialLauncher
             throw new InvalidOperationException("助手需要管理员权限，请以管理员身份运行 OK-Manager。");
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        // A busy thread pool can deliver CancelAfter late. The WeGame shortcut and
-        // physical input share the very same deadline, including time spent in UIA.
-        long? deadline = profile.WeGameVisual == null ? null : Environment.TickCount64 + profile.TimeoutSeconds * 1000L;
+        // A busy thread pool can deliver CancelAfter late. Check the same deadline before physical input.
+        long? deadline = profile.WeGameVisual != null || (id == "ok-nte" && profile.UiLauncherSha256 != null)
+            ? Environment.TickCount64 + profile.TimeoutSeconds * 1000L : null;
         timeout.CancelAfter(TimeSpan.FromSeconds(profile.TimeoutSeconds));
         var token = timeout.Token;
         using var startup = StartupWait.For(profile, token);
         var waitToken = startup?.Token ?? token;
         var reason = "等待官方启动器或游戏窗口";
+        var startedHere = false;
         try
         {
             // A nonresponsive UIA provider must not hold the manager's queue. Recheck the token before every action.
-            var startedHere = false;
+            var ntePair = false;
             StartupOrigin? origin = null;
             var shortcut = profile.WeGameVisual == null ? null : new WeGameShortcut(DateTime.UtcNow.ToFileTimeUtc());
             Observation Observe()
             {
+                if (startedHere && ntePair)
+                {
+                    var opened = FindBoundClient(profile, out _);
+                    return new(opened == null ? Step.Wait : Step.Ready, Client: opened, Reason: Localization.Loc.Get("NTE_Client"));
+                }
                 var observation = InspectWithToken(profile, waitToken, deadline, shortcut);
+                ntePair = observation.Nte != null;
                 startup?.Check();
                 return observation;
             }
             var window = await ObserveWithDeadlineAsync(() => WaitForClientAsync(Observe,
                 ct => Task.Delay(1000, ct), message => Volatile.Write(ref reason, message), waitToken,
-                () => startedHere = true, starting: host => origin = new(host, DateTime.UtcNow.ToFileTimeUtc()),
+                () => Volatile.Write(ref startedHere, true), starting: host => origin = new(host, DateTime.UtcNow.ToFileTimeUtc()),
                 afterStart: shortcut != null ? () => shortcut.Describe(WaitForWeGameClient(profile, origin)) :
                     profile.EndfieldPage == null ? null : () => WaitForEndfield(profile),
                 afterLaunch: profile.WeGameVisual is { } page ? () => InspectWeGameVisual(profile, page, shortcut!, waitToken, deadline) : null),
@@ -70,6 +78,8 @@ public static partial class OfficialLauncher
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            if (RequiresNtePair(profile))
+                throw new TimeoutException(NteTimeout(profile, Volatile.Read(ref startedHere), Localization.Loc.CurrentLanguage));
             if (profile.WeGameVisual != null)
                 throw new TimeoutException(Localization.Loc.Format("WG_TimeoutFmt", Volatile.Read(ref reason)));
             if (profile.EndfieldPage != null)
@@ -156,6 +166,8 @@ public static partial class OfficialLauncher
             try
             {
                 var state = InspectControls(profile, launcher);
+                if (state.Nte != null)
+                    return PlanNteStart(profile, launcher, state, token, deadline);
                 // A real HYP shortcut can select a game in a window already showing another game.
                 // Recheck the selected page before touching any start/update button.
                 if (state.Step != Step.Select || state.Invoke != null || profile.Arguments is not { Length: > 0 })
@@ -286,9 +298,23 @@ public static partial class OfficialLauncher
         var silver = Path.GetFileName(profile.ClientPath).Equals(Games["ok-spa"].Client, StringComparison.OrdinalIgnoreCase);
         SilverButton? silverButton = null;
         var silverUpdateVisible = false;
+        var nte = RequiresNtePair(profile) ? new List<AutomationElement>() : null;
+        List<System.Windows.Rect>? nteExtras = null;
+        var nteConflict = false;
         foreach (AutomationElement element in root.FindAll(TreeScope.Descendants, Condition.TrueCondition))
         {
             var control = element.Current;
+            if (nte != null)
+            {
+                if (control.Name.Trim() == profile.StartButton) nte.Add(element);
+                else if (!control.IsOffscreen)
+                {
+                    nteConflict |= control.ProcessId != window.Pid ||
+                        NteConflict(control.ControlType.Id, control.Name.Trim(), control.ControlType == ControlType.Text &&
+                            (control.IsKeyboardFocusable || element.TryGetCurrentPattern(InvokePattern.Pattern, out _)));
+                    (nteExtras ??= []).Add(control.BoundingRectangle);
+                }
+            }
             if (control.IsOffscreen) continue;
             var name = control.Name.Trim();
             if (control.IsPassword || name is "扫码登录" or "手机号登录" or "短信验证码" or "密码登录" or
@@ -362,6 +388,9 @@ public static partial class OfficialLauncher
             return silverUpdateVisible
                 ? new(Step.Wait, Reason: "等待白银之城启动器完成更新")
                 : new(Step.Start, Reason: "等待白银之城游戏窗口出现", Silver: silverButton);
+        if (!login && nte != null && (nte.Count > 0 || updates.Count == 0))
+            return ChooseNteAction(window, nte.Count, starts.Count, updates.Count, nteConflict || !IsNteHost(profile, window),
+                () => ReadNtePair(root, window, nte[0], nte[1]), nteExtras);
         if (activePage && !otherPage && !login && updates.Count == 0 && hoyo?.Count is 2 or 4 &&
             MatchHoyoButtons(profile, window, hoyo.Select(ReadHoyoButton).ToArray()) is { } pair)
             return new(Step.Start, starts[0], Reason: "等待米哈游游戏窗口出现", LauncherOwner: window, Pair: pair);

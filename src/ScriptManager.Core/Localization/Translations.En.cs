@@ -702,6 +702,10 @@ internal static partial class Translations
         ["Main_ChildRepairDone"] = "Child session environment repaired.",
         ["Main_ChildConnecting"] = "Connecting loopback RDP child session and starting agent...",
         ["Main_ChildConnected"] = "Child session connected; agent is ready.",
+        ["NTE_Client"] = "Clicked Start Game, but the NTE game window did not appear.",
+        ["NTE_Changed"] = "Could not verify that the NTE Start Game button was safe to click.",
+        ["NTE_Version"] = "The NTE launcher fingerprint does not match. Verify the official version and update the binding.",
+        ["NTE_TimeoutFmt"] = "{0} Launch timed out. Skipped this task.",
         ["WG_Binding"] = "Check the WeGame shortcut and start button settings.",
         ["WG_Version"] = "WeGame files changed. Verify the official version.",
         ["WG_Ocr"] = "Check the matching OK-Manager Agent and the Windows Simplified Chinese OCR language pack.",
