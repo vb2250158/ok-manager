@@ -11,7 +11,10 @@ public static partial class OfficialLauncher
     internal sealed record Window(int Pid, nint Handle, long Created, string Image);
     internal sealed record Observation(Step Step, Action? Invoke = null, Window? Client = null,
         string Reason = "等待官方启动器或游戏窗口", SilverButton? Silver = null, Window? LauncherOwner = null,
-        HoyoPair? Pair = null);
+        HoyoPair? Pair = null)
+    {
+        internal Window? WeGameBackground { get; init; }
+    }
 
     /// <summary>Runs on the same Windows session as the helper. Only the helper receives the verified window.</summary>
     public static async Task<CloseRequest?> PrepareHelperAsync(string id, OfficialLauncherProfile? profile,
@@ -25,6 +28,9 @@ public static partial class OfficialLauncher
             throw new InvalidOperationException("助手需要管理员权限，请以管理员身份运行 OK-Manager。");
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        // A busy thread pool can deliver CancelAfter late. The WeGame shortcut and
+        // physical input share the very same deadline, including time spent in UIA.
+        long? deadline = profile.WeGameVisual == null ? null : Environment.TickCount64 + profile.TimeoutSeconds * 1000L;
         timeout.CancelAfter(TimeSpan.FromSeconds(profile.TimeoutSeconds));
         var token = timeout.Token;
         using var startup = StartupWait.For(profile, token);
@@ -35,16 +41,19 @@ public static partial class OfficialLauncher
             // A nonresponsive UIA provider must not hold the manager's queue. Recheck the token before every action.
             var startedHere = false;
             StartupOrigin? origin = null;
+            var shortcut = profile.WeGameVisual == null ? null : new WeGameShortcut(DateTime.UtcNow.ToFileTimeUtc());
             Observation Observe()
             {
-                var observation = InspectWithToken(profile, waitToken);
+                var observation = InspectWithToken(profile, waitToken, deadline, shortcut);
                 startup?.Check();
                 return observation;
             }
             var window = await ObserveWithDeadlineAsync(() => WaitForClientAsync(Observe,
                 ct => Task.Delay(1000, ct), message => Volatile.Write(ref reason, message), waitToken,
                 () => startedHere = true, starting: host => origin = new(host, DateTime.UtcNow.ToFileTimeUtc()),
-                afterStart: profile.EndfieldPage == null ? null : () => WaitForEndfield(profile)),
+                afterStart: shortcut != null ? () => shortcut.Describe(WaitForWeGameClient(profile, origin)) :
+                    profile.EndfieldPage == null ? null : () => WaitForEndfield(profile),
+                afterLaunch: profile.WeGameVisual is { } page ? () => InspectWeGameVisual(profile, page, shortcut!, waitToken, deadline) : null),
                 waitToken).ConfigureAwait(false);
             if (startedHere && startup != null)
             {
@@ -52,14 +61,17 @@ public static partial class OfficialLauncher
                 window = await InspectStartupAsync(profile, helper, origin, window, startup).ConfigureAwait(false);
             }
             startup?.Check();
-            token.ThrowIfCancellationRequested();
+            CheckLaunchDeadline(token, deadline, Environment.TickCount64);
             foreach (var (key, value) in ClientEnvironment(id, window)) helper.Environment[key] = value;
             return startedHere && profile.CloseStartedClient && IsNewClient(id, origin, window)
-                ? new CloseRequest(window, SupportsFailureRelease(id) && HasLaunchOrigin(origin!, window))
+                ? new CloseRequest(window, SupportsFailureRelease(id) && HasLaunchOrigin(origin!, window),
+                    profile.WeGameVisual != null)
                 : null;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            if (profile.WeGameVisual != null)
+                throw new TimeoutException(Localization.Loc.Format("WG_TimeoutFmt", Volatile.Read(ref reason)));
             if (profile.EndfieldPage != null)
                 throw new TimeoutException(Localization.Loc.Format("EF_TimeoutFmt", Volatile.Read(ref reason)));
             throw new TimeoutException($"{Volatile.Read(ref reason)}超时，已跳过该项。");
@@ -72,7 +84,7 @@ public static partial class OfficialLauncher
     internal static async Task<Window> WaitForClientAsync(Func<Observation> inspect,
         Func<CancellationToken, Task> delay, Action<string> status, CancellationToken token, Action? started = null,
         Func<SilverButton, CancellationToken, bool>? press = null, Action<Window>? starting = null,
-        Func<Observation>? afterStart = null)
+        Func<Observation>? afterStart = null, Func<Observation>? afterLaunch = null)
     {
         var sent = new HashSet<Step>();
         Window? previous = null;
@@ -82,7 +94,11 @@ public static partial class OfficialLauncher
             token.ThrowIfCancellationRequested();
             Observation current;
             // Once the verified start action was sent, a changing launcher page is no longer relevant.
-            try { current = afterStart != null && sent.Contains(Step.Start) ? afterStart() : inspect(); }
+            try
+            {
+                current = afterStart != null && sent.Contains(Step.Start) ? afterStart() :
+                    afterLaunch != null && sent.Contains(Step.Launch) ? afterLaunch() : inspect();
+            }
             catch (FileNotFoundException) when (sent.Contains(Step.Update))
             {
                 // Self-updates may temporarily replace the executable. Never fall back to the game binary.
@@ -120,13 +136,14 @@ public static partial class OfficialLauncher
 
     private static Observation Inspect(OfficialLauncherProfile profile) => InspectWithToken(profile, default);
 
-    private static Observation InspectWithToken(OfficialLauncherProfile profile, CancellationToken token)
+    private static Observation InspectWithToken(OfficialLauncherProfile profile, CancellationToken token,
+        long? deadline = null, WeGameShortcut? shortcut = null)
     {
-        var client = FindWindow(profile.ClientPath, profile.ClientTitle, out var running);
+        var client = FindBoundClient(profile, out var running);
         if (client != null) return new(Step.Ready, Client: client, Reason: "复核游戏窗口");
         if (running) return new(Step.Wait, Reason: "等待已运行的游戏窗口就绪");
         if (profile.WeGameEntrySha256 != null)
-            return InspectWeGame(profile, token);
+            return InspectWeGame(profile, token, deadline, shortcut);
         var launcher = FindWindow(profile.LauncherPath, null, out _);
         if (profile.UiLauncherPath is { } ui)
             launcher = FindWindow(ui, null, out _) ?? launcher;
@@ -375,12 +392,14 @@ public static partial class OfficialLauncher
     {
         private Window? _window;
         private readonly bool _verifiedOrigin;
+        private readonly bool _weGameVisual;
         private volatile ReleaseProof? _proof;
         private ReleaseProof? _accepted;
-        internal CloseRequest(Window window, bool verifiedOrigin = false)
+        internal CloseRequest(Window window, bool verifiedOrigin = false, bool weGameVisual = false)
         {
             _window = window;
             _verifiedOrigin = verifiedOrigin;
+            _weGameVisual = weGameVisual;
         }
         private volatile bool _idle;
         public bool Idle => _idle;
@@ -404,9 +423,17 @@ public static partial class OfficialLauncher
             var expected = Interlocked.Exchange(ref _window, null);
             if (expected == null) return "已处理关窗请求。";
             var proof = _accepted;
-            return await CloseWindowAsync(expected, () => FindWindow(expected.Image, null, out _),
+            var last = _weGameVisual ? InputTick() : 0;
+            Window? SameClient()
+            {
+                var current = FindWindow(expected.Image, null, out _);
+                return _weGameVisual ? ResolveWeGameClient(current) : current;
+            }
+            return await CloseWindowAsync(expected, SameClient,
                 () => IsWindowEnabled(expected.Handle) && GetLastActivePopup(expected.Handle) == expected.Handle &&
                     GetWindowThreadProcessId(expected.Handle, out var owner) != 0 && owner == expected.Pid &&
+                    (!_weGameVisual || (GetForegroundWindow() == expected.Handle && InputTick() == last &&
+                        VisualKeysReleased(GetAsyncKeyState, true))) &&
                     (proof == null || ReferenceEquals(proof, _proof) &&
                         GetAsyncKeyState(1) >= 0 && GetAsyncKeyState(2) >= 0 && GetAsyncKeyState(4) >= 0 &&
                         proof.Matches(GetTickCount64(), InputTick(),

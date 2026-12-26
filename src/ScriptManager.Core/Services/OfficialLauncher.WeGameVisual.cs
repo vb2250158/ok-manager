@@ -1,0 +1,436 @@
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Windows.Automation;
+using ScriptManager.Core.Localization;
+
+namespace ScriptManager.Core.Services;
+
+// Only the measured QQ page at this physical size and DPI has a validated launch target.
+public sealed record WeGameVisual(int Width, int Height, int Dpi, string RootSha256, string SelectionSha256,
+    string StartMaskSha256, string? CheckedTermsSha256 = null);
+
+public static partial class OfficialLauncher
+{
+    private static readonly Rectangle WeGameLabel = WeGamePoint.Label;
+    internal static readonly Rectangle WeGameAction = new(1528, 980, 120, 40);
+
+    private static bool IsWeGameVisual(WeGameVisual page) =>
+        (page.Width, page.Height, page.Dpi) == (1920, 1080, 144) && IsDigest(page.RootSha256) &&
+        IsDigest(page.SelectionSha256) && IsDigest(page.StartMaskSha256) &&
+        (page.CheckedTermsSha256 == null || IsDigest(page.CheckedTermsSha256));
+
+    internal enum WeGameTerms { Absent, Changed, Verified }
+    private static readonly Rectangle TermsCard = new(1360, 640, 470, 282);
+
+    // The only calibrated hover card lists four already checked notices and
+    // their checked group. Never select a box, click a link or accept a prompt.
+    internal static WeGameTerms CheckWeGameTerms(WeGameVisual page, byte[] bgr)
+    {
+        if (!IsWeGameVisual(page) || bgr.Length != page.Width * page.Height * 3) return WeGameTerms.Changed;
+        int Index(int x, int y) => (y * page.Width + x) * 3;
+        bool Yellow(int x, int y)
+        {
+            int i = Index(x, y);
+            return bgr[i + 2] > 215 && bgr[i + 1] > 170 && bgr[i] < 180 && bgr[i + 2] - bgr[i] > 80;
+        }
+        int checkedBoxes = 0;
+        foreach (int top in new[] { 658, 709, 760, 811, 881 })
+        {
+            int count = 0;
+            for (int y = top; y < top + 35; y++)
+                for (int x = 1365; x < 1400; x++)
+                    if (Yellow(x, y)) count++;
+            if (count == 72 && Yellow(1374, top + 13) && Yellow(1379, top + 22) && Yellow(1390, top + 9))
+                checkedBoxes++;
+        }
+        var box = TermsCard;
+        if (checkedBoxes == 0)
+        {
+            int bg = 0, samples = 0;
+            for (int y = box.Top; y < box.Bottom; y += 8)
+                for (int x = box.Left; x < box.Right; x += 8)
+                {
+                    int i = Index(x, y);
+                    if (bgr[i] == 23 && bgr[i + 1] == 20 && bgr[i + 2] == 19) bg++;
+                    samples++;
+                }
+            // A blank panel or five unchecked boxes must not pass as the original page.
+            return bg * 2 > samples ? WeGameTerms.Changed : WeGameTerms.Absent;
+        }
+        if (checkedBoxes != 5 || page.CheckedTermsSha256 == null) return WeGameTerms.Changed;
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        for (int y = box.Top; y < box.Bottom; y++)
+            hash.AppendData(bgr, Index(box.Left, y), box.Width * 3);
+        return Convert.ToHexString(hash.GetHashAndReset()).Equals(page.CheckedTermsSha256,
+            StringComparison.OrdinalIgnoreCase) ? WeGameTerms.Verified : WeGameTerms.Changed;
+    }
+
+    internal static string? CheckWeGamePixels(WeGameVisual page, byte[] bgr)
+    {
+        if (!IsWeGameVisual(page) || bgr.Length != page.Width * page.Height * 3) return Loc.Get("WG_Size");
+        int Index(int x, int y) => (y * page.Width + x) * 3;
+        byte[] Mask(Rectangle area, int threshold, bool light = false)
+        {
+            var mask = new byte[area.Width * area.Height];
+            var next = 0;
+            for (var y = area.Top; y < area.Bottom; y++)
+                for (var x = area.Left; x < area.Right; x++)
+                {
+                    var i = Index(x, y);
+                    var sum = bgr[i] + bgr[i + 1] + bgr[i + 2];
+                    if (light ? sum > threshold : sum < threshold) mask[next] = 1;
+                    next++;
+                }
+            return mask;
+        }
+        static bool Matches(byte[] mask, string expected) =>
+            Convert.ToHexString(SHA256.HashData(mask)).Equals(expected, StringComparison.OrdinalIgnoreCase);
+
+        // Full title, Home tab and QQ badge. The badge identifies the channel, never the role.
+        var title = Mask(new(45, 120, 140, 75), 180);
+        var home = Mask(new(70, 240, 90, 35), 360);
+        var channel = Mask(new(1330, 987, 38, 31), 475, light: true);
+        var blue = 0;
+        for (var x = 70; x < 160; x++)
+        {
+            var i = Index(x, 269);
+            if (bgr[i] > 220 && bgr[i] - bgr[i + 2] > 95) blue++;
+        }
+        if (blue < 75 || title.Count(b => b == 1) is < 2000 or > 4000 ||
+            home.Count(b => b == 1) is < 180 or > 550 || channel.Count(b => b == 1) is < 200 or > 500 ||
+            !Matches([.. title, .. home, .. channel], page.SelectionSha256)) return Loc.Get("WG_Selected");
+
+        // Hover animates the icon to the left of the label, not the label itself.
+        var label = Mask(WeGameLabel, 180);
+        if (label.Count(b => b == 1) is < 500 or > 1000 || !Matches(label, page.StartMaskSha256))
+            return Loc.Get("WG_Start");
+        var orange = 0;
+        for (var y = 970; y < 1030; y++)
+            for (var x = 1430; x < 1750; x++)
+            {
+                var i = Index(x, y);
+                if (bgr[i] < 170 && bgr[i + 1] is > 140 and < 230 && bgr[i + 2] > 240) orange++;
+            }
+        return orange >= 320 * 60 * 85 / 100 ? null : Loc.Get("WG_Start");
+    }
+
+    // Only the read-only observer runs here. Cancellation or a late COM reply
+    // must never resume a click. The outer launch and queue limits still apply.
+    internal static T ObserveWeGamePage<T>(Func<CancellationToken, T> inspect, CancellationToken token,
+        int maxMilliseconds = 2000)
+    {
+        token.ThrowIfCancellationRequested();
+        var start = Environment.TickCount64;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var readToken = limit.Token;
+        var read = Task.Factory.StartNew(() => inspect(readToken), readToken,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            var observed = read.WaitAsync(TimeSpan.FromMilliseconds(maxMilliseconds), token).GetAwaiter().GetResult();
+            token.ThrowIfCancellationRequested();
+            if (Environment.TickCount64 - start >= maxMilliseconds) throw new TimeoutException();
+            return observed;
+        }
+        finally
+        {
+            limit.Cancel();
+            if (!read.IsCompletedSuccessfully)
+                _ = read.ContinueWith(t => _ = t.Exception, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+    }
+
+    // No action is entrusted to this observer. Two independently captured pairs
+    // precede the pointer move. The third pair must resolve the original target.
+    internal sealed class WeGameSequence
+    {
+        private WeGamePoint.Hit? _original;
+        private int _round;
+        private bool _invalid;
+        internal bool Complete => !_invalid && _round == 3;
+        internal bool Hovered => !_invalid && _round >= 2;
+        // Both ordinary pairs are followed by a fresh frame before any move onto Start.
+        internal bool CardReappeared(WeGameTerms state) => _round is 1 or 2 && state != WeGameTerms.Absent;
+
+        internal bool Read(Func<int, WeGamePoint.Hit?> sample, CancellationToken token)
+        {
+            if (_invalid || _round >= 3) return false;
+            _invalid = true;
+            var first = _round == 1 ? 0 : 1;
+            foreach (var index in new[] { first, 1 - first })
+            {
+                token.ThrowIfCancellationRequested();
+                var hit = sample(index);
+                token.ThrowIfCancellationRequested();
+                if (hit == null || (_original ??= hit) != hit) return false;
+            }
+            _round++;
+            _invalid = false;
+            return true;
+        }
+    }
+
+    private static string? WeGameImageIssue(WeGameVisual page, byte[] pixels)
+    {
+        if (CheckWeGamePixels(page, pixels) is { } issue) return issue;
+        if (!WeGamePoint.SingleGlyph(pixels)) return Loc.Get("WG_Start");
+        return WeGamePoint.CentrePanel(pixels) ? Loc.Get("WG_Attention") : null;
+    }
+
+    private static string? WeGameOcrIssue(byte[] pixels, CancellationToken token)
+    {
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            return LoadWeGameOcr()(pixels, token) ? null : Loc.Get("WG_Attention");
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            // Do not include OCR output, account details or private paths in reports.
+            return Loc.Get("WG_Ocr");
+        }
+    }
+
+    internal static string? CheckWeGameFrame(WeGameVisual page, byte[] pixels, bool hovered, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (WeGameImageIssue(page, pixels) is { } issue) return issue;
+        var terms = CheckWeGameTerms(page, pixels);
+        if (!hovered || page.CheckedTermsSha256 == null)
+            return terms == WeGameTerms.Absent ? WeGameOcrIssue(pixels, token) : Loc.Get("WG_Attention");
+        if (terms != WeGameTerms.Verified) return Loc.Get("WG_Attention");
+
+        // Keep both complete image checks intact. Only exclude this exact,
+        // independently verified card from OCR, never words or whole rows.
+        var copy = pixels.ToArray();
+        try
+        {
+            for (int y = TermsCard.Top; y < TermsCard.Bottom; y++)
+                Array.Clear(copy, (y * page.Width + TermsCard.Left) * 3, TermsCard.Width * 3);
+            return WeGameOcrIssue(copy, token);
+        }
+        finally { Array.Clear(copy); }
+    }
+
+    private static string? ReadWeGamePair(WeGameSequence sequence, WeGameVisual page, Window host, Rectangle rect,
+        Func<bool> visible, Func<bool> unchanged, CancellationToken token)
+    {
+        using var dpi = new PhysicalPixels();
+        if (!dpi.Ready || !visible()) return Loc.Get("WG_Visible");
+        token.ThrowIfCancellationRequested();
+        byte[] pixels;
+        try { pixels = ReadSurface(rect); }
+        catch (Exception e) when (e is ExternalException or ArgumentException) { return Loc.Get("WG_Capture"); }
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            if (!visible()) return Loc.Get("WG_Visible");
+            if (sequence.Hovered && page.CheckedTermsSha256 != null)
+            {
+                var expected = WeGamePoint.PointAt(0);
+                expected.Offset(rect.Location);
+                if (!GetCursorPos(out var actual) || actual != expected) return Loc.Get("WG_Changed");
+            }
+            if (CheckWeGameFrame(page, pixels, sequence.Hovered, token) is { } issue) return issue;
+        }
+        finally { Array.Clear(pixels); }
+
+        bool Same() => !token.IsCancellationRequested && unchanged() &&
+            GetWindowThreadProcessId(host.Handle, out var pid) != 0 && pid == host.Pid;
+
+        WeGamePoint.Hit? Read(int index)
+        {
+            var p = WeGamePoint.PointAt(index);
+            p.Offset(rect.Location);
+            if (!Same() || GetAncestor(WindowFromPoint(p), 2) != host.Handle) return null;
+            var nodes = WeGamePoint.Probe(p, host.Pid, Same, token);
+            return Same() ? WeGamePoint.Path(host.Pid, rect, nodes) : null;
+        }
+
+        try
+        {
+            if (!visible() || !sequence.Read(Read, token) || !visible()) return Loc.Get("WG_Controls");
+            return null;
+        }
+        catch (Exception e) when (e is ElementNotAvailableException or COMException or InvalidOperationException)
+        {
+            return Loc.Get("WG_Controls");
+        }
+    }
+
+    // The shortcut can start the game before a Start click. Keep the verified
+    // platform identity for this attempt if its CEF window disappears. This
+    // evidence permits only attachment, never ownership or a close request.
+    internal sealed class WeGameShortcut(long observed)
+    {
+        private Window? _owner;
+        private Window? _previousBackground;
+
+        // Only used after the verified Start action. A background observation
+        // must never count towards the two ready samples or confer ownership.
+        internal Observation Describe(Observation observation)
+        {
+            var background = observation.WeGameBackground;
+            bool repeated = background != null && background == _previousBackground;
+            _previousBackground = background;
+            return repeated ? observation with { Reason = Loc.Get("WG_Background") } : observation;
+        }
+
+        internal bool AttachOnly { get; private set; }
+        internal void ClientAppeared() => AttachOnly = true;
+
+        internal StartupOrigin? Observe(Window? current)
+        {
+            if (_owner != null && current != null && current != _owner) return null;
+            _owner ??= current;
+            return _owner == null ? null : new(_owner, Math.Max(observed, _owner.Created));
+        }
+    }
+
+    private static Observation InspectWeGameVisual(OfficialLauncherProfile profile, WeGameVisual page,
+        WeGameShortcut shortcut, CancellationToken token, long? deadline)
+    {
+        CheckLaunchDeadline(token, deadline, Environment.TickCount64);
+        var client = FindBoundClient(profile, out var running);
+        if (running) shortcut.ClientAppeared();
+        var browser = FindWindow(profile.UiLauncherPath!, null, out _);
+        var owner = browser == null ? null : WeGameOwner(profile, browser);
+        if ((browser != null && owner == null) || shortcut.Observe(owner) is not { } verified)
+            return new(Step.Wait, Reason: Loc.Get("WG_Window"));
+        // A shortcut or another actor can open the game before a button is pressed.
+        // Never issue a second start or claim ownership of an external launch.
+        if (shortcut.AttachOnly)
+        {
+            if (client == null || !MatchesLauncherDigest(verified.Host.Image, page.RootSha256))
+                return new(Step.Wait, Reason: Loc.Get("WG_Client"));
+            return ObserveWeGameClient(verified, client,
+                pid => ProcessAncestry.SnapshotParentIds().GetValueOrDefault(pid), HasLaunchOrigin);
+        }
+        if (browser == null || owner == null) return new(Step.Wait, Reason: Loc.Get("WG_Window"));
+        var sequence = new WeGameSequence();
+        string? CheckText(Rectangle area, Func<bool> visible, Func<bool> unchanged)
+        {
+            try
+            {
+                return ObserveWeGamePage(ct => ReadWeGamePair(sequence, page, browser, area, visible, unchanged, ct), token);
+            }
+            catch (TimeoutException) { token.ThrowIfCancellationRequested(); return Loc.Get("WG_Stale"); }
+        }
+        string? CheckPixels(byte[] pixels)
+        {
+            if (!sequence.Complete)
+            {
+                if (WeGameImageIssue(page, pixels) is { } issue) return issue;
+                return page.CheckedTermsSha256 != null && sequence.CardReappeared(CheckWeGameTerms(page, pixels))
+                    ? Loc.Get("WG_Attention") : null;
+            }
+            // A login overlay may appear while the hit test is running. Read the
+            // final frame again without sharing a buffer with a delayed OCR call.
+            try
+            {
+                return ObserveWeGamePage(ct =>
+                {
+                    var copy = pixels.ToArray();
+                    try { return CheckWeGameFrame(page, copy, true, ct); }
+                    finally { Array.Clear(copy); }
+                }, token, 750);
+            }
+            catch (TimeoutException) { token.ThrowIfCancellationRequested(); return Loc.Get("WG_Stale"); }
+        }
+        return InspectVisualPage(profile, browser, new("WG", "CefTopWindow", page.RootSha256, page.Width,
+            page.Height, page.Dpi, WeGameAction, owner, CheckPixels,
+            () => WeGameOwner(profile, browser) == owner, CheckText, deadline), token);
+    }
+
+
+    private static Observation WaitForWeGameClient(OfficialLauncherProfile profile, StartupOrigin? origin)
+    {
+        Window? background = null;
+        var raw = FindWindow(profile.ClientPath, profile.ClientTitle, out _);
+        var client = MatchWeGameClient(raw, profile.ClientTitle, profile.HandoffForeground, w => background = w);
+        return CheckWeGameClient(origin, client, background,
+            pid => ProcessAncestry.SnapshotParentIds().GetValueOrDefault(pid), HasLaunchOrigin);
+    }
+
+    private static Window? FindBoundClient(OfficialLauncherProfile profile, out bool running)
+    {
+        // An invalid window does not mean the process has exited. Never relaunch it.
+        var client = FindWindow(profile.ClientPath, profile.ClientTitle, out running);
+        return profile.WeGameVisual == null ? client :
+            ResolveWeGameClient(client, profile.ClientTitle, profile.HandoffForeground);
+    }
+
+    // MainWindowHandle can select an input indicator in the same process.
+    // Accept a replacement only for this exact indicator and only in the
+    // foreground. A hidden client, dialog or other game cannot replace it.
+    internal static Window? SelectWeGameClient(Window primary, string? title, nint foreground,
+        Func<nint, string> className, Func<Window, bool> usable)
+    {
+        var name = className(primary.Handle);
+        if (name == "UAC_InputIndicatorOverlayWnd" && string.IsNullOrWhiteSpace(title) &&
+            foreground != 0 && foreground != primary.Handle)
+        {
+            primary = primary with { Handle = foreground };
+            name = className(foreground);
+        }
+        return name == "UnityWndClass" && usable(primary) ? primary : null;
+    }
+
+    private static Window? ResolveWeGameClient(Window? client, string? title = null, bool allowHandoff = false) =>
+        MatchWeGameClient(client, title, allowHandoff, null);
+
+    private static Window? MatchWeGameClient(Window? client, string? title, bool allowHandoff, Action<Window>? background)
+    {
+        if (client == null) return null;
+        using var dpi = new PhysicalPixels();
+        if (!dpi.Ready) return null;
+        var foreground = GetForegroundWindow();
+        string ClassOf(nint handle)
+        {
+            if (GetWindowThreadProcessId(handle, out var pid) == 0 || pid != client.Pid) return "";
+            var name = new StringBuilder(128);
+            return GetClassName(handle, name, name.Capacity) > 0 ? name.ToString() : "";
+        }
+        bool Ready(Window owner)
+        {
+            var h = owner.Handle;
+            bool Stable() => IsWindowVisible(h) && IsWindowEnabled(h) && !IsIconic(h) &&
+                !IsHungAppWindow(h) && GetLastActivePopup(h) == h && GetAncestor(h, 3) == h &&
+                (h == client.Handle || GetLastActivePopup(client.Handle) == client.Handle);
+            var p = Point.Empty;
+            if (!Stable() || !GetClientRect(h, out var size) || size.Width < 400 || size.Height < 250 ||
+                !ClientToScreen(h, ref p)) return false;
+            if (foreground != h)
+            {
+                if (allowHandoff) return h == client.Handle && IsOriginalOwner(owner);
+                if (background == null || h != client.Handle || foreground == 0) return false;
+            }
+            bool Owned(int x, int y) => GetAncestor(WindowFromPoint(new(x, y)), 2) == h;
+            if (!Owned(p.X + size.Width / 2, p.Y + size.Height / 2) || !OwnsClientGrid(new Rectangle(p, size.Size), Owned) ||
+                !IsOriginalOwner(owner) || !Stable() || GetForegroundWindow() != foreground) return false;
+            if (foreground == h) return true;
+            background?.Invoke(owner);
+            return false;
+        }
+        return SelectWeGameClient(client, title, foreground, ClassOf, Ready);
+    }
+
+    internal static Observation ObserveWeGameClient(StartupOrigin? origin, Window? client, Func<int, int> parentId,
+        Func<StartupOrigin, Window, bool> sameOwner) =>
+        CheckWeGameClient(origin, client, null, parentId, sameOwner);
+
+    internal static Observation CheckWeGameClient(StartupOrigin? origin, Window? client, Window? background,
+        Func<int, int> parentId, Func<StartupOrigin, Window, bool> sameOwner)
+    {
+        var candidate = client ?? background;
+        if (candidate == null || origin == null || candidate.Created <= origin.Requested ||
+            parentId(candidate.Pid) != origin.Host.Pid || !sameOwner(origin, candidate))
+            return new(Step.Wait, Reason: Loc.Get("WG_Client"));
+        return client != null
+            ? new(Step.Ready, Client: client, Reason: Loc.Get("WG_Client"))
+            : new(Step.Wait, Reason: Loc.Get("WG_Client")) { WeGameBackground = background };
+    }
+}

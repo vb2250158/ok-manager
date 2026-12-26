@@ -42,7 +42,7 @@ public static partial class OfficialLauncher
 
         DesktopSample Observe()
         {
-            var client = FindWindow(profile.ClientPath, profile.ClientTitle, out _);
+            var client = FindBoundClient(profile, out _);
             var foreground = GetForegroundWindow();
             if (client == null) return new(null, false, foreground);
             var usable = NoPopup(client.Handle) && !IsIconic(client.Handle);

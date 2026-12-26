@@ -15,6 +15,50 @@ public static partial class OfficialLauncher
 {
     internal static bool DesktopIdleForClick(uint now, uint input) => IdleMilliseconds(now, input) >= 4200;
 
+    internal static void CheckLaunchDeadline(CancellationToken token, long? deadline, long now)
+    {
+        token.ThrowIfCancellationRequested();
+        if (deadline.HasValue && now >= deadline.Value) throw new OperationCanceledException(token);
+    }
+
+    internal static bool VisualKeysReleased(Func<int, short> state, bool extended) =>
+        state(1) >= 0 && state(2) >= 0 && state(4) >= 0 &&
+        (!extended || (state(5) >= 0 && state(6) >= 0 && state(16) >= 0 && state(17) >= 0 &&
+            state(18) >= 0 && state(91) >= 0 && state(92) >= 0));
+
+    // A CEF overlay can change without hiding the title or the start label. Recheck
+    // the controls after the pointer settles, before reading the final pixels.
+    internal sealed class HoverCheck(Func<string?>? controls, Func<long> clock)
+    {
+        private long? _started;
+        private long? _image;
+        internal bool Moved { get; set; }
+        internal bool Fresh
+        {
+            get
+            {
+                var now = clock();
+                return (_started == null || now - _started.Value is >= 0 and <= 2500) &&
+                    (_image == null || now - _image.Value is >= 0 and <= 750);
+            }
+        }
+
+        internal string? Read(Func<string?> pixels, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (Moved && controls != null)
+            {
+                _started = clock();
+                var issue = controls();
+                token.ThrowIfCancellationRequested();
+                if (issue != null) return issue;
+                if (!Fresh) return Localization.Loc.Get("WG_Stale");
+                // A slow final ownership check must not revive a stale screenshot.
+                _image = clock();
+            }
+            return pixels();
+        }
+    }
     internal static bool IsEndfieldPage(EndfieldPage page) =>
         page.Width is >= 880 and <= 4096 && page.Height is >= 500 and <= 2400 && page.Dpi is >= 96 and <= 384 &&
         IsDigest(page.RootSha256) && IsDigest(page.SelectionSha256) && IsDigest(page.StartMaskSha256) &&
@@ -90,13 +134,18 @@ public static partial class OfficialLauncher
 
     internal static bool OwnsSurface(Rectangle client, SilverButton target, Func<int, int, bool> owns)
     {
-        if (client.Width < 12 || client.Height < 12 ||
-            !client.Contains(new Rectangle(target.X, target.Y, target.Width, target.Height))) return false;
+        if (!client.Contains(new Rectangle(target.X, target.Y, target.Width, target.Height))) return false;
+        return OwnsClientGrid(client, owns) && target.OwnsAll(owns);
+    }
+
+    private static bool OwnsClientGrid(Rectangle client, Func<int, int, bool> owns)
+    {
+        if (client.Width < 12 || client.Height < 12) return false;
         for (var x = 0; x <= 10; x++)
         for (var y = 0; y <= 9; y++)
             if (!owns(client.Left + 5 + x * (client.Width - 11) / 10,
                 client.Top + 5 + y * (client.Height - 11) / 9)) return false;
-        return target.OwnsAll(owns);
+        return true;
     }
 
     // Process-local, transient capture of the verified client area. Only the matcher sees its pixels.
@@ -141,40 +190,52 @@ public static partial class OfficialLauncher
         return new(client == null ? Step.Wait : Step.Ready, Client: client, Reason: Localization.Loc.Get("EF_Client"));
     }
 
+    private sealed record VisualPage(string Prefix, string WindowClass, string RootSha256, int Width, int Height,
+        int Dpi, Rectangle Target, Window Owner, Func<byte[], string?> Match,
+        Func<bool>? OwnerValid = null, Func<Rectangle, Func<bool>, Func<bool>, string?>? ControlIssue = null, long? Deadline = null);
+
     private static Observation InspectEndfieldPage(OfficialLauncherProfile profile, Window host,
-        EndfieldPage page, CancellationToken token)
+        EndfieldPage page, CancellationToken token) =>
+        InspectVisualPage(profile, host, new("EF", "Qt5158QWindowIcon", page.RootSha256, page.Width, page.Height,
+            page.Dpi, EndfieldAction(page), host, pixels =>
+                CheckEndfieldPixels(page, page.Width, page.Height, page.Dpi, pixels)), token);
+
+    private static Observation InspectVisualPage(OfficialLauncherProfile profile, Window host,
+        VisualPage page, CancellationToken token)
     {
+        string Message(string key) => Localization.Loc.Get(page.Prefix + "_" + key);
         var hwnd = host.Handle;
         var name = new StringBuilder(80);
         if (!Path.GetFullPath(profile.UiLauncherPath!).Equals(host.Image, StringComparison.OrdinalIgnoreCase) ||
-            GetClassName(hwnd, name, name.Capacity) <= 0 || name.ToString() != "Qt5158QWindowIcon")
-            return new(Step.Wait, Reason: Localization.Loc.Get("EF_Window"));
+            GetClassName(hwnd, name, name.Capacity) <= 0 || name.ToString() != page.WindowClass)
+            return new(Step.Wait, Reason: Message("Window"));
 
         var last = InputTick();
         bool Foreground() => GetForegroundWindow() == hwnd;
-        bool Quiet() => InputTick() == last && GetAsyncKeyState(1) >= 0 && GetAsyncKeyState(2) >= 0 &&
-            GetAsyncKeyState(4) >= 0 && IsWindowEnabled(hwnd) && GetLastActivePopup(hwnd) == hwnd;
+        bool Quiet() => InputTick() == last && VisualKeysReleased(GetAsyncKeyState, page.ControlIssue != null) &&
+            IsWindowEnabled(hwnd) && GetLastActivePopup(hwnd) == hwnd;
         bool Valid()
         {
-            token.ThrowIfCancellationRequested();
+            CheckLaunchDeadline(token, page.Deadline, Environment.TickCount64);
             FindWindow(profile.ClientPath, profile.ClientTitle, out var running);
-            return !running && FindWindow(host.Image, null, out _) == host && !IsHungAppWindow(hwnd) && Quiet();
+            return !running && FindWindow(host.Image, null, out _) == host && !IsHungAppWindow(hwnd) &&
+                (page.OwnerValid?.Invoke() ?? true) && Quiet();
         }
         void Check()
         {
-            if (!Valid()) throw new InvalidOperationException(Localization.Loc.Get("EF_Changed"));
-            token.ThrowIfCancellationRequested();
+            if (!Valid()) throw new InvalidOperationException(Message("Changed"));
+            CheckLaunchDeadline(token, page.Deadline, Environment.TickCount64);
         }
         void Pin()
         {
             if (!MatchesLauncherDigest(host.Image, profile.UiLauncherSha256) ||
                 !MatchesLauncherDigest(profile.LauncherPath, page.RootSha256))
-                throw new InvalidOperationException(Localization.Loc.Get("EF_Version"));
+                throw new InvalidOperationException(Message("Version"));
             Check();
         }
         void Pause(int ms) { if (token.WaitHandle.WaitOne(ms)) token.ThrowIfCancellationRequested(); }
         if (!DesktopIdleForClick((uint)Environment.TickCount, last) || !Valid())
-            return new(Step.Wait, Reason: Localization.Loc.Get("EF_Idle"));
+            return new(Step.Wait, Reason: Message("Idle"));
         if (!Foreground())
         {
             return new(Step.Select, () =>
@@ -184,9 +245,18 @@ public static partial class OfficialLauncher
                     () => ShowWindowAsync(hwnd, 6), () =>
                     {
                         if (IsOriginalOwner(host))
-                            ShowWindowAsync(hwnd, !token.IsCancellationRequested && Quiet() ? 9 : 4);
-                    }, () => BringWindowToTop(hwnd), Pause, token, Localization.Loc.Get("EF_Changed"));
-            }, Reason: Localization.Loc.Get("EF_Visible"));
+                            ShowWindowAsync(hwnd, !token.IsCancellationRequested && Quiet() &&
+                                Environment.TickCount64 < page.Deadline.GetValueOrDefault(long.MaxValue) ? 9 : 4);
+                    }, () =>
+                    {
+                        BringWindowToTop(hwnd);
+                        if (page.ControlIssue != null && !Foreground() && Valid())
+                        {
+                            CheckLaunchDeadline(token, page.Deadline, Environment.TickCount64);
+                            SetForegroundWindow(hwnd);
+                        }
+                    }, Pause, token, Message("Changed"));
+            }, Reason: Message("Visible"));
         }
 
         bool Geometry(out Rectangle rect)
@@ -201,52 +271,93 @@ public static partial class OfficialLauncher
         }
 
         using var dpi = new PhysicalPixels();
-        if (!dpi.Ready || !Geometry(out var rect)) return new(Step.Wait, Reason: Localization.Loc.Get("EF_Size"));
-        var area = EndfieldAction(page);
+        if (!dpi.Ready || !Geometry(out var rect)) return new(Step.Wait, Reason: Message("Size"));
+        var area = page.Target;
         var target = new SilverButton(profile, host, rect.Left + area.X, rect.Top + area.Y, area.Width, area.Height);
         bool Visible() => Geometry(out var current) && current == rect &&
             OwnsSurface(rect, target, (x, y) => GetAncestor(WindowFromPoint(new(x, y)), 2) == hwnd);
         string? Verify()
         {
-            var changed = Localization.Loc.Get("EF_Visible");
+            var changed = Message("Visible");
             if (!Visible()) return changed;
             var observed = Environment.TickCount64;
             byte[] pixels;
             try { pixels = ReadSurface(rect); }
             catch (Exception e) when (e is ExternalException or ArgumentException)
             {
-                throw new InvalidOperationException(Localization.Loc.Get("EF_Capture"), e);
+                throw new InvalidOperationException(Message("Capture"), e);
             }
             try
             {
-                var note = CheckEndfieldPixels(page, rect.Width, rect.Height, page.Dpi, pixels);
+                var note = page.Match(pixels);
                 return Visible() && Environment.TickCount64 - observed <= 750 ? note : changed;
             }
             finally { Array.Clear(pixels); }
         }
 
+        bool Still() => Foreground() && Quiet() && !IsIconic(hwnd) &&
+            Environment.TickCount64 < page.Deadline.GetValueOrDefault(long.MaxValue);
+        string? ControlIssue() => page.ControlIssue == null ? null :
+            Visible() ? page.ControlIssue(rect, Visible, Still) : Message("Visible");
         if (Verify() is { } reason) return new(Step.Wait, Reason: reason);
         return new(Step.Start, () =>
         {
             using var scope = new PhysicalPixels();
-            if (!scope.Ready) throw new InvalidOperationException(Localization.Loc.Get("EF_Changed"));
+            if (!scope.Ready) throw new InvalidOperationException(Message("Changed"));
             Pin();
-            ClickVerifiedSilver(target, () => Verify() == null ? target : null, Pause, (x, y) =>
+            var began = Environment.TickCount64;
+            void CheckTime()
             {
-                Check();
+                token.ThrowIfCancellationRequested();
+                if (page.ControlIssue != null && Environment.TickCount64 - began >= 6000)
+                    throw new InvalidOperationException(Localization.Loc.Get("WG_Stale"));
+            }
+            var hover = new HoverCheck(page.ControlIssue == null ? null : ControlIssue, () => Environment.TickCount64);
+            SilverButton? Read()
+            {
+                if (page.ControlIssue == null) return Verify() == null ? target : null;
+                CheckTime();
+                // The QQ notice card animates after the ordinary 180 ms hover.
+                // Let it settle before both final reads, within the same deadline.
+                if (hover.Moved && profile.WeGameVisual?.CheckedTermsSha256 != null)
+                {
+                    Pause(420);
+                    CheckTime();
+                }
+                var round = Environment.TickCount64;
+                if (!hover.Moved && ControlIssue() is { } changed) throw new InvalidOperationException(changed);
+                if (hover.Read(Verify, token) is { } problem) throw new InvalidOperationException(problem);
+                CheckTime();
+                if (Environment.TickCount64 - round >= 2000)
+                    throw new InvalidOperationException(Localization.Loc.Get("WG_Stale"));
+                return target;
+            }
+            ClickVerifiedSilver(target, Read, Pause, (x, y) =>
+            {
+                if (page.ControlIssue != null) Pin();
+                else Check();
+                CheckTime();
+                if (page.ControlIssue != null && (!Visible() || !Quiet() || !Foreground()))
+                    throw new InvalidOperationException(Message("Changed"));
+                CheckLaunchDeadline(token, page.Deadline, Environment.TickCount64);
                 var before = (uint)Environment.TickCount;
-                if (!SetCursorPos(x, y)) throw new InvalidOperationException(Localization.Loc.Get("EF_Changed"));
+                if (!SetCursorPos(x, y)) throw new InvalidOperationException(Message("Changed"));
                 var after = (uint)Environment.TickCount;
                 var tick = InputTick();
-                if (!IsMoveTick(last, tick, before, after)) throw new InvalidOperationException(Localization.Loc.Get("EF_Changed"));
+                if (!IsMoveTick(last, tick, before, after)) throw new InvalidOperationException(Message("Changed"));
                 last = tick;
+                hover.Moved = true;
             }, () => GetCursorPos(out var pt) ? (pt.X, pt.Y) : (-1, -1), () =>
             {
-                if (!Visible() || !GetCursorPos(out var pt) || (pt.X, pt.Y) != target.Center)
-                    throw new InvalidOperationException(Localization.Loc.Get("EF_Changed"));
-                token.ThrowIfCancellationRequested();
+                if (page.ControlIssue != null) Pin();
+                if (!Visible() || !GetCursorPos(out var pt) || (pt.X, pt.Y) != target.Center ||
+                    (page.ControlIssue != null && (!Quiet() || !Foreground())))
+                    throw new InvalidOperationException(Message("Changed"));
+                CheckTime();
+                if (!hover.Fresh) throw new InvalidOperationException(Localization.Loc.Get("WG_Stale"));
+                CheckLaunchDeadline(token, page.Deadline, Environment.TickCount64);
                 mouse_event(2, 0, 0, 0, 0);
-            }, () => mouse_event(4, 0, 0, 0, 0), token, Localization.Loc.Get("EF_Changed"));
-        }, Reason: Localization.Loc.Get("EF_Client"), LauncherOwner: host);
+            }, () => mouse_event(4, 0, 0, 0, 0), token, Message("Changed"));
+        }, Reason: Message("Client"), LauncherOwner: page.Owner);
     }
 }

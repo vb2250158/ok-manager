@@ -1,0 +1,151 @@
+using System.Drawing;
+using System.Windows.Automation;
+
+namespace ScriptManager.Core.Services;
+
+// The measured CEF page exposes mirrored documents. Hit testing follows
+// the frontmost text at both physical locations, never a descendant scan.
+internal static class WeGamePoint
+{
+    internal const int Width = 1920, Height = 1080;
+    internal static readonly Rectangle Label = new(1585, 987, 61, 31);
+    internal static Point PointAt(int index) => index == 0 ? new(1588, 1000) : new(1615, 1002);
+    internal sealed record Node(int Pid, int Kind, Rectangle Area, bool Enabled, bool Hidden,
+        bool Password, bool Action, bool Focusable, bool Dialog, string Id, bool Start);
+    internal sealed record Hit(string TextId, string DocId);
+
+    static bool Safe(Node n, int pid) => n.Pid == pid && n.Enabled && !n.Hidden && !n.Password && !n.Dialog;
+    internal static Hit? Path(int pid, Rectangle client, IReadOnlyList<Node> path)
+    {
+        if (pid <= 0 || path.Count != 11 || client.Size != new Size(Width, Height)) return null;
+        var start = path[0]; var doc = path[^1];
+        var label = Label; label.Offset(client.Location);
+        if (path.Any(n => !Safe(n, pid)) || start.Kind != ControlType.Text.Id || !start.Start ||
+            start.Action || start.Focusable || start.Area != label || doc.Kind != ControlType.Document.Id ||
+            doc.Area != client || string.IsNullOrWhiteSpace(doc.Id)) return null;
+        var name = doc.Id;
+        if (start.Id.StartsWith(name + ".4.", StringComparison.Ordinal)) name += ".4";
+        foreach (var (bit, index) in new[] { 0, 0, 0, 1, 1, 0, 1, 0, 0, 1 }.Select((n, i) => (n, i)))
+        {
+            name += "." + bit;
+            var node = path[9 - index];
+            if (node.Id != name || index != 9 && node.Kind != ControlType.Custom.Id) return null;
+        }
+        return new(start.Id, doc.Id);
+    }
+
+    // Acquire a single element at a known point, then its ancestors. No sibling,
+    // root descendant, subtree or document-content enumeration.
+    internal static List<Node> Probe(Point screen, int pid, Func<bool> still, CancellationToken ct)
+    {
+        var rows = new List<Node>();
+        var req = new CacheRequest
+        {
+            TreeScope = TreeScope.Element,
+            TreeFilter = Automation.RawViewCondition,
+            AutomationElementMode = AutomationElementMode.Full
+        };
+        foreach (var p in new[] {AutomationElement.ProcessIdProperty,AutomationElement.ControlTypeProperty,
+            AutomationElement.RuntimeIdProperty,AutomationElement.IsOffscreenProperty,AutomationElement.IsEnabledProperty,
+            AutomationElement.BoundingRectangleProperty,AutomationElement.IsPasswordProperty,
+            AutomationElement.IsInvokePatternAvailableProperty,AutomationElement.IsKeyboardFocusableProperty,
+            AutomationElement.LocalizedControlTypeProperty}) req.Add(p);
+        ct.ThrowIfCancellationRequested();
+        if (!still()) return rows;
+        AutomationElement? n;
+        using (req.Activate()) n = AutomationElement.FromPoint(new System.Windows.Point(screen.X, screen.Y));
+        for (int depth = 0; depth <= 10 && n != null; depth++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var c = n.Cached;
+            if (c.ProcessId != pid || !still()) break;
+            var id = n.GetCachedPropertyValue(AutomationElement.RuntimeIdProperty) is int[] { Length: > 0 } rid ?
+                string.Join('.', rid) : "";
+            var r = c.BoundingRectangle;
+            var area = !r.IsEmpty ? new Rectangle((int)r.Left, (int)r.Top, (int)r.Width, (int)r.Height) : Rectangle.Empty;
+            var dialog = c.LocalizedControlType?.Trim() ?? "";
+            var goodText = depth == 0 && !c.IsPassword && c.ControlType == ControlType.Text && n.Current.Name?.Trim() == "启动";
+            rows.Add(new(c.ProcessId, c.ControlType.Id, area, c.IsEnabled, c.IsOffscreen, c.IsPassword,
+                n.GetCachedPropertyValue(AutomationElement.IsInvokePatternAvailableProperty) is not false,
+                c.IsKeyboardFocusable, dialog is "对话框" or "對話方塊" || dialog.Equals("dialog", StringComparison.OrdinalIgnoreCase),
+                id, goodText));
+            if (c.ControlType == ControlType.Document || depth == 10 || !goodText && depth == 0 || !Safe(rows[^1], pid)) break;
+            ct.ThrowIfCancellationRequested();
+            n = TreeWalker.RawViewWalker.GetParent(n, req);
+        }
+        return rows;
+    }
+
+    // The calibrated QQ panel has exactly one black two-character glyph mask. Confirm
+    // the complete mask at every matching midline, including laterally shifted duplicates.
+    internal static bool SingleGlyph(byte[] bgr)
+    {
+        if (bgr.Length != Width * Height * 3) return false;
+        var bin = new byte[Width * Height];
+        try
+        {
+            for (int i = 0, j = 0; i < bin.Length; i++, j += 3)
+                bin[i] = (byte)(bgr[j] + bgr[j + 1] + bgr[j + 2] < 180 ? 1 : 0);
+            var row = Label.Height / 2;
+            var sample = bin.AsSpan((Label.Top + row) * Width + Label.Left, Label.Width);
+            if (!sample.Contains((byte)1) || !sample.Contains((byte)0)) return false;
+            for (int y = row; y <= Height - Label.Height + row; y++)
+            {
+                var line = bin.AsSpan(y * Width, Width);
+                for (int from = 0; from <= Width - Label.Width;)
+                {
+                    var rel = line[from..].IndexOf(sample);
+                    if (rel < 0) break;
+                    var x = from + rel; from = x + 1;
+                    if (x == Label.Left && y == Label.Top + row) continue;
+                    var same = true;
+                    for (int h = 0; h < Label.Height; h++)
+                        if (!bin.AsSpan((y - row + h) * Width + x, Label.Width).SequenceEqual(
+                            bin.AsSpan((Label.Y + h) * Width + Label.X, Label.Width))) { same = false; break; }
+                    if (same) return false;
+                }
+            }
+            return true;
+        }
+        finally { Array.Clear(bin); }
+    }
+
+    // Independent veto for a central rectangular panel, even if all four anchors
+    // remain visible behind it and the panel text is too small or too large for OCR.
+    internal static bool CentrePanel(byte[] pixels)
+    {
+        if (pixels.Length != Width * Height * 3) return true;
+        bool Edge(bool vertical, int at, int from, int to)
+        {
+            var good = 0; var examined = 0;
+            for (var p = from; p < to; p += 4)
+            {
+                int index = 3 * (vertical ? p * Width + at : at * Width + p);
+                int delta = 3 * (vertical ? 1 : Width);
+                var left = index - 2 * delta; var right = index + delta;
+                var contrast = Math.Abs(pixels[left] - pixels[right]) + Math.Abs(pixels[left + 1] - pixels[right + 1]) +
+                    Math.Abs(pixels[left + 2] - pixels[right + 2]);
+                if (contrast >= 45) good++;
+                examined++;
+            }
+            return examined > 0 && good * 4 >= examined * 3;
+        }
+        var xEdges = new List<int>();
+        var yEdges = new List<int>();
+        for (int x = 295; x < 1695; x++)
+            if (Math.Abs(x - 960) >= 110 && Edge(true, x, 505, 575) && (xEdges.Count == 0 || x - xEdges[^1] > 4)) xEdges.Add(x);
+        if (xEdges.Count < 2) return false;
+        for (int y = 118; y < 950; y++)
+            if (Math.Abs(y - 540) >= 42 && Edge(false, y, 896, 1024) && (yEdges.Count == 0 || y - yEdges[^1] > 4)) yEdges.Add(y);
+        if (yEdges.Count < 2) return false;
+        if (xEdges.Count > 18 || yEdges.Count > 18) return true;
+        foreach (var x0 in xEdges.Where(x => x < 960))
+            foreach (var x1 in xEdges.Where(x => x > 960))
+                foreach (var y0 in yEdges.Where(y => y < 540))
+                    foreach (var y1 in yEdges.Where(y => y > 540))
+                        if (Edge(true, x0, y0 + 16, y1 - 16) && Edge(true, x1, y0 + 16, y1 - 16) &&
+                           Edge(false, y0, x0 + 16, x1 - 16) && Edge(false, y1, x0 + 16, x1 - 16)) return true;
+        return false;
+    }
+
+}

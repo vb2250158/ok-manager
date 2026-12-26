@@ -13,7 +13,7 @@ public sealed record OfficialLauncherProfile(
     string? HelperPath = null, string[]? HelperArguments = null, string? HelperWorkingDirectory = null,
     bool CloseStartedClient = false, string? UiLauncherSha256 = null, string? StartupUpdateProbeSha256 = null,
     bool MatchHoyoButtonPair = false, string? WeGameEntrySha256 = null, bool HandoffForeground = false,
-    EndfieldPage? EndfieldPage = null);
+    EndfieldPage? EndfieldPage = null, WeGameVisual? WeGameVisual = null);
 
 public static partial class OfficialLauncher
 {
@@ -149,6 +149,9 @@ public static partial class OfficialLauncher
             (id != "custom-ok-nikke-cn" || !IsDigest(entry) ||
              !IsWeGameBrowser(profile) || !IsDigest(profile.UiLauncherSha256)))
             return "国服启动器需要已核实的 WeGame 专属入口和页面程序。";
+        if (profile.WeGameVisual is { } weGame &&
+            (profile.WeGameEntrySha256 == null || profile.StartButton != "启动" || !IsWeGameVisual(weGame)))
+            return Localization.Loc.Get("WG_Binding");
         if (profile.EndfieldPage is { } page &&
             (id != "ok-end-field" || profile.Arguments is not ["--game=endfield", "--reason=4"] ||
              profile.StartButton != "开始游戏" || profile.UiLauncherPath is not { } view || !Matches(view, "Games.exe") ||
