@@ -314,6 +314,145 @@ public sealed class RunEvidenceWriterTests : IDisposable
         Assert.Contains("128 MiB", Assert.Single(warnings));
     }
 
+    private static readonly CaptureWindowIdentity BoundGame = new(12, 34, 123456789, @"D:\Sample\Game.exe");
+
+    private sealed class BoundCapturer(Func<int, string, (WindowCaptureResult? Frame, bool Blank)> read) : IWindowCapturer
+    {
+        public readonly List<CaptureWindowIdentity> Bindings = [];
+        public readonly List<string> Paths = [];
+        public int Unbound;
+
+        public WindowCaptureResult? CaptureBoundSample(GameWindowSpec spec, CaptureWindowIdentity identity,
+            string path, out bool noPixels)
+        {
+            Bindings.Add(identity);
+            Paths.Add(path);
+            var sample = read(Paths.Count, path);
+            noPixels = sample.Blank;
+            return sample.Frame;
+        }
+
+        public WindowCaptureResult? CaptureProcessWindow(IReadOnlyCollection<int> ids, GameWindowSpec? skip, string path)
+            => throw new NotSupportedException();
+        public WindowCaptureResult? CaptureMatchingWindow(GameWindowSpec spec, string path)
+        {
+            Unbound++;
+            return null;
+        }
+    }
+
+    [Fact]
+    public async Task BlankBoundSampleRecapturesFreshPixelsInTheSameSequence()
+    {
+        using var monitor = Start();
+        var secondRead = DateTimeOffset.MinValue;
+        byte[]? expected = null;
+        var capturer = new BoundCapturer((n, path) =>
+        {
+            if (n == 2)
+            {
+                File.WriteAllText(path, "discard this partial capture");
+                return (null, true);
+            }
+            RunReportTests.SaveSample(path, n * 40);
+            if (n == 3)
+            {
+                expected = File.ReadAllBytes(path);
+                secondRead = DateTimeOffset.Now;
+            }
+            return (new("private-window", 160, 90, [(byte)(n * 40)]), false);
+        });
+        await using var recorder = new RunFrameRecorder(capturer, monitor.Capture, () => [], null, _ => long.MaxValue, BoundGame);
+        for (var i = 0; i < 3; ++i) await recorder.CaptureOnceAsync();
+        monitor.Finish(new("demo", 0, false));
+        var evidence = Read(monitor);
+        Assert.False(evidence.HasGaps);
+        Assert.Equal(3, evidence.CaptureCount);
+        Assert.Equal([1, 2, 3], evidence.Frames.Select(f => f.Sequence));
+        Assert.Equal(4, capturer.Paths.Distinct().Count());
+        Assert.All(capturer.Bindings, b => Assert.Same(BoundGame, b));
+        Assert.Equal(0, capturer.Unbound);
+        Assert.True(evidence.Frames[1].Time >= secondRead);
+        Assert.NotNull(expected);
+        Assert.Equal(expected, File.ReadAllBytes(Path.Combine(monitor.Capture.FramesDirectory, "00002-game.jpg")));
+        Assert.Empty(Directory.GetFiles(monitor.Capture.FramesDirectory, "*.pending"));
+    }
+
+    [Theory]
+    [InlineData("rejected", 1)]
+    [InlineData("io", 1)]
+    [InlineData("low", 0)]
+    [InlineData("low-after-blank", 1)]
+    [InlineData("short-interval", 1)]
+    [InlineData("still-blank", 2)]
+    [InlineData("lost-binding", 2)]
+    [InlineData("io-after-blank", 2)]
+    [InlineData("cancel", 1)]
+    [InlineData("cancel-retry", 2)]
+    [InlineData("dispose", 1)]
+    public async Task FailedBoundCaptureKeepsOneGapWithoutLateFiles(string reason, int calls)
+    {
+        using var cancel = new CancellationTokenSource();
+        var frames = new List<RunFrame>();
+        var capture = new RunCapture
+        {
+            FramesDirectory = Path.Combine(_root, "frames"),
+            GameWindow = new() { Process = "Game.exe" },
+            Interval = TimeSpan.FromMilliseconds(reason == "short-interval" ? 1 : 3000),
+            OnFrame = frames.Add
+        };
+        var capturer = new BoundCapturer((n, path) =>
+        {
+            if (reason == "rejected" || n == 2 && reason == "lost-binding") return (null, false);
+            if (reason == "io" || n == 2 && reason == "io-after-blank") throw new IOException();
+            if (reason == "cancel" || n == 2 && reason == "cancel-retry")
+            {
+                cancel.Cancel();
+                if (n == 2)
+                {
+                    RunReportTests.SaveSample(path);
+                    return (new("private-window", 160, 90, [88]), false);
+                }
+            }
+            return (null, true);
+        });
+        long Available(string _) => reason == "low" || reason == "low-after-blank" && capturer.Paths.Count > 0
+            ? 1 : long.MaxValue;
+        var recorder = new RunFrameRecorder(capturer, capture, () => [], null, Available, BoundGame);
+        var running = recorder.CaptureOnceAsync(cancel.Token);
+        if (reason == "dispose") await recorder.DisposeAsync();
+        if (reason == "cancel") await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
+        else await running;
+        await recorder.DisposeAsync();
+        var gap = Assert.Single(frames);
+        Assert.Equal((1, RunFrameKinds.Gap), (gap.Sequence, gap.Kind));
+        Assert.Equal(calls, capturer.Paths.Count);
+        Assert.Equal(0, capturer.Unbound);
+        Assert.All(capturer.Bindings, b => Assert.Same(BoundGame, b));
+        if (Directory.Exists(capture.FramesDirectory)) Assert.Empty(Directory.GetFiles(capture.FramesDirectory));
+    }
+
+    [Theory]
+    [InlineData(true, "仍为空白")]
+    [InlineData(false, "未取得图像")]
+    public async Task BoundRetryReportsOnceWithoutHidingStorageErrorsOrDisclosingPrivateData(bool stillBlank, string reason)
+    {
+        using var monitor = Start();
+        var warnings = new List<string>();
+        var capturer = new BoundCapturer((n, path) =>
+        {
+            if (n == 5) throw new IOException($"private-window {BoundGame.Image} {path}");
+            return (null, n % 2 != 0 || stillBlank);
+        });
+        await using var recorder = new RunFrameRecorder(capturer, monitor.Capture, () => [], warnings.Add, _ => long.MaxValue, BoundGame);
+        for (var i = 0; i < 3; i++) await recorder.CaptureOnceAsync();
+        Assert.Equal(5, capturer.Paths.Count);
+        Assert.Collection(warnings, warning => Assert.Contains(reason, warning), warning => Assert.Contains(nameof(IOException), warning));
+        Assert.DoesNotContain("private-window", string.Join("", warnings));
+        Assert.DoesNotContain(BoundGame.Image, string.Join("", warnings));
+        Assert.DoesNotContain(monitor.Capture.FramesDirectory, string.Join("", warnings));
+    }
+
     [Theory]
     [InlineData("empty")]
     [InlineData("partial")]

@@ -42,6 +42,14 @@ public interface IWindowCapturer
 
     /// <summary>Capturers without an identity check cannot substitute an arbitrary same-name window.</summary>
     WindowCaptureResult? CaptureBoundWindow(GameWindowSpec spec, CaptureWindowIdentity identity, string jpegPath) => null;
+
+    /// <summary>Only a verified bound window with no usable pixels can be sampled again. Null alone is ambiguous.</summary>
+    WindowCaptureResult? CaptureBoundSample(GameWindowSpec spec, CaptureWindowIdentity identity, string jpegPath, out bool noPixels)
+    {
+        var result = CaptureBoundWindow(spec, identity, jpegPath);
+        noPixels = result != null && FrameFingerprint.IsBlank(result.Fingerprint);
+        return result;
+    }
 }
 
 /// <summary>Grayscale fingerprints (<see cref="Width"/>×<see cref="Height"/> bytes) and their difference.</summary>
@@ -82,6 +90,7 @@ public sealed class RunFrameRecorder : IAsyncDisposable
 {
     private static readonly TimeSpan FirstCaptureDelay = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan MinGapBetweenCaptures = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan BlankRetryDelay = TimeSpan.FromMilliseconds(100);
     // Reserve room for the manifest, the report and the next project's normal log.
     private const long MinimumFreeBytes = 128L * 1024 * 1024;
 
@@ -102,6 +111,7 @@ public sealed class RunFrameRecorder : IAsyncDisposable
     private byte[]? _lastGame;
     private DateTimeOffset _lastCaptureAt = DateTimeOffset.MinValue;
     private bool _warnedFailure;
+    private bool _warnedBlank;
 
     public RunFrameRecorder(IWindowCapturer capturer, RunCapture capture, Func<IReadOnlyCollection<int>> processIds,
         Action<string>? warn = null, ProcessStartInfo? officialHelper = null)
@@ -112,13 +122,14 @@ public sealed class RunFrameRecorder : IAsyncDisposable
     }
 
     internal RunFrameRecorder(IWindowCapturer capturer, RunCapture capture, Func<IReadOnlyCollection<int>> processIds,
-        Action<string>? warn, Func<string, long> availableBytes)
+        Action<string>? warn, Func<string, long> availableBytes, CaptureWindowIdentity? identity = null)
     {
         _capturer = capturer;
         _capture = capture;
         _ = processIds;
         _warn = warn;
         _availableBytes = availableBytes;
+        _identity = identity;
     }
 
     public void Start()
@@ -185,9 +196,7 @@ public sealed class RunFrameRecorder : IAsyncDisposable
 
             var sequence = ++_sequence;
             Volatile.Write(ref _pending, sequence);
-            Capture(sequence, RunFrameKinds.Game, ref _lastGame,
-                path => _identity is null ? _capturer.CaptureMatchingWindow(game, path) :
-                    _capturer.CaptureBoundWindow(game, _identity, path));
+            await CaptureGameAsync(sequence, game, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -195,23 +204,55 @@ public sealed class RunFrameRecorder : IAsyncDisposable
         }
     }
 
-    private void Capture(int sequence, string kind, ref byte[]? previous, Func<string, WindowCaptureResult?> capture)
+    private bool CanWriteFrame(string path)
     {
-        var fileName = $"{sequence:D5}-{kind}.jpg";
+        if (_availableBytes(path) < MinimumFreeBytes)
+        {
+            WarnOnce("可用磁盘空间不足 128 MiB，暂停截图。空间恢复后自动继续。");
+            return false;
+        }
+        Directory.CreateDirectory(_capture.FramesDirectory);
+        return (File.GetAttributes(_capture.FramesDirectory) & FileAttributes.ReparsePoint) == 0;
+    }
+
+    private async Task CaptureGameAsync(int sequence, GameWindowSpec game, CancellationToken ct)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var fileName = $"{sequence:D5}-{RunFrameKinds.Game}.jpg";
         var path = Path.Combine(_capture.FramesDirectory, fileName);
-        var temporary = Path.Combine(_capture.FramesDirectory, $".{Guid.NewGuid():N}.pending");
+        string NewTemporary() => Path.Combine(_capture.FramesDirectory, $".{Guid.NewGuid():N}.pending");
+        var temporary = NewTemporary();
         var delivered = false;
         try
         {
-            if (_availableBytes(path) < MinimumFreeBytes)
+            if (!CanWriteFrame(path)) return;
+            var noPixels = false;
+            var result = _identity is null ? _capturer.CaptureMatchingWindow(game, temporary) :
+                _capturer.CaptureBoundSample(game, _identity, temporary, out noPixels);
+            if (_identity != null && noPixels)
             {
-                WarnOnce("可用磁盘空间不足 128 MiB，暂停截图。空间恢复后自动继续。");
-                return;
+                // Stay inside this sequence and its lock. A second sample must write its own file.
+                File.Delete(temporary);
+                if (Stopwatch.GetElapsedTime(started) + BlankRetryDelay >= _capture.Interval) return;
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
+                await Task.Delay(BlankRetryDelay, stop.Token).ConfigureAwait(false);
+                if (!CanWriteFrame(path) || stop.IsCancellationRequested ||
+                    Stopwatch.GetElapsedTime(started) >= _capture.Interval) return;
+                temporary = NewTemporary();
+                result = _capturer.CaptureBoundSample(game, _identity, temporary, out noPixels);
+                if (stop.IsCancellationRequested || Stopwatch.GetElapsedTime(started) >= _capture.Interval) return;
+                if (noPixels || result is null)
+                {
+                    // Do not consume the separate disk/IO warning, or disclose the title or binding.
+                    if (!_warnedBlank)
+                    {
+                        _warnedBlank = true;
+                        _warn?.Invoke(noPixels ? "原游戏窗口重采仍为空白，已记录缺帧。" : "原游戏窗口重采未取得图像，已记录缺帧。");
+                    }
+                    return;
+                }
             }
-            // The helper is already running. Isolate access errors here and retry next tick.
-            Directory.CreateDirectory(_capture.FramesDirectory);
-            if ((File.GetAttributes(_capture.FramesDirectory) & FileAttributes.ReparsePoint) != 0) return;
-            var result = capture(temporary);
+            var capturedAt = DateTimeOffset.Now;
             if (result is null || FrameFingerprint.IsBlank(result.Fingerprint)) return;
             if (Volatile.Read(ref _pending) != sequence) return;
             File.Move(temporary, path);
@@ -220,15 +261,20 @@ public sealed class RunFrameRecorder : IAsyncDisposable
                 File.Delete(path);
                 return;
             }
-            var change = FrameFingerprint.Difference(previous, result.Fingerprint);
-            previous = result.Fingerprint;
+            var change = FrameFingerprint.Difference(_lastGame, result.Fingerprint);
+            _lastGame = result.Fingerprint;
             _capture.OnFrame?.Invoke(new RunFrame(
-                sequence, DateTimeOffset.Now, kind, fileName, result.Width, result.Height, change, null));
+                sequence, capturedAt, RunFrameKinds.Game, fileName, result.Width, result.Height, change, null));
             delivered = true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || _cts.IsCancellationRequested)
+        {
+            ct.ThrowIfCancellationRequested();
         }
         catch (Exception ex)
         {
-            if (Volatile.Read(ref _stopped) == 0) WarnOnce($"截图失败（之后的失败不再提示）: {ex.Message}");
+            if (Volatile.Read(ref _stopped) == 0)
+                WarnOnce($"截图失败（之后的失败不再提示）: {(_identity is null ? ex.Message : ex.GetType().Name)}");
         }
         finally
         {

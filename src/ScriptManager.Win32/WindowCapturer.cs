@@ -28,20 +28,24 @@ public sealed partial class WindowCapturer : IWindowCapturer
         if (processIds.Count == 0) return null;
         var ids = processIds as ISet<int> ?? new HashSet<int>(processIds);
         var window = FindLargestWindow(w => ids.Contains(w.ProcessId) && !(exclude?.Matches(w.ProcessName, w.Title) ?? false));
-        return window is null ? null : Capture(window, jpegPath);
+        return window is null ? null : Capture(window, jpegPath, out _);
     }
 
     public WindowCaptureResult? CaptureMatchingWindow(GameWindowSpec spec, string jpegPath)
     {
         var window = FindLargestWindow(w => spec.Matches(w.ProcessName, w.Title), requireUnique: true);
-        return window is null ? null : Capture(window, jpegPath);
+        return window is null ? null : Capture(window, jpegPath, out _);
     }
 
     public WindowCaptureResult? CaptureBoundWindow(GameWindowSpec spec, CaptureWindowIdentity identity, string jpegPath)
+        => CaptureBoundSample(spec, identity, jpegPath, out _);
+
+    public WindowCaptureResult? CaptureBoundSample(GameWindowSpec spec, CaptureWindowIdentity identity, string jpegPath, out bool noPixels)
     {
+        noPixels = false;
         var window = FindLargestWindow(w => w.Handle == identity.Handle && w.ProcessId == identity.ProcessId &&
             spec.Matches(w.ProcessName, w.Title));
-        return window is null ? null : Capture(window, jpegPath, identity);
+        return window is null ? null : Capture(window, jpegPath, out noPixels, identity);
     }
 
     private sealed record WindowInfo(IntPtr Handle, int ProcessId, string Title, int Width, int Height)
@@ -84,8 +88,9 @@ public sealed partial class WindowCapturer : IWindowCapturer
         }
     }
 
-    private static WindowCaptureResult? Capture(WindowInfo window, string jpegPath, CaptureWindowIdentity? identity = null)
+    private static WindowCaptureResult? Capture(WindowInfo window, string jpegPath, out bool noPixels, CaptureWindowIdentity? identity = null)
     {
+        noPixels = false;
         var previous = SetThreadDpiAwarenessContext(DpiAwarenessPerMonitorV2);
         try
         {
@@ -97,11 +102,10 @@ public sealed partial class WindowCapturer : IWindowCapturer
 
             using var bitmap = new Bitmap(width, height, PixelFormat.Format32bppRgb);
             var fingerprint = PrintClient(window.Handle, bitmap);
-            if (FrameFingerprint.IsBlank(fingerprint))
+            if (FrameFingerprint.IsBlank(fingerprint) && CanCopyScreen(window, width, height, out var origin))
             {
                 // Screen pixels may belong to a different application. Only use this fallback while
                 // the same unobstructed client rectangle is in front, both before and after copying.
-                if (!CanCopyScreen(window, width, height, out var origin)) return null;
                 try
                 {
                     using var g = Graphics.FromImage(bitmap);
@@ -113,8 +117,18 @@ public sealed partial class WindowCapturer : IWindowCapturer
                 fingerprint = ComputeFingerprint(bitmap);
             }
 
-            if (FrameFingerprint.IsBlank(fingerprint) || !SameWindow(window, identity) || IsSensitiveTitle(GetTitle(window.Handle)))
+            if (!SameWindow(window, identity)) return null;
+            var title = GetTitle(window.Handle);
+            if (IsSensitiveTitle(title)) return null;
+            if (FrameFingerprint.IsBlank(fingerprint))
+            {
+                // A rejected screen copy never grants access to screen pixels. A new attempt
+                // starts over with the exact binding, including all visibility and title checks.
+                noPixels = identity != null && title == window.Title &&
+                    IsWindowVisible(window.Handle) && !IsIconic(window.Handle) && !IsCloaked(window.Handle) &&
+                    GetClientRect(window.Handle, out var afterRect) && afterRect.Right == width && afterRect.Bottom == height;
                 return null;
+            }
             SaveJpeg(bitmap, jpegPath);
             return new WindowCaptureResult(window.Title, width, height, fingerprint);
         }
