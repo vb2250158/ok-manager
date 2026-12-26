@@ -13,6 +13,7 @@ internal sealed class DailyClaimTemplates
 {
     private readonly record struct Patch(Rectangle Area, byte[] Bgr);
     private readonly List<Patch> _identity = [], _panel = [], _claimed = [], _pending = [];
+    private readonly List<List<Patch>> _panelVariants = [];
     private ClaimIdentityReference[][]? _choices;
     private Size _size;
     internal Size FrameSize => _size;
@@ -33,31 +34,46 @@ internal sealed class DailyClaimTemplates
             (binding?.Identity ?? [], rules._identity), (profile.Panel, rules._panel),
             (profile.Claimed ?? [], rules._claimed), (profile.Pending ?? [], rules._pending)
         ];
-        Dictionary<string, string>? pins = null;
+        var pins = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        bool AddVariants(ClaimRegion[] primary, IReadOnlyList<IClaimVariant> variants, List<List<Patch>> choices)
+        {
+            if (primary.Any(r => r is null || string.IsNullOrWhiteSpace(r.File)) ||
+                primary.Any(r => !string.Equals(r.File, primary[0].File, StringComparison.OrdinalIgnoreCase)) ||
+                variants[0] is null) return false;
+
+            var references = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                { [primary[0].File] = variants[0].BaseSha256 };
+            foreach (var variant in variants)
+            {
+                if (variant is null || string.IsNullOrWhiteSpace(variant.File) ||
+                    !references.TryAdd(variant.File, variant.Sha256) ||
+                    !string.Equals(variant.BaseSha256, variants[0].BaseSha256, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                var patches = new List<Patch>();
+                choices.Add(patches);
+                groups.Add((primary.Select(r => r with { File = variant.File }).ToArray(), patches));
+            }
+            // One file may supply separate identity and heading regions, with the same digest.
+            foreach (var (file, digest) in references)
+                if (!pins.TryAdd(file, digest) && !string.Equals(pins[file], digest, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            return true;
+        }
+
         List<List<Patch>>? identities = null;
         if (binding?.IdentityVariants is { Length: > 0 } variants)
         {
-            var primary = binding.Identity!;
-            if (primary.Any(r => r is null || string.IsNullOrWhiteSpace(r.File)) ||
-                primary.Any(r => !string.Equals(r.File, primary[0].File, StringComparison.OrdinalIgnoreCase)) ||
-                variants[0] is null) return null;
-
-            pins = new(StringComparer.OrdinalIgnoreCase) { [primary[0].File] = variants[0].BaseSha256 };
             identities = [rules._identity];
-            foreach (var variant in variants)
-            {
-                if (variant is null || variant.AccountKey != binding.AccountKey ||
-                    string.IsNullOrWhiteSpace(variant.File) || !pins.TryAdd(variant.File, variant.Sha256) ||
-                    !string.Equals(variant.BaseSha256, variants[0].BaseSha256, StringComparison.OrdinalIgnoreCase))
-                    return null;
-                var patches = new List<Patch>();
-                identities.Add(patches);
-                groups.Add((primary.Select(r => r with { File = variant.File }).ToArray(), patches));
-            }
-            var digests = pins.Values.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (digests.Count != pins.Count) return null;
-            if (UsesAnotherRole(root, profile, binding, pins, digests)) return null;
+            if (variants.Any(v => v is null || v.AccountKey != binding.AccountKey) ||
+                !AddVariants(binding.Identity!, variants, identities)) return null;
+            // A heading is shared by all accounts. Only files that supply this binding's identity
+            // regions are subject to the cross-role check, before merging the panel pins.
+            if (UsesAnotherRole(root, profile, binding, pins, pins.Values.ToHashSet(StringComparer.OrdinalIgnoreCase)))
+                return null;
         }
+        if (profile.PanelVariants is { } panels && !AddVariants(profile.Panel, panels, rules._panelVariants))
+            return null;
+        if (pins.Count > 0 && pins.Values.Distinct(StringComparer.OrdinalIgnoreCase).Count() != pins.Count) return null;
         var regions = groups.SelectMany(g => g.Regions.Select(r => (Region: r, g.Patches))).ToList();
         if (regions.Any(r => r.Region is null || string.IsNullOrWhiteSpace(r.Region.File) ||
             r.Region.File.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)) return null;
@@ -70,7 +86,7 @@ internal sealed class DailyClaimTemplates
                 file.Length is 0 or > 32 * 1024 * 1024) return null;
             using var stream = file.OpenRead();
             string digest = Convert.ToHexStringLower(SHA256.HashData(stream));
-            if (pins is not null && pins.TryGetValue(source.Key, out var expected) &&
+            if (pins.TryGetValue(source.Key, out var expected) &&
                 !string.Equals(digest, expected, StringComparison.OrdinalIgnoreCase)) return null;
             rules.SourceHashes.Add(digest);
             stream.Position = 0;
@@ -137,7 +153,8 @@ internal sealed class DailyClaimTemplates
     {
         bool Hit(Patch template, double threshold) =>
             Matches(template.Bgr, ReadPatch(frame, template.Area), threshold);
-        if (frame.Size != _size || !_panel.All(p => Hit(p, .93)))
+        bool FullPanel(List<Patch> group) => group.All(p => Hit(p, .93));
+        if (frame.Size != _size || (!FullPanel(_panel) && !_panelVariants.Any(FullPanel)))
             return new(false, false, false, false);
         return new(true, MatchesIdentity(frame),
             _claimed.Count > 0 && _claimed.All(p => Hit(p, .94)),

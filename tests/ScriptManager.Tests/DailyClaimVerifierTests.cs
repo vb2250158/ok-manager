@@ -52,6 +52,9 @@ public sealed class DailyClaimVerifierTests : IDisposable
     // the daily tab and two separate tiers. Unrelated screen pixels may change throughout a run.
     private static void SaveFrame(string path, string state)
     {
+        var parts = state.Split('/', 2);
+        var panel = parts.Length == 2 ? parts[0] : "";
+        state = parts[^1];
         using var image = new Bitmap(160, 90);
         using (var g = Graphics.FromImage(image))
         {
@@ -70,6 +73,10 @@ public sealed class DailyClaimVerifierTests : IDisposable
                 g.FillRectangle(Brushes.DarkSlateGray, 16, y, 16, height);
             }
             Draw(40, state is not ("weekly" or "hud"));
+            if (panel == "flat") g.FillRectangle(Brushes.Gray, 40, 16, 32, 32);
+            if (panel is "dark" or "upper" or "lower" or "mid")
+                g.FillRectangle(panel == "mid" ? Brushes.LightGray : Brushes.Gray,
+                    state == "weekly" ? 56 : 40, panel == "lower" ? 32 : 16, 16, panel is "upper" or "lower" ? 16 : 32);
             Draw(80, state != "pending");
             Draw(120, state is not ("pending" or "partial"));
         }
@@ -116,6 +123,175 @@ public sealed class DailyClaimVerifierTests : IDisposable
             [item], [], item.EndedAt, Verify);
 
     private static string Hash(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+
+    private void WritePanelProfile(Action<JsonObject>? edit = null)
+    {
+        var profile = JsonNode.Parse(File.ReadAllText(Profile))!.AsObject();
+        profile["Panel"] = JsonSerializer.SerializeToNode(new[]
+        {
+            new ClaimRegion("before.png", 40, 16, 32, 16),
+            new ClaimRegion("before.png", 40, 32, 32, 16)
+        });
+        var variants = new JsonArray();
+        foreach (var shade in new[] { "mid", "dark" })
+        {
+            var file = shade + ".png";
+            SaveFrame(Path.Combine(Root, file), shade + "/claimed");
+            variants.Add(new JsonObject
+            {
+                ["File"] = file, ["Sha256"] = Hash(Path.Combine(Root, file)),
+                ["BaseSha256"] = Hash(Path.Combine(Root, "before.png"))
+            });
+        }
+        profile["PanelVariants"] = variants;
+        edit?.Invoke(profile);
+        File.WriteAllText(Profile, profile.ToJsonString());
+    }
+
+    [Fact]
+    public void PanelVariantsMatchOneCompleteHeadingOnOneFrameAndKeepTheLatestDecision()
+    {
+        Assert.False(Verify(Record("pending,dark/claimed")).Completed);
+        WritePanelProfile();
+        Assert.True(Verify(Record()).Completed);
+        Assert.True(Verify(Record("pending,mid/claimed")).Completed);
+        var dark = Record("pending,dark/claimed");
+        Assert.True(Verify(dark).Completed);
+        Assert.True(Skip(dark));
+        foreach (var sequence in new[] { "upper/claimed,lower/claimed", "pending,dark/weekly", "pending,flat/claimed",
+                     "claimed,dark/pending", "claimed,dark/other", "claimed,mid/partial" })
+            Assert.False(Verify(Record(sequence)).Completed, sequence);
+        Assert.False(Verify(Record("pending,dark/claimed", exitCode: 2)).Completed);
+        File.SetLastWriteTimeUtc(Path.Combine(Root, "dark.png"), dark.EndedAt.UtcDateTime.AddMinutes(1));
+        Assert.False(Skip(dark));
+    }
+
+    [Theory]
+    [InlineData("Sha256")]
+    [InlineData("BaseSha256")]
+    [InlineData("X")]
+    [InlineData("File")]
+    [InlineData("duplicate")]
+    [InlineData("renamed")]
+    [InlineData("missing")]
+    [InlineData("resized")]
+    [InlineData("empty")]
+    [InlineData("null-list")]
+    [InlineData("null-item")]
+    [InlineData("flat")]
+    [InlineData("two-bases")]
+    public void InvalidPanelVariantsCannotFallBackToAnOtherwiseValidBase(string field)
+    {
+        WritePanelProfile(p =>
+        {
+            var variants = p["PanelVariants"]!.AsArray();
+            var v = variants[1]!;
+            var image = Path.Combine(Root, "dark.png");
+            switch (field)
+            {
+                case "duplicate": variants.Add(v.DeepClone()); break;
+                case "renamed":
+                    File.Copy(Path.Combine(Root, "mid.png"), image, overwrite: true);
+                    v["Sha256"] = Hash(image);
+                    break;
+                case "missing": File.Delete(image); break;
+                case "resized":
+                    using (var bmp = new Bitmap(130, 90)) bmp.Save(image, ImageFormat.Png);
+                    v["Sha256"] = Hash(image);
+                    break;
+                case "empty": variants.Clear(); break;
+                case "null-list": p["PanelVariants"] = null; break;
+                case "null-item": variants.Add(null); break;
+                case "flat":
+                    SaveFrame(image, "flat/claimed");
+                    v["Sha256"] = Hash(image);
+                    break;
+                case "two-bases": p["Panel"]![1]!["File"] = "after.png"; break;
+                default: v[field] = field == "File" ? "../dark.png" : "invalid"; break;
+            }
+        });
+        var report = Record();
+        Assert.False(Verify(report).Completed);
+        Assert.False(Skip(report));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SharedPanelVariantsNeverChangeWhichIdentityEachAccountMayUse(bool borrowIdentity)
+    {
+        const string a = "AAAA1111AAAA1111", b = "BBBB2222BBBB2222";
+        const string script = March7thQueueArguments.ScriptId;
+        WritePanelProfile();
+        SaveFrame(Path.Combine(Root, "second.png"), "other");
+        SaveFrame(Path.Combine(Root, "second-dark.png"), "dark/other");
+        ClaimBinding Role(string key, string primary, string alternate) =>
+            new(Target, true, key, [new(primary, 0, 16, 32, 32)],
+                [new(key, alternate, Hash(Path.Combine(Root, alternate)), Hash(Path.Combine(Root, primary)))]);
+        var settings = JsonNode.Parse(File.ReadAllText(Profile))!;
+        settings["ScriptId"] = script;
+        settings["Bindings"] = JsonSerializer.SerializeToNode(new[]
+        {
+            Role(a, "before.png", "dark.png"),
+            Role(b, "second.png", borrowIdentity ? "dark.png" : "second-dark.png")
+        });
+        File.WriteAllText(Path.Combine(Root, script + ".json"), settings.ToJsonString());
+        DailyFrameObservation? Observe(string key, string state)
+        {
+            var path = Path.Combine(_paths.BaseDirectory, "observed.jpg");
+            SaveFrame(path, state);
+            return DailyClaimVerifier.InspectFrame(_paths, script, Target, key, path);
+        }
+        if (borrowIdentity)
+        {
+            Assert.Null(Observe(b, "dark/claimed"));
+            return;
+        }
+        Assert.True(Observe(a, "dark/claimed")?.IdentityMatched);
+        Assert.True(Observe(b, "dark/other")?.IdentityMatched);
+        Assert.Equal(new DailyFrameObservation(true, false, true, false), Observe(b, "dark/claimed"));
+        Assert.Equal(new DailyFrameObservation(true, false, true, false), Observe(a, "dark/other"));
+        Assert.Null(Observe(March7thQueueArguments.Current, "dark/other"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PanelVariantsMayShareAFileWithDistinctIdentityAndRewardRegionsOnlyWithConsistentPins(bool conflict)
+    {
+        WriteLightingProfile();
+        WritePanelProfile(p =>
+        {
+            var file = Path.Combine(Root, "dark.png");
+            SaveFrame(file, "dark/dim");
+            var identity = p["Bindings"]![0]!["IdentityVariants"]![0]!;
+            identity["File"] = "dark.png";
+            identity["Sha256"] = Hash(file);
+            p["Claimed"]![0]!["File"] = "dark.png";
+            if (!conflict) p["PanelVariants"]![1]!["Sha256"] = Hash(file);
+        });
+        Assert.Equal(!conflict, Verify(Record("pending,dark/dim")).Completed);
+        Assert.Equal(!conflict, Verify(Record("pending,dark/claimed")).Completed);
+        Assert.False(Verify(Record("pending,dark/other")).Completed);
+        Assert.False(Verify(Record("claimed,dark/partial")).Completed);
+    }
+
+    [Fact]
+    public void PanelVariantCalibrationIsNotAnIndependentFrame()
+    {
+        WritePanelProfile(p =>
+        {
+            var file = Path.Combine(Root, "dark.jpg");
+            SaveFrame(file, "dark/claimed");
+            var v = p["PanelVariants"]![1]!;
+            v["File"] = "dark.jpg";
+            v["Sha256"] = Hash(file);
+        });
+        Assert.True(DailyClaimVerifier.InspectFrame(_paths, Script, Target, null, Path.Combine(Root, "dark.jpg"))?.IsReferenceFrame);
+        var item = Record("pending,dark/claimed");
+        Assert.Equal("game-frame-invalid", Verify(item).Reason);
+        Assert.False(Skip(item));
+    }
 
     private void WriteLightingProfile(Action<JsonObject>? change = null)
     {
