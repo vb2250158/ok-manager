@@ -258,6 +258,72 @@ public class GameProcessTreeTests
             Assert.Single(reported).Select(p => p.Id));
     }
 
+    [Fact]
+    public async Task Wait_does_not_wait_for_taptap_and_orphaned_conhost_after_script_exits()
+    {
+        // TapTap-distributed games (e.g. NTE / Endfield) leave TapTap.exe Electron processes
+        // and sometimes a console host kept alive by the inherited console handle (#137).
+        var job = new FakeJob(new[]
+        {
+            P(16512, 15724, @"C:\Windows\System32\conhost.exe"), // parent script PID 15724 already exited
+            P(5216, 15724, @"I:\TapTap\TapTap.exe"),
+            P(12840, 5216, @"I:\TapTap\TapTap.exe"),
+            P(49216, 5216, @"I:\TapTap\TapTap.exe"),
+        });
+        var reported = new List<IReadOnlyList<JobProcessInfo>>();
+
+        var left = await job.WaitForScriptProcessesExitAsync(
+            new GameProcessTracker("Endfield.exe"), reported.Add, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(new[] { 5216, 12840, 16512, 49216 }, left.Select(p => p.Id).OrderBy(id => id));
+        Assert.Empty(reported);
+    }
+
+    [Fact]
+    public async Task Stop_interrupts_the_worker_wait_even_with_taptap_descendants()
+    {
+        using var stop = new CancellationTokenSource();
+        var job = new FakeJob(new[]
+        {
+            P(43, 42, "webview.exe"),
+            P(42, 41, "service.exe"),
+            P(41, 40, "TapTap.exe"),
+            P(44, 40, "worker.exe"),
+        });
+        var wait = job.WaitForScriptProcessesExitAsync(new GameProcessTracker("Endfield.exe"), pending =>
+        {
+            Assert.Equal(44, Assert.Single(pending).Id);
+            stop.Cancel();
+        }, stop.Token);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task Wait_still_waits_for_script_process_when_taptap_is_also_present()
+    {
+        var job = new FakeJob(
+            new[]
+            {
+                P(16512, 15724, @"C:\Windows\System32\conhost.exe"),
+                P(34948, 15724, @"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe"),
+                P(5216, 15724, @"I:\TapTap\TapTap.exe"),
+            },
+            new[]
+            {
+                P(16512, 15724, @"C:\Windows\System32\conhost.exe"),
+                P(5216, 15724, @"I:\TapTap\TapTap.exe"),
+            });
+        var reported = new List<IReadOnlyList<JobProcessInfo>>();
+
+        var left = await job.WaitForScriptProcessesExitAsync(
+            new GameProcessTracker("Endfield.exe"), reported.Add, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(new[] { 5216, 16512 }, left.Select(p => p.Id).OrderBy(id => id));
+        Assert.Equal(new[] { 16512, 34948 }, Assert.Single(reported).Select(p => p.Id).OrderBy(id => id));
+    }
+
     [Theory]
     [InlineData(@"C:\platform-tools\adb.exe", true)]
     [InlineData(@"D:\Nox\bin\nox_adb.exe", true)]
@@ -266,6 +332,7 @@ public class GameProcessTreeTests
     [InlineData(@"C:\Program Files\Tencent\WeType\MetasequoiaImeServer.exe", true)]
     [InlineData(@"C:\Program Files\Tencent\WeType\MetasequoiaImeWatchdog.exe", true)]
     [InlineData(@"C:\Windows\System32\ctfmon.exe", true)]
+    [InlineData(@"I:\TapTap\TapTap.exe", true)]
     [InlineData(@"C:\Program Files\Netease\MuMuPlayer-12.0\nx_main\MuMuManager.exe", false)]
     [InlineData(@"C:\Windows\System32\conhost.exe", false)]
     [InlineData(@"C:\a\python.exe", false)]

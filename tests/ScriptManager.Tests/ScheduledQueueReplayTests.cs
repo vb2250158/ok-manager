@@ -420,41 +420,37 @@ public class ScheduledQueueReplayTests
             Times = [At("04:00", "original"), At("05:00", "next"), At("05:02", "independent")] });
         var later = Four.AddHours(1);
         var now = later.AddSeconds(2);
-        var handoff = new ScheduledHandoff();
         var disconnect = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var error = new IOException("disconnect");
         bool busy = true;
-        int starts = 0, checks = 0, releases = 0;
-        void Poll(bool interrupted)
+        int starts = 0, releases = 0;
+        var checks = new List<bool>();
+        var handoff = new ScheduledQueueHandoff(interrupted =>
         {
-            if (handoff.IsClosing) return;
+            if (!busy) checks.Add(interrupted);
             var batch = GroupSchedulePlanner.FindDue(settings, now);
-            if (batch is null) return;
-            var ready = batch.Availability(now, interrupted || busy, []) == ScheduledAvailability.Ready;
-            batch.MarkFired();
-            if (ready) starts++;
-        }
+            if (batch is not null)
+            {
+                var ready = batch.Availability(now, interrupted || busy, []) == ScheduledAvailability.Ready;
+                batch.MarkFired();
+                if (ready) starts++;
+            }
+            return Task.CompletedTask;
+        });
         // Poll between clearing the append delegate and resuming the outer queue's finally.
         if (timed) handoff.BeginClosing();
         await Task.Yield();
-        Poll(false);
+        await handoff.PollAsync();
         Assert.Equal(timed, GroupSchedulePlanner.FindDue(settings, now) is not null);
         var closing = handoff.FinishAsync(timed ? Four : null, () => disconnect.Task, () =>
         {
             Assert.Equal(timed, handoff.IsClosing);
-            Poll(false);
+            _ = handoff.PollAsync();
             busy = false;
             releases++;
             return Task.FromResult(stopped);
-        }, interrupted =>
-        {
-            Assert.False(busy);
-            Assert.False(handoff.IsClosing);
-            Assert.Equal(disconnectFails || stopped, interrupted);
-            checks++;
-            Poll(interrupted);
         });
-        Poll(false);
+        await handoff.PollAsync();
         Assert.Equal(timed, handoff.IsClosing);
         Assert.Equal(timed, GroupSchedulePlanner.FindDue(settings, now) is not null);
         now = later.AddSeconds(seconds);
@@ -469,16 +465,17 @@ public class ScheduledQueueReplayTests
             Assert.Equal(stopped, await closing);
         }
         Assert.False(handoff.IsClosing);
-        Assert.Equal(timed ? 1 : 0, checks);
+        if (timed) Assert.Equal(disconnectFails || stopped, Assert.Single(checks));
+        else Assert.Empty(checks);
         Assert.Equal(1, releases);
         Assert.False(busy);
         Assert.Equal(expected, starts);
-        Poll(false);
+        await handoff.PollAsync();
         Assert.Equal(expected, starts);
         Assert.Equal(!timed || seconds < 60, settings.Groups[0].Times[1].LastFiredSlot is not null);
         Assert.False(GroupSchedulePlanner.AllowPower(state, Four, now));
         now = later.AddMinutes(2);
-        Poll(false);
+        await handoff.PollAsync();
         Assert.Equal(expected + 1, starts);
         Assert.True(GroupSchedulePlanner.AllowPower(state, now, now));
     }
@@ -501,10 +498,11 @@ public class ScheduledQueueReplayTests
         Assert.False(await session.DisconnectAsync(idle: true));
         Assert.Equal(1, calls);
         var released = false;
-        var result = new ScheduledHandoff().FinishAsync(null,
+        var handoff = new ScheduledQueueHandoff(_ =>
+            throw new InvalidOperationException("Manual queues must not start a scheduled plan."));
+        var result = handoff.FinishAsync(null,
             () => session.DisconnectAsync(idleAtEnd, final: true),
-            () => { released = true; return Task.FromResult(false); },
-            _ => Assert.Fail("Manual queues must not start a scheduled plan."));
+            () => { released = true; return Task.FromResult(false); });
         Assert.Same(first, await Assert.ThrowsAsync<IOException>(() => result));
         Assert.True(released);
         Assert.Equal(idleAtEnd ? 2 : 1, calls);
@@ -534,23 +532,40 @@ public class ScheduledQueueReplayTests
             pending.Items.Add(new() { ScriptId = id, StartedAt = Four, EndedAt = now,
                 AttemptId = Guid.NewGuid(), AttemptStartedAt = Four, ExpectedTargetCount = id == "partial" ? 2 : 1,
                 TargetKey = "desktop", Status = RunHistoryItemStatus.Succeeded });
-        var handoff = new ScheduledHandoff();
         var starts = new List<string>();
-        void Poll(bool stopped)
+        var handoff = new ScheduledQueueHandoff(stopped =>
         {
             Assert.False(stopped);
             var completed = GroupSchedulePlanner.SuccessfulProjects([pending], now, state, _ => 4);
             var batch = GroupSchedulePlanner.FindDue(state.Scheduling, now);
-            if (batch is null) return;
+            if (batch is null) return Task.CompletedTask;
             starts.AddRange(batch.SelectProjects(completed.Contains));
             batch.MarkFired();
-        }
-        await handoff.FinishAsync(Four, () => Task.CompletedTask, () => Task.FromResult(false), Poll);
+            return Task.CompletedTask;
+        });
+        await handoff.FinishAsync(Four, () => Task.CompletedTask, () => Task.FromResult(false));
         Assert.Equal("partial", Assert.Single(starts));
         pending.IsIncomplete = false;
-        Poll(false);
+        await handoff.PollAsync();
         Assert.Single(starts);
         Assert.Null(GroupSchedulePlanner.FindDue(state.Scheduling, now.AddSeconds(59)));
+    }
+
+    [Fact]
+    public async Task FailedReleaseUnblocksLaterPollingWithoutStartingTheNextQueue()
+    {
+        var calls = new List<bool>();
+        var handoff = new ScheduledQueueHandoff(stopped =>
+        {
+            calls.Add(stopped);
+            return Task.CompletedTask;
+        });
+        var error = new IOException("release");
+        var failed = handoff.FinishAsync(Four, () => Task.CompletedTask, () => Task.FromException<bool>(error));
+        Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => failed));
+        Assert.Empty(calls);
+        await handoff.PollAsync();
+        Assert.False(Assert.Single(calls));
     }
 
     [Fact]

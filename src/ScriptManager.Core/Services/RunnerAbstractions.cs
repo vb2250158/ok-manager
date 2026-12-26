@@ -60,11 +60,16 @@ public static class ProcessJobExtensions
                 return Array.Empty<JobProcessInfo>();
 
             var game = tracker.Observe(processes);
+            var background = BackgroundServiceProcesses.FindProcessIds(processes);
             var waitingFor = processes
-                .Where(p => !game.Contains(p.Id) && !BackgroundServiceProcesses.IsBackgroundService(p.ExecutablePath))
+                .Where(p => !game.Contains(p.Id) && !background.Contains(p.Id))
                 .Where(p => m9aProcessId is not int root || !IsM9aHelper(p, root, processes))
                 .ToList();
-            if (waitingFor.Count == 0)
+            // A console host that only survives alongside game or background service processes
+            // (for example when a launcher such as TapTap.exe inherited the console handle)
+            // is not a running script process (#137).
+            if (waitingFor.Count == 0
+                || ((game.Count > 0 || background.Count > 0) && waitingFor.All(IsConsoleHost)))
                 return processes;
 
             if (reportWaiting is not null && DateTimeOffset.UtcNow >= nextReport)
@@ -77,13 +82,16 @@ public static class ProcessJobExtensions
         }
     }
 
+    private static bool IsConsoleHost(JobProcessInfo process)
+        => string.Equals(Path.GetFileName(process.ExecutablePath), "conhost.exe", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsM9aHelper(JobProcessInfo process, int root, IReadOnlyList<JobProcessInfo> processes)
     {
         bool IsManager(JobProcessInfo p) => p.ParentId == root &&
             string.Equals(Path.GetFileName(p.ExecutablePath), "MuMuManager.exe", StringComparison.OrdinalIgnoreCase);
 
         return IsManager(process) ||
-               (string.Equals(Path.GetFileName(process.ExecutablePath), "conhost.exe", StringComparison.OrdinalIgnoreCase) &&
+               (IsConsoleHost(process) &&
                 processes.Any(parent => parent.Id == process.ParentId && IsManager(parent)));
     }
 
@@ -187,10 +195,40 @@ public static class BackgroundServiceProcesses
         "steamwebhelper.exe",  // Steam Chromium helper
         "steamservice.exe",    // Steam client service
         "GameOverlayUI.exe",   // Steam in-game overlay
+        "TapTap.exe",          // TapTap PC client (stays running after TapTap-distributed games exit, #137)
     };
 
     public static bool IsBackgroundService(string? executablePath)
         => !string.IsNullOrEmpty(executablePath) && Names.Contains(Path.GetFileName(executablePath));
+
+    /// <summary>
+    /// Ids of recognized background service processes in <paramref name="processes"/> and their descendants.
+    /// </summary>
+    public static IReadOnlySet<int> FindProcessIds(IReadOnlyList<JobProcessInfo> processes)
+    {
+        var result = new HashSet<int>();
+        foreach (var p in processes)
+        {
+            if (IsBackgroundService(p.ExecutablePath))
+                result.Add(p.Id);
+        }
+
+        if (result.Count == 0)
+            return result;
+
+        bool added;
+        do
+        {
+            added = false;
+            foreach (var p in processes)
+            {
+                if (!result.Contains(p.Id) && p.ParentId != p.Id && result.Contains(p.ParentId))
+                    added |= result.Add(p.Id);
+            }
+        } while (added);
+
+        return result;
+    }
 }
 
 /// <summary>

@@ -8,7 +8,7 @@ using SharpCompress.Common;
 namespace ScriptManager.Core.Services;
 
 public sealed class QueueDownloadStalledException()
-    : TimeoutException("队列更新下载连续 120 秒未收到数据。");
+    : TimeoutException(Localization.Loc.Format("Scripts_QueueTimeoutMinutes", InstallerService.QueueNetworkTimeout.TotalMinutes));
 
 public sealed class InstallerService : IDisposable
 {
@@ -52,10 +52,10 @@ public sealed class InstallerService : IDisposable
     }
 
     // A queue wrapper borrows the existing client. Manual downloads keep their own lifetime.
+    public static readonly TimeSpan QueueNetworkTimeout = TimeSpan.FromMinutes(2);
     private TimeProvider? QueueClock { get; init; }
-    public InstallerService ForQueueDownloads() => ForQueueDownloads(TimeProvider.System);
-    internal InstallerService ForQueueDownloads(TimeProvider clock) =>
-        new(_paths, _logs, _http) { QueueClock = clock };
+    public InstallerService ForQueueDownloads(TimeProvider? clock = null) =>
+        new(_paths, _logs, _http) { QueueClock = clock ?? TimeProvider.System };
 
     private async ValueTask<T> ReadNetworkAsync<T>(Func<CancellationToken, ValueTask<T>> read, CancellationToken stop)
     {
@@ -64,7 +64,7 @@ public sealed class InstallerService : IDisposable
         stop.ThrowIfCancellationRequested();
         // Give each network read a fresh idle window. Never abandon a read in flight or
         // include disk writes, verification, installation or rollback in its deadline.
-        using var idle = new CancellationTokenSource(TimeSpan.FromMinutes(2), QueueClock);
+        using var idle = new CancellationTokenSource(QueueNetworkTimeout, QueueClock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop, idle.Token);
         try
         {

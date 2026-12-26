@@ -95,34 +95,3 @@ public sealed class QueueChildSessionRelease(Func<Task> disconnect)
         return disconnected;
     }
 }
-
-/// <summary>Defer polling only while a timed queue releases its devices and cancellation token.</summary>
-public sealed class ScheduledHandoff
-{
-    public bool IsClosing { get; private set; }
-
-    // Close the polling gap before the outer queue continuation runs.
-    public void BeginClosing() => IsClosing = true;
-
-    public async Task<bool> FinishAsync(DateTime? slot, Func<Task> closeDevices, Func<Task<bool>> release,
-        Action<bool> checkMinute)
-    {
-        if (slot.HasValue) BeginClosing();
-        var closed = false;
-        bool stopped;
-        try
-        {
-            await closeDevices();
-            closed = true;
-        }
-        finally
-        {
-            try { stopped = await release(); }
-            finally { if (slot.HasValue) IsClosing = false; }
-            // A stop or disconnect error may consume the current minute as busy, never start it.
-            // Let the original exception propagate so the old queue cannot power off or exit.
-            if (slot.HasValue) checkMinute(stopped || !closed);
-        }
-        return stopped;
-    }
-}

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using ScriptManager.Core.Models;
 using ScriptManager.Core.Services;
 
@@ -58,6 +59,10 @@ public sealed class QueueDownloadTests : IDisposable
     {
         AssetName = "demo.zip", AssetDownloadUrl = "https://download.invalid/zip"
     };
+    private static readonly ScriptManifest Project = new()
+    {
+        Id = "demo", Executable = "demo.txt", Source = new() { InstallerType = InstallerType.Archive }
+    };
 
     private sealed class PendingHeaders : HttpMessageHandler
     {
@@ -84,7 +89,7 @@ public sealed class QueueDownloadTests : IDisposable
         using var http = new HttpClient(handler);
         using var owner = new InstallerService(paths, logs, http);
         using var queue = owner.ForQueueDownloads(clock);
-        var task = queue.DownloadVerifiedAsync("demo", Package, null, cancel.Token);
+        var task = queue.InstallAsync(Project, Package, cancellationToken: cancel.Token);
         var request = await handler.Started.Task;
         clock.Advance(119);
         Assert.False(request.IsCancellationRequested);
@@ -125,7 +130,7 @@ public sealed class QueueDownloadTests : IDisposable
         using var queue = owner.ForQueueDownloads(clock);
         var file = Path.Combine(Directory.CreateDirectory(Path.Combine(paths.DownloadsDirectory, "demo")).FullName, Package.AssetName);
         File.WriteAllText(file, "previous");
-        var task = queue.DownloadVerifiedAsync("demo", Package, null, cancel.Token);
+        var task = queue.InstallAsync(Project, Package, cancellationToken: cancel.Token);
         var read = await started.Task;
         clock.Advance(119);
         Assert.False(read.IsCancellationRequested);
@@ -146,12 +151,16 @@ public sealed class QueueDownloadTests : IDisposable
     {
         var clock = new Clock();
         var manual = false;
-        var reads = 0;
+        using var zip = new MemoryStream();
+        using (var archive = new ZipArchive(zip, ZipArchiveMode.Create, leaveOpen: true))
+        using (var writer = new StreamWriter(archive.CreateEntry(Project.Executable).Open()))
+            writer.Write("test");
+        zip.Position = 0;
         var handler = new Handler(() => new Body((buffer, token) =>
         {
             clock.Advance(manual ? 180 : 119);
             token.ThrowIfCancellationRequested();
-            return new(++reads <= 12 ? 1 : 0);
+            return new(zip.Read(buffer.Span[..16]));
         }), beforeHeaders: token =>
         {
             clock.Advance(manual ? 180 : 119);
@@ -162,10 +171,14 @@ public sealed class QueueDownloadTests : IDisposable
         using var http = new HttpClient(handler);
         using var owner = new InstallerService(paths, logs, http);
         using (var queue = owner.ForQueueDownloads(clock))
-            Assert.Equal(12, new FileInfo(await queue.DownloadVerifiedAsync("demo", Package, null, default)).Length);
+            await queue.InstallAsync(Project, Package);
+        var installed = paths.ResolveExecutablePath(Project);
+        Assert.Equal("test", File.ReadAllText(installed));
+        File.Delete(installed);
         manual = true;
-        reads = 0;
-        Assert.Equal(12, new FileInfo(await owner.DownloadVerifiedAsync("demo", Package, null, default)).Length);
+        zip.Position = 0;
+        await owner.InstallAsync(Project, Package);
+        Assert.Equal("test", File.ReadAllText(installed));
         Assert.Equal(2, handler.Requests);
     }
 

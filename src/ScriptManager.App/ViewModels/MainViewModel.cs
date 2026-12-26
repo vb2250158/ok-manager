@@ -58,8 +58,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private bool _isAutoRunCheckActive;
     private KeepAwakeHold? _queueKeepAwake;
     private KeepAwakeHold? _preRunKeepAwake;
-    private bool _isScheduleCheckActive;
-    private readonly ScheduledHandoff _scheduledHandoff = new();
+    private readonly ScheduledQueueHandoff _scheduleHandoff;
     private long _planGeneration;
     private Action<IReadOnlyList<PlanFlow>, DateTime, string>? _appendPlans;
     private readonly List<RunHistoryEntry> _pendingQueueHistory = [];
@@ -94,6 +93,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     internal MainViewModel(bool explicitQueue)
     {
         _allowOnStartAutoRun = !explicitQueue;
+        _scheduleHandoff = new(EvaluateScheduleAsync);
         Paths = new AppPaths();
         ManifestService = new ManifestService(Paths);
         StateStore = new StateStoreService(Paths);
@@ -926,7 +926,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 // A previous check can leave HasUpdate set. Only a successful check in this queue may install.
                 using (var check = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
-                    check.CancelAfter(TimeSpan.FromMinutes(2));
+                    check.CancelAfter(InstallerService.QueueNetworkTimeout);
                     var fresh = await CheckUpdateAsync(script, check.Token);
                     if (ct.IsCancellationRequested) break;
                     if (!fresh || check.IsCancellationRequested)
@@ -1745,7 +1745,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             async Task RunPlansAsync()
             {
                 var dispatcher = new PlanDispatcher(id => CompletedProjects(DateTimeOffset.Now).Contains(id),
-                    ProjectFailed, scheduledSlot.HasValue ? () => CheckScheduledMinute(false) : null);
+                    ProjectFailed, scheduledSlot.HasValue ? () => _ = _scheduleHandoff.PollAsync() : null);
                 var active = new List<Task>();
                 using var prepare = new SemaphoreSlim(1, 1);
 
@@ -1823,7 +1823,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 }
                 finally
                 {
-                    if (scheduledSlot.HasValue) _scheduledHandoff.BeginClosing();
+                    if (scheduledSlot.HasValue) _scheduleHandoff.BeginClosing();
                     _appendPlans = null;
                 }
             }
@@ -1966,8 +1966,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             try
             {
                 // An overlapping queue can use the live entry until all its checkpoints have settled.
-                wasCancelled = await _scheduledHandoff.FinishAsync(scheduledSlot, CloseDevicesAsync,
-                    ReleaseQueueAsync, CheckScheduledMinute);
+                wasCancelled = await _scheduleHandoff.FinishAsync(scheduledSlot, CloseDevicesAsync, ReleaseQueueAsync);
             }
             catch (Exception error)
             {
@@ -2738,16 +2737,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         var mode = AppState.QueueStartMode;
         if (mode == QueueAutoRunMode.Scheduled)
-            return EvaluateScheduleAsync();
+            return _scheduleHandoff.PollAsync();
 
         ReleasePreRunKeepAwake();
         return mode == QueueAutoRunMode.Never ? Task.CompletedTask : EvaluateAutoRunAsync(mode);
-    }
-
-    private void CheckScheduledMinute(bool stopped)
-    {
-        if (AppState.QueueStartMode == QueueAutoRunMode.Scheduled)
-            _ = EvaluateScheduleAsync(stopped);
     }
 
     private void StartAutoRunMonitor()
@@ -2764,7 +2757,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
     private async Task EvaluateAutoRunAsync(QueueAutoRunMode mode)
     {
-        if (_disposed || _isAutoRunCheckActive || _isScheduleCheckActive) return;
+        if (_disposed || _isAutoRunCheckActive || _scheduleHandoff.IsEvaluating) return;
         _isAutoRunCheckActive = true;
         try
         {
@@ -2810,11 +2803,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     /// Starts the queue at the scheduled times, and keeps the PC awake for a run that is about to start
     /// (after a wake timer, Windows otherwise goes back to sleep within minutes).
     /// </summary>
-    private Task EvaluateScheduleAsync(bool stopped = false)
+    private Task EvaluateScheduleAsync(bool stopped)
     {
-        if (_disposed || _isScheduleCheckActive || _isAutoRunCheckActive || _scheduledHandoff.IsClosing)
+        if (_disposed || _isAutoRunCheckActive || AppState.QueueStartMode != QueueAutoRunMode.Scheduled)
             return Task.CompletedTask;
-        _isScheduleCheckActive = true;
         try
         {
             var s = AppState.Scheduling;
@@ -2864,11 +2856,6 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         {
             Warn(ex);
             return Task.CompletedTask;
-        }
-        finally
-        {
-            // MarkFired and dispatch are synchronous. Disk I/O must not hide a later minute.
-            _isScheduleCheckActive = false;
         }
 
         async Task SaveScheduleAsync()

@@ -78,6 +78,70 @@ public class GroupScheduleTests
         Assert.Null(GroupSchedulePlanner.FindDue(settings.Clone(), Day.AddHours(18).AddSeconds(59)));
     }
 
+    [Theory]
+    [InlineData(59, false, 1)]
+    [InlineData(59, true, 0)]
+    [InlineData(60, false, 0)]
+    public async Task ClosingAutomaticQueueRechecksOnlyTheLiveMinute(int seconds, bool stopped, int expected)
+    {
+        var settings = Example();
+        var slot = Day.AddHours(12);
+        var now = slot.AddSeconds(1);
+        var starts = new List<DateTime>();
+        var busy = true;
+        var handoff = new ScheduledQueueHandoff(interrupted =>
+        {
+            if (GroupSchedulePlanner.FindDue(settings, now) is { } batch)
+            {
+                batch.MarkFired();
+                if (!busy && !interrupted) starts.Add(batch.Slot);
+            }
+            return Task.CompletedTask;
+        });
+
+        handoff.BeginClosing();
+        await handoff.PollAsync();
+        await handoff.PollAsync();
+        Assert.NotNull(GroupSchedulePlanner.FindDue(settings, now));
+        busy = false;
+        now = slot.AddSeconds(seconds);
+        await handoff.FinishAsync(stopped);
+        Assert.Equal(expected, starts.Count);
+        await handoff.PollAsync();
+        Assert.Equal(expected, starts.Count);
+        now = Day.AddHours(18);
+        await handoff.FinishAsync(false);
+        Assert.Equal(expected, starts.Count);
+        await handoff.PollAsync();
+        Assert.Equal(now, starts.Last());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PendingSaveDoesNotHideTheHandoffOrLoseAStop(bool stopped)
+    {
+        var save = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = new List<bool>();
+        ScheduledQueueHandoff? handoff = null;
+        handoff = new ScheduledQueueHandoff(interrupted =>
+        {
+            calls.Add(interrupted);
+            if (calls.Count > 1) return Task.CompletedTask;
+            _ = handoff!.PollAsync(); // No recursive dispatch inside the same check.
+            return save.Task;
+        });
+        var pending = handoff.PollAsync();
+        Assert.False(pending.IsCompleted);
+        Assert.Single(calls);
+        handoff.BeginClosing();
+        await handoff.PollAsync();
+        await handoff.FinishAsync(stopped);
+        Assert.Equal([false, stopped], calls);
+        save.SetResult();
+        await pending;
+    }
+
     [Fact]
     public void SimultaneousGroupsCombineOnceAndRepeatOverridesDailySkip()
     {
