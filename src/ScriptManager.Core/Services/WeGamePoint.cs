@@ -13,31 +13,53 @@ internal static class WeGamePoint
     internal sealed record Node(int Pid, int Kind, Rectangle Area, bool Enabled, bool Hidden,
         bool Password, bool Action, bool Focusable, bool Dialog, string Id, bool Start);
     internal sealed record Hit(string TextId, string DocId);
+    internal enum Fault
+    {
+        None, LayerBefore, LayerAfter, SurfaceChanged, WindowProcess, PointRoot, NodeProcess,
+        Empty, PassiveSurface, Unsafe, Geometry, Structure, PathId, DocumentChanged, TextChanged,
+        ElementUnavailable, AccessDenied, Com, InvalidRead
+    }
+    internal readonly record struct Sample(Fault Fault, Hit? Hit = null);
 
     static bool Safe(Node n, int pid) => n.Pid == pid && n.Enabled && !n.Hidden && !n.Password && !n.Dialog;
-    internal static Hit? Path(int pid, Rectangle client, IReadOnlyList<Node> path)
+    internal static Hit? Path(int pid, Rectangle client, IReadOnlyList<Node> path) => Inspect(pid, client, path).Hit;
+
+    internal static Sample Inspect(int pid, Rectangle client, IReadOnlyList<Node> path)
     {
-        if (pid <= 0 || path.Count != 11 || client.Size != new Size(Width, Height)) return null;
+        if (pid <= 0 || client.Size != new Size(Width, Height)) return new(Fault.Geometry);
+        if (path.Count == 0) return new(Fault.Empty);
+        // A full-page Custom element can appear while CEF is loading. It is never a start button.
+        if (path is [{ Start: false, Action: false, Focusable: false } surface] &&
+            surface.Kind == ControlType.Custom.Id && surface.Area == client && Safe(surface, pid) &&
+            !string.IsNullOrWhiteSpace(surface.Id)) return new(Fault.PassiveSurface);
+        if (path.Any(n => !Safe(n, pid))) return new(Fault.Unsafe);
+        if (path.Count != 11) return new(Fault.Structure);
         var start = path[0]; var doc = path[^1];
         var label = Label; label.Offset(client.Location);
-        if (path.Any(n => !Safe(n, pid)) || start.Kind != ControlType.Text.Id || !start.Start ||
-            start.Action || start.Focusable || start.Area != label || doc.Kind != ControlType.Document.Id ||
-            doc.Area != client || string.IsNullOrWhiteSpace(doc.Id)) return null;
+        if (start.Kind != ControlType.Text.Id || !start.Start || start.Action || start.Focusable ||
+            doc.Kind != ControlType.Document.Id) return new(Fault.Structure);
+        if (start.Area != label || doc.Area != client) return new(Fault.Geometry);
+        if (string.IsNullOrWhiteSpace(doc.Id)) return new(Fault.PathId);
         var name = doc.Id;
         if (start.Id.StartsWith(name + ".4.", StringComparison.Ordinal)) name += ".4";
         foreach (var (bit, index) in new[] { 0, 0, 0, 1, 1, 0, 1, 0, 0, 1 }.Select((n, i) => (n, i)))
         {
             name += "." + bit;
             var node = path[9 - index];
-            if (node.Id != name || index != 9 && node.Kind != ControlType.Custom.Id) return null;
+            if (node.Id != name) return new(Fault.PathId);
+            if (index != 9 && node.Kind != ControlType.Custom.Id) return new(Fault.Structure);
         }
-        return new(start.Id, doc.Id);
+        return new(Fault.None, new(start.Id, doc.Id));
     }
 
     // Acquire a single element at a known point, then its ancestors. No sibling,
     // root descendant, subtree or document-content enumeration.
-    internal static List<Node> Probe(Point screen, int pid, Func<bool> still, CancellationToken ct)
+    internal static List<Node> Probe(Point screen, int pid, Func<bool> still, CancellationToken ct) =>
+        ReadNodes(screen, pid, still, ct, out _);
+
+    internal static List<Node> ReadNodes(Point screen, int pid, Func<bool> still, CancellationToken ct, out bool foreign)
     {
+        foreign = false;
         var rows = new List<Node>();
         var req = new CacheRequest
         {
@@ -58,7 +80,8 @@ internal static class WeGamePoint
         {
             ct.ThrowIfCancellationRequested();
             var c = n.Cached;
-            if (c.ProcessId != pid || !still()) break;
+            if (c.ProcessId != pid) { foreign = true; break; }
+            if (!still()) break;
             var id = n.GetCachedPropertyValue(AutomationElement.RuntimeIdProperty) is int[] { Length: > 0 } rid ?
                 string.Join('.', rid) : "";
             var r = c.BoundingRectangle;

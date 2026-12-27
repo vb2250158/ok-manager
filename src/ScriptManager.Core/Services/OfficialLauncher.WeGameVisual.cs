@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Automation;
 using ScriptManager.Core.Localization;
+using ControlFault = ScriptManager.Core.Services.WeGamePoint.Fault;
 
 namespace ScriptManager.Core.Services;
 
@@ -150,6 +151,7 @@ public static partial class OfficialLauncher
         private WeGamePoint.Hit? _original;
         private int _round;
         private bool _invalid;
+        private string? _diagnostic;
         internal bool Complete => !_invalid && _round == 3;
         internal bool Hovered => !_invalid && _round >= 2;
         // Both ordinary pairs are followed by a fresh frame before any move onto Start.
@@ -170,6 +172,50 @@ public static partial class OfficialLauncher
             _round++;
             _invalid = false;
             return true;
+        }
+
+        internal string? CheckControls(Func<bool> visible, Func<int, WeGamePoint.Sample> probe, CancellationToken token)
+        {
+            var stage = _round switch { 0 => "initial", 1 => "confirm", _ => "hover" };
+            var point = "none";
+            WeGamePoint.Sample last = default;
+            WeGamePoint.Hit? Capture(int index)
+            {
+                point = index == 1 ? "center" : "edge";
+                last = probe(index);
+                return last.Hit;
+            }
+            string Reject(ControlFault reason)
+            {
+                // Fixed labels only. Never attach nodes, runtime IDs, OCR, or exception text.
+                _diagnostic = $"event=WG_Controls stage={stage} point={point} reason={reason}";
+                return Loc.Get("WG_Controls");
+            }
+            try
+            {
+                if (!visible()) return Reject(ControlFault.LayerBefore);
+                if (!Read(Capture, token))
+                {
+                    if (last.Hit != null)
+                        return Reject(last.Hit.DocId != _original?.DocId ? ControlFault.DocumentChanged : ControlFault.TextChanged);
+                    return Reject(last.Fault == ControlFault.None ? ControlFault.InvalidRead : last.Fault);
+                }
+                point = "none";
+                return visible() ? null : Reject(ControlFault.LayerAfter);
+            }
+            catch (ElementNotAvailableException) { return Reject(ControlFault.ElementUnavailable); }
+            catch (COMException e) { return Reject(e.HResult == unchecked((int)0x80070005) ? ControlFault.AccessDenied : ControlFault.Com); }
+            catch (InvalidOperationException) { return Reject(ControlFault.InvalidRead); }
+        }
+
+        // Only the caller can report a completed observation, never a late UIA worker.
+        internal void ReportFailure(Action<string>? report, CancellationToken token)
+        {
+            if (_diagnostic is not { } message) return;
+            _diagnostic = null;
+            if (token.IsCancellationRequested || report == null) return;
+            try { report(message); }
+            catch (Exception) { /* A diagnostic must not replace the original refusal. */ }
         }
     }
 
@@ -238,27 +284,28 @@ public static partial class OfficialLauncher
         }
         finally { Array.Clear(pixels); }
 
-        bool Same() => !token.IsCancellationRequested && unchanged() &&
-            GetWindowThreadProcessId(host.Handle, out var pid) != 0 && pid == host.Pid;
-
-        WeGamePoint.Hit? Read(int index)
+        var changed = ControlFault.None;
+        bool Same()
+        {
+            if (token.IsCancellationRequested || !unchanged()) changed = ControlFault.SurfaceChanged;
+            else if (GetWindowThreadProcessId(host.Handle, out var pid) == 0 || pid != host.Pid)
+                changed = ControlFault.WindowProcess;
+            else return true;
+            return false;
+        }
+        WeGamePoint.Sample Read(int index)
         {
             var p = WeGamePoint.PointAt(index);
             p.Offset(rect.Location);
-            if (!Same() || GetAncestor(WindowFromPoint(p), 2) != host.Handle) return null;
-            var nodes = WeGamePoint.Probe(p, host.Pid, Same, token);
-            return Same() ? WeGamePoint.Path(host.Pid, rect, nodes) : null;
+            if (!Same()) return new(changed);
+            if (GetAncestor(WindowFromPoint(p), 2) != host.Handle) return new(ControlFault.PointRoot);
+            var nodes = WeGamePoint.ReadNodes(p, host.Pid, Same, token, out var foreign);
+            if (!Same()) return new(changed);
+            var sample = WeGamePoint.Inspect(host.Pid, rect, nodes);
+            if (sample.Hit != null) return sample;
+            return foreign ? new(ControlFault.NodeProcess) : changed != ControlFault.None ? new(changed) : sample;
         }
-
-        try
-        {
-            if (!visible() || !sequence.Read(Read, token) || !visible()) return Loc.Get("WG_Controls");
-            return null;
-        }
-        catch (Exception e) when (e is ElementNotAvailableException or COMException or InvalidOperationException)
-        {
-            return Loc.Get("WG_Controls");
-        }
+        return sequence.CheckControls(visible, Read, token);
     }
 
     // The shortcut can start the game before a Start click. Keep the verified
@@ -266,6 +313,7 @@ public static partial class OfficialLauncher
     // evidence permits only attachment, never ownership or a close request.
     internal sealed class WeGameShortcut(long observed)
     {
+        internal Action<string>? Report { get; init; }
         private Window? _owner;
         private Window? _previousBackground;
 
@@ -315,7 +363,9 @@ public static partial class OfficialLauncher
         {
             try
             {
-                return ObserveWeGamePage(ct => ReadWeGamePair(sequence, page, browser, area, visible, unchanged, ct), token);
+                var issue = ObserveWeGamePage(ct => ReadWeGamePair(sequence, page, browser, area, visible, unchanged, ct), token);
+                if (issue != null) sequence.ReportFailure(shortcut.Report, token);
+                return issue;
             }
             catch (TimeoutException) { token.ThrowIfCancellationRequested(); return Loc.Get("WG_Stale"); }
         }

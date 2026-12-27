@@ -102,7 +102,8 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                 }
             }
 
-            var close = await OfficialLauncher.PrepareHelperAsync(manifest.Id, launch.OfficialLauncher, psi, active.Cts.Token)
+            var close = await OfficialLauncher.PrepareHelperAsync(manifest.Id, launch.OfficialLauncher, psi,
+                active.Cts.Token, message => _logs.LogInfo(manifest.Id, message, "Runner"))
                 .ConfigureAwait(false);
             if (launch.OfficialLauncher is { HandoffForeground: true } profile)
             {

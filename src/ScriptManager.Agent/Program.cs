@@ -342,8 +342,12 @@ internal static class Program
                     psi.Environment[key] = value;
             }
 
-            var close = await OfficialLauncher.PrepareHelperAsync(scriptId, request.OfficialLauncher, psi, managed.Cts.Token)
-                .ConfigureAwait(false);
+            var close = await OfficialLauncher.PrepareHelperAsync(scriptId, request.OfficialLauncher, psi,
+                managed.Cts.Token, message => _ = send(new AgentMessage
+                {
+                    Type = AgentMessageType.Log, ScriptId = scriptId, LogSource = "ChildAgent",
+                    LogLevel = LogLevelKind.Info, Message = message
+                })).ConfigureAwait(false);
             var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
             managed.Process = process;
 

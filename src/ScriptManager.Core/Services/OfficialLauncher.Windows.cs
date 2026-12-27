@@ -15,12 +15,17 @@ public static partial class OfficialLauncher
     {
         internal Window? WeGameBackground { get; init; }
         internal NtePair? Nte { get; init; }
+        internal Func<bool>? TryOpenEndfield { get; init; }
         internal SilverStage SilverWait { get; init; } = SilverStage.Button;
     }
 
     /// <summary>Runs on the same Windows session as the helper. Only the helper receives the verified window.</summary>
+    public static Task<CloseRequest?> PrepareHelperAsync(string id, OfficialLauncherProfile? profile,
+        ProcessStartInfo helper, CancellationToken cancellationToken) =>
+        PrepareHelperAsync(id, profile, helper, cancellationToken, null);
+
     public static async Task<CloseRequest?> PrepareHelperAsync(string id, OfficialLauncherProfile? profile,
-        ProcessStartInfo helper, CancellationToken cancellationToken)
+        ProcessStartInfo helper, CancellationToken cancellationToken, Action<string>? report)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IsClient(helper.FileName)) throw new InvalidOperationException("助手路径指向游戏本体。");
@@ -31,7 +36,8 @@ public static partial class OfficialLauncher
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         // A busy thread pool can deliver CancelAfter late. Check the same deadline before physical input.
-        long? deadline = profile.WeGameVisual != null || (id == "ok-nte" && profile.UiLauncherSha256 != null)
+        long? deadline = profile.WeGameVisual != null || profile.EndfieldPage != null ||
+            (id == "ok-nte" && profile.UiLauncherSha256 != null)
             ? Environment.TickCount64 + profile.TimeoutSeconds * 1000L : null;
         timeout.CancelAfter(TimeSpan.FromSeconds(profile.TimeoutSeconds));
         var token = timeout.Token;
@@ -40,12 +46,17 @@ public static partial class OfficialLauncher
         var reason = "等待官方启动器或游戏窗口";
         var startedHere = false;
         var silver = id.Equals("ok-spa", StringComparison.OrdinalIgnoreCase) ? new SilverProgress() : null;
+        var endfield = profile.EndfieldPage == null ? null : new EndfieldRecovery(message =>
+        {
+            CheckLaunchDeadline(waitToken, deadline, Environment.TickCount64);
+            report?.Invoke(message);
+        });
         try
         {
             // A nonresponsive UIA provider must not hold the manager's queue. Recheck the token before every action.
             var ntePair = false;
             StartupOrigin? origin = null;
-            var shortcut = profile.WeGameVisual == null ? null : new WeGameShortcut(DateTime.UtcNow.ToFileTimeUtc());
+            var shortcut = profile.WeGameVisual == null ? null : new WeGameShortcut(DateTime.UtcNow.ToFileTimeUtc()) { Report = report };
             Observation Observe()
             {
                 if (startedHere && ntePair)
@@ -53,7 +64,7 @@ public static partial class OfficialLauncher
                     var opened = FindBoundClient(profile, out _);
                     return new(opened == null ? Step.Wait : Step.Ready, Client: opened, Reason: Localization.Loc.Get("NTE_Client"));
                 }
-                var observation = InspectWithToken(profile, waitToken, deadline, shortcut, silver);
+                var observation = InspectWithToken(profile, waitToken, deadline, shortcut, silver, endfield);
                 ntePair = observation.Nte != null;
                 startup?.Check();
                 return observation;
@@ -72,6 +83,7 @@ public static partial class OfficialLauncher
                 window = await InspectStartupAsync(profile, helper, origin, window, startup).ConfigureAwait(false);
             }
             startup?.Check();
+            endfield?.ClientReady();
             CheckLaunchDeadline(token, deadline, Environment.TickCount64);
             foreach (var (key, value) in ClientEnvironment(id, window)) helper.Environment[key] = value;
             return startedHere && profile.CloseStartedClient && IsNewClient(id, origin, window)
@@ -150,6 +162,13 @@ public static partial class OfficialLauncher
                     status("等待桌面输入空闲，尚未点击白银之城开始游戏");
                 }
             }
+            else if (current.TryOpenEndfield is { } open && !sent.Contains(Step.Start) && !sent.Contains(Step.Launch))
+            {
+                // A process discovered in the last snapshot can disappear before the next poll.
+                // Only a real root launch consumes this attempt. An exception ends the attempt.
+                token.ThrowIfCancellationRequested();
+                if (open()) sent.Add(Step.Launch);
+            }
             else if (current.Invoke != null && !sent.Contains(Step.Start) && sent.Add(current.Step))
             {
                 if (current.Step == Step.Start && current.LauncherOwner is { } host) starting?.Invoke(host);
@@ -165,23 +184,33 @@ public static partial class OfficialLauncher
     private static Observation Inspect(OfficialLauncherProfile profile) => InspectWithToken(profile, default);
 
     private static Observation InspectWithToken(OfficialLauncherProfile profile, CancellationToken token,
-        long? deadline = null, WeGameShortcut? shortcut = null, SilverProgress? silver = null)
+        long? deadline = null, WeGameShortcut? shortcut = null, SilverProgress? silver = null,
+        EndfieldRecovery? endfield = null)
     {
         var client = FindBoundClient(profile, out var running);
+        if (running || client != null) endfield?.ClientSeen();
         if (client != null) return new(Step.Ready, Client: client, Reason: "复核游戏窗口");
         if (running) return new(Step.Wait, Reason: "等待已运行的游戏窗口就绪") { SilverWait = SilverStage.Existing };
         if (profile.WeGameEntrySha256 != null)
             return InspectWeGame(profile, token, deadline, shortcut);
-        var launcher = FindWindow(profile.LauncherPath, null, out _);
+        var launcher = FindWindow(profile.LauncherPath, null, out var rootRunning);
+        var uiRunning = false;
         if (profile.UiLauncherPath is { } ui)
-            launcher = FindWindow(ui, null, out _) ?? launcher;
+            launcher = FindWindow(ui, null, out uiRunning) ?? launcher;
+        if (endfield != null)
+        {
+            var hung = launcher != null && IsHungAppWindow(launcher.Handle);
+            var wait = endfield.Inspect(launcher, rootRunning || uiRunning, hung,
+                hung && IsEndfieldOwner(profile, launcher!), EndfieldExited);
+            if (wait != null) return wait;
+        }
         if (launcher != null)
         {
             if (silver != null) silver.Launcher = launcher.Handle;
             if (IsIconic(launcher.Handle))
                 return new(Step.Restore, () => ShowWindowAsync(launcher.Handle, 4 /* SW_SHOWNOACTIVATE */));
             if (profile.EndfieldPage is { } page)
-                return InspectEndfieldPage(profile, launcher, page, token);
+                return InspectEndfieldPage(profile, launcher, page, token, deadline);
             try
             {
                 var state = InspectControls(profile, launcher);
@@ -205,18 +234,23 @@ public static partial class OfficialLauncher
             WorkingDirectory = Path.GetDirectoryName(profile.LauncherPath)!
         };
         foreach (var argument in profile.Arguments ?? []) start.ArgumentList.Add(argument);
-        return new(Step.Launch, () =>
+        void OpenRoot()
         {
-            if (profile.EndfieldPage is { } page)
-            {
-                if (!MatchesLauncherDigest(profile.LauncherPath, page.RootSha256))
-                    throw new InvalidOperationException(Localization.Loc.Get("EF_Version"));
-                FindWindow(profile.ClientPath, profile.ClientTitle, out var active);
-                token.ThrowIfCancellationRequested();
-                if (active) return;
-            }
             using var process = Process.Start(start) ?? throw new InvalidOperationException("官方启动器未启动。");
-        });
+        }
+        if (profile.EndfieldPage is not { } target) return new(Step.Launch, OpenRoot);
+        return new(Step.Launch, Reason: Localization.Loc.Get("EF_Window"))
+        {
+            TryOpenEndfield = () =>
+            {
+                var entry = endfield?.Entry ?? EndfieldEntry.Cold;
+                if (!CanOpenEndfield(profile, target, entry, EndfieldRunning, token, deadline, StillInTray))
+                    return false;
+                OpenRoot();
+                endfield?.RootOpened();
+                return true;
+            }
+        };
     }
 
     private static Window? FindWindow(string expectedPath, string? title, out bool running)

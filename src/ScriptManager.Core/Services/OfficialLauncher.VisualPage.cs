@@ -195,10 +195,10 @@ public static partial class OfficialLauncher
         Func<bool>? OwnerValid = null, Func<Rectangle, Func<bool>, Func<bool>, string?>? ControlIssue = null, long? Deadline = null);
 
     private static Observation InspectEndfieldPage(OfficialLauncherProfile profile, Window host,
-        EndfieldPage page, CancellationToken token) =>
-        InspectVisualPage(profile, host, new("EF", "Qt5158QWindowIcon", page.RootSha256, page.Width, page.Height,
+        EndfieldPage page, CancellationToken token, long? deadline) =>
+        InspectVisualPage(profile, host, new("EF", EndfieldWindowClass, page.RootSha256, page.Width, page.Height,
             page.Dpi, EndfieldAction(page), host, pixels =>
-                CheckEndfieldPixels(page, page.Width, page.Height, page.Dpi, pixels)), token);
+                CheckEndfieldPixels(page, page.Width, page.Height, page.Dpi, pixels), Deadline: deadline), token);
 
     private static Observation InspectVisualPage(OfficialLauncherProfile profile, Window host,
         VisualPage page, CancellationToken token)
@@ -235,7 +235,7 @@ public static partial class OfficialLauncher
         }
         void Pause(int ms) { if (token.WaitHandle.WaitOne(ms)) token.ThrowIfCancellationRequested(); }
         if (!DesktopIdleForClick((uint)Environment.TickCount, last) || !Valid())
-            return new(Step.Wait, Reason: Message("Idle"));
+            return new(Step.Wait, Reason: Message(profile.EndfieldPage != null && IsHungAppWindow(hwnd) ? "Hung" : "Idle"));
         if (!Foreground())
         {
             return new(Step.Select, () =>

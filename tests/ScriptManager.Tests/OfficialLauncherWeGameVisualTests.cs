@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows.Automation;
@@ -207,6 +208,10 @@ public sealed class OfficialLauncherWeGameVisualTests
                 }
             }
             var node = path[0];
+            Assert.Equal(WeGamePoint.Fault.Geometry, WeGamePoint.Inspect(33, region with { X = x + 1 }, path).Fault);
+            Assert.Equal(WeGamePoint.Fault.PathId, WeGamePoint.Inspect(33, region, [node with { Id = "other" }, .. path.Skip(1)]).Fault);
+            Assert.Equal(WeGamePoint.Fault.Structure, WeGamePoint.Inspect(33, region, [node with { Start = false }, .. path.Skip(1)]).Fault);
+            Assert.Equal(WeGamePoint.Fault.Unsafe, WeGamePoint.Inspect(33, region, [node with { Hidden = true }, .. path.Skip(1)]).Fault);
             foreach (var other in new[] { node with { Start = false }, node with { Action = true },
                 node with { Focusable = true }, node with { Area = label with { X = x + 1586 } } })
             {
@@ -310,6 +315,94 @@ public sealed class OfficialLauncherWeGameVisualTests
         Assert.Equal(gap == -1, sequence.Complete);
         Assert.False(sequence.Read(Read, default));
         Assert.Equal(new[] { 1, 0, 0, 1, 1, 0 }.Take(gap == -1 ? 6 : gap + 1), order);
+    }
+
+    [Fact]
+    public void AnIncompleteSurfaceNeverCountsAsAHitOrTriggersAnotherProbe()
+    {
+        var area = new Rectangle(0, 0, 1920, 1080);
+        var surface = new WeGamePoint.Node(33, ControlType.Custom.Id, area,
+            true, false, false, false, false, false, "private-id", false);
+        Assert.Equal(WeGamePoint.Fault.Empty, WeGamePoint.Inspect(33, area, []).Fault);
+        foreach (var item in new[] { surface, surface with { Area = Rectangle.Empty, Id = "" },
+            surface with { Action = true }, surface with { Hidden = true }, surface with { Focusable = true },
+            surface with { Pid = 34 }, surface with { Dialog = true }, surface with { Start = true } })
+        {
+            var observed = WeGamePoint.Inspect(33, area, [item]);
+            Assert.Null(observed.Hit);
+            Assert.Equal(item == surface, observed.Fault == WeGamePoint.Fault.PassiveSurface);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, "initial", "center")]
+    [InlineData(1, "initial", "edge")]
+    [InlineData(2, "confirm", "edge")]
+    [InlineData(3, "confirm", "center")]
+    [InlineData(4, "hover", "center")]
+    [InlineData(5, "hover", "edge")]
+    public void ControlFailureReportsOnlyTheFirstRejectedPoint(int gap, string stage, string point)
+    {
+        var sequence = new WeGameSequence();
+        var reports = new List<string>();
+        var shortcut = new WeGameShortcut(1) { Report = reports.Add };
+        var reads = new List<int>();
+        WeGamePoint.Sample Probe(int index)
+        {
+            reads.Add(index);
+            return reads.Count == gap + 1 ? new(WeGamePoint.Fault.PassiveSurface) :
+                new(WeGamePoint.Fault.None, new("private-text-id", "private-doc-id"));
+        }
+        for (int i = 0; i <= gap / 2; i++)
+        {
+            var issue = sequence.CheckControls(() => true, Probe, default);
+            Assert.Equal(i == gap / 2 ? Loc.Get("WG_Controls") : null, issue);
+            sequence.ReportFailure(shortcut.Report, default);
+        }
+        sequence.ReportFailure(shortcut.Report, default);
+        Assert.Equal($"event=WG_Controls stage={stage} point={point} reason=PassiveSurface", Assert.Single(reports));
+        Assert.Equal(new[] { 1, 0, 0, 1, 1, 0 }.Take(gap + 1), reads);
+        Assert.False(sequence.Complete);
+    }
+
+    [Fact]
+    public void FailureDistinguishesSurfacesIdentityAndUiaWithoutLoggingValues()
+    {
+        const string secret = "private-id-and-message";
+        static WeGamePoint.Sample Hit(string text = secret, string doc = secret) =>
+            new(WeGamePoint.Fault.None, new(text, doc));
+        void Check(string reason, string point, Func<int, WeGamePoint.Sample> sample, Func<bool>? visible = null)
+        {
+            var sequence = new WeGameSequence();
+            Assert.Equal(Loc.Get("WG_Controls"), sequence.CheckControls(visible ?? (() => true), sample, default));
+            var lines = new List<string>();
+            sequence.ReportFailure(lines.Add, default);
+            Assert.Equal($"event=WG_Controls stage=initial point={point} reason={reason}", Assert.Single(lines));
+        }
+        var visits = 0;
+        Check("LayerBefore", "none", _ => throw new Exception(), () => false);
+        Check("LayerAfter", "none", _ => Hit(), () => ++visits == 1);
+        Check("DocumentChanged", "edge", i => i == 1 ? Hit() : Hit(doc: "different"));
+        Check("TextChanged", "edge", i => i == 1 ? Hit() : Hit(text: "different"));
+        Check("ElementUnavailable", "center", _ => throw new ElementNotAvailableException(secret));
+        Check("AccessDenied", "center", _ => throw new COMException(secret, unchecked((int)0x80070005)));
+        Check("Com", "center", _ => throw new COMException(secret));
+        Check("InvalidRead", "center", _ => throw new InvalidOperationException(secret));
+    }
+
+    [Fact]
+    public void CancelledOrLateObserversCannotEmitAndLoggingCannotChangeTheFailure()
+    {
+        foreach (var cancelled in new[] { true, false })
+        {
+            var sequence = new WeGameSequence();
+            var callbacks = 0;
+            var issue = sequence.CheckControls(() => true, _ => new(WeGamePoint.Fault.PointRoot), default);
+            sequence.ReportFailure(_ => { callbacks++; throw new InvalidOperationException(); }, new(cancelled));
+            sequence.ReportFailure(_ => callbacks++, default);
+            Assert.Equal(cancelled ? 0 : 1, callbacks);
+            Assert.Equal(Loc.Get("WG_Controls"), issue);
+        }
     }
 
     [Fact]

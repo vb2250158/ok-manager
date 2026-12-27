@@ -50,7 +50,7 @@ public sealed class DailyClaimVerifierTests : IDisposable
 
     // Independent calibration PNGs and captured JPEGs. Four regions represent an opaque identity,
     // the daily tab and two separate tiers. Unrelated screen pixels may change throughout a run.
-    private static void SaveFrame(string path, string state)
+    private static void SaveFrame(string path, string state, Action<Graphics>? overlay = null)
     {
         var parts = state.Split('/', 2);
         var panel = parts.Length == 2 ? parts[0] : "";
@@ -79,6 +79,8 @@ public sealed class DailyClaimVerifierTests : IDisposable
                     state == "weekly" ? 56 : 40, panel == "lower" ? 32 : 16, 16, panel is "upper" or "lower" ? 16 : 32);
             Draw(80, state != "pending");
             Draw(120, state is not ("pending" or "partial"));
+            if (state == "black") g.Clear(Color.Black);
+            overlay?.Invoke(g);
         }
         image.Save(path, path.EndsWith(".png", StringComparison.Ordinal) ? ImageFormat.Png : ImageFormat.Jpeg);
     }
@@ -512,6 +514,79 @@ public sealed class DailyClaimVerifierTests : IDisposable
         var item = Record(frames);
         Assert.False(Verify(item).Completed);
         Assert.False(Skip(item));
+    }
+
+    [Theory]
+    [InlineData(0, false)] // single identity
+    [InlineData(0, true)]  // multiple lighting references
+    [InlineData(40, false)] // heading
+    [InlineData(120, false)] // last reward
+    public void PerfectCorrelationStillRequiresContrastInBothImages(int x, bool variants)
+    {
+        var reference = Path.Combine(Root, "after.png");
+        var sample = Path.Combine(_paths.BaseDirectory, "sample.png");
+        // Equal halves make the standard deviation exact. The 7 and 8 cases have
+        // identical normalized shapes and differ by only one RGB level per pixel.
+        void Draw(string path, int deviation) => SaveFrame(path, "claimed", g =>
+        {
+            for (int half = 0; half < 2; half++)
+            {
+                int gray = deviation == 0 ? 0 : 8 + (half == 0 ? deviation : -deviation);
+                using var brush = new SolidBrush(Color.FromArgb(gray, gray, gray));
+                g.FillRectangle(brush, x + half * 16, 16, 16, 32);
+            }
+            if (path == sample) g.FillRectangle(Brushes.White, 0, 0, 1, 1);
+        });
+
+        DailyClaimVerifier.ReplayProfile? Open() =>
+            DailyClaimVerifier.OpenReplayProfile(_paths, Script, Target, null, _alias);
+        foreach (int deviation in new[] { 0, 7, 8 })
+        {
+            Draw(reference, deviation);
+            if (variants) WriteLightingProfile();
+            if (deviation < 8) Assert.Null(Open());
+        }
+
+        var replay = Assert.IsType<DailyClaimVerifier.ReplayProfile>(Open());
+        foreach (int deviation in new[] { 0, 7, 8 })
+        {
+            Draw(sample, deviation);
+            using var frame = new Bitmap(sample);
+            var panel = x != 40 || deviation == 8;
+            var expected = new DailyFrameObservation(panel, panel && (x != 0 || deviation == 8),
+                panel && (x != 120 || deviation == 8), false);
+            Assert.Equal(expected, replay.Observe(frame));
+            Assert.Equal(expected, DailyClaimVerifier.InspectFrame(_paths, Script, Target, null, sample));
+        }
+    }
+
+    [Theory]
+    [InlineData("pending,black", null)]
+    [InlineData("pending,black,claimed", "00003-game.jpg")]
+    [InlineData("pending,claimed,black", "00002-game.jpg")]
+    [InlineData("claimed,black,other", null)]
+    [InlineData("claimed,black,pending", null)]
+    public void BlackPageCannotSupplyAClaimOrHideALaterConflict(string frames, string? postClaim)
+    {
+        var item = Record(frames);
+        var states = frames.Split(',');
+        var folder = Path.Combine(Path.GetDirectoryName(item.ReportPath!)!, "frames");
+        var replay = Assert.IsType<DailyClaimVerifier.ReplayProfile>(
+            DailyClaimVerifier.OpenReplayProfile(_paths, Script, Target, null, _alias));
+        foreach (var tick in Evidence(item).Frames)
+        {
+            var path = Path.Combine(folder, tick.GameFile!);
+            using var frame = new Bitmap(path);
+            var observed = replay.Observe(frame);
+            Assert.Equal(observed, DailyClaimVerifier.InspectFrame(_paths, Script, Target, null, path));
+            if (states[tick.Sequence - 1] == "black")
+                Assert.Equal(new DailyFrameObservation(false, false, false, false), observed);
+        }
+        var result = Verify(item);
+        Assert.Equal(postClaim, result.PostClaimFile);
+        Assert.Equal(postClaim != null, result.ScreenshotMatched);
+        Assert.Equal(postClaim != null, result.Completed);
+        Assert.Equal(postClaim != null, Skip(item));
     }
 
     private static RunEvidenceManifest Evidence(RunHistoryItem item) =>

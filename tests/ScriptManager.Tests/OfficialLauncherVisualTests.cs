@@ -27,7 +27,7 @@ public sealed class OfficialLauncherVisualTests
     public void PageMessagesAndTimeoutAreLocalized(AppLanguage language)
     {
         var keys = new[] { "Binding", "Version", "Window", "Size", "Selected", "Start", "Changed", "Idle",
-            "Visible", "Client", "Capture", "TimeoutFmt" };
+            "Visible", "Client", "Capture", "TimeoutFmt", "Hung", "Reopened", "Recovered" };
         var all = Loc.GetKeys(language);
         foreach (var suffix in keys)
         {
