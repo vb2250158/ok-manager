@@ -81,6 +81,150 @@ public sealed class RunEvidenceWriterTests : IDisposable
         Assert.Single(Directory.GetDirectories(RunMonitor.ReportsRoot(_paths)));
     }
 
+    private string ReportAt(DateTimeOffset start, bool replay = true)
+    {
+        var report = new RunReport(new ScriptManifest { Id = "demo", Name = "Demo" },
+            ExecutionSessionMode.MainDesktop, "test", start, start.AddTicks(1), new("demo", 0, false), [], [], []);
+        var path = Path.Combine(RunMonitor.ReportsRoot(_paths), $"demo~{report.ReportId:N}-{start:yyyyMMdd-HHmmss}");
+        RunEvidenceWriter.WriteReport(report, path, replay);
+        return path;
+    }
+
+    [Fact]
+    public void SameSecondPruningIgnoresLateWritesAtTheRetentionBoundary()
+    {
+        var start = new DateTimeOffset(DateTime.Today.AddDays(-1).AddHours(12));
+        var old = ReportAt(start.AddMilliseconds(100));
+        var recent = ReportAt(start.AddMilliseconds(200));
+        var keep = new AppState().GetRunMonitorOptions()!.KeepReports;
+        for (var i = 1; i < keep; i++) ReportAt(start.AddSeconds(i));
+        Directory.SetLastWriteTimeUtc(old, Directory.GetLastWriteTimeUtc(recent).AddMinutes(1));
+
+        RunMonitor.PruneOldReports(_paths, "demo", keep);
+
+        Assert.False(Directory.Exists(old));
+        Assert.True(Directory.Exists(recent));
+        Assert.Equal(keep, Directory.GetDirectories(RunMonitor.ReportsRoot(_paths)).Length);
+    }
+
+    [Theory]
+    [InlineData("same-time")]
+    [InlineData("no-replay")]
+    [InlineData("broken")]
+    [InlineData("wrong-owner")]
+    public void SameSecondPruningKeepsAmbiguousBoundaryButRemovesOlderReports(string scenario)
+    {
+        var start = new DateTimeOffset(DateTime.Today.AddDays(-1).AddHours(12));
+        var old = ReportAt(start.AddSeconds(-1));
+        var first = ReportAt(start);
+        var second = ReportAt(scenario == "same-time" ? start : start.AddMilliseconds(1), scenario != "no-replay");
+        var manifest = Path.Combine(second, "evidence.json");
+        if (scenario == "broken") File.WriteAllText(manifest, "{");
+        if (scenario == "wrong-owner") File.Copy(Path.Combine(first, "evidence.json"), manifest, true);
+
+        RunMonitor.PruneOldReports(_paths, "demo", keep: 1);
+
+        Assert.False(Directory.Exists(old));
+        Assert.True(Directory.Exists(first));
+        Assert.True(Directory.Exists(second));
+    }
+
+    [Theory]
+    [InlineData("bad-verdict")]
+    [InlineData("wrong-owner")]
+    [InlineData("no-manifest")]
+    [InlineData("normal")]
+    public async Task DetachedV2CannotBorrowSuccessOrRecreateAClaim(string scenario)
+    {
+        using var monitor = Start(replay: scenario != "no-manifest");
+        monitor.AddLog(new(DateTimeOffset.Now, "demo", LogLevelKind.StdOut, "qa", "已手动停止 · 上次运行失败"));
+        monitor.Finish(new("demo", 0, false, scenario == "bad-verdict" ? "未启动" : null));
+        if (scenario is "wrong-owner" or "bad-verdict")
+        {
+            var evidence = Read(monitor);
+            var replacement = scenario == "wrong-owner" ? evidence with { ReportId = Guid.NewGuid() }
+                : evidence with { ProcessSucceeded = true };
+            File.WriteAllText(Path.Combine(monitor.ReportDirectory, "evidence.json"), JsonSerializer.Serialize(replacement));
+        }
+
+        var store = new RunHistoryStoreService(_paths);
+        var entry = Assert.Single(store.Load());
+        var item = Assert.Single(entry.Items);
+        Assert.Equal(scenario == "normal" ? RunHistoryItemStatus.Succeeded : RunHistoryItemStatus.Failed, item.Status);
+        Assert.Equal(scenario != "normal", entry.IsIncomplete);
+        Assert.Null(item.AttemptId);
+        Assert.False(RunHistoryEvidence.IsClaimed(item));
+        Assert.DoesNotContain("曾核实已领", File.ReadAllText((await store.GetAccountProgressPathAsync())!));
+    }
+
+    [Fact]
+    public void RetentionUsesTheRecordedInstantAcrossOffsetsAndFractionalCutoffs()
+    {
+        var cutoff = new DateTimeOffset(DateTime.Today.AddDays(-7).AddHours(12).AddMilliseconds(450));
+        var old = ReportAt(cutoff.AddMilliseconds(-300).ToOffset(TimeSpan.FromHours(14)));
+        var migrated = ReportAt(cutoff.AddMilliseconds(50).ToOffset(TimeSpan.FromHours(-5)));
+        var recent = ReportAt(cutoff.AddMilliseconds(200));
+
+        var now = cutoff.AddDays(7);
+        var restored = new RunHistoryStoreService(_paths).Load(now);
+        Assert.Equal(new[] { recent, migrated }, restored.Select(e => Path.GetDirectoryName(Assert.Single(e.Items).ReportPath)));
+        RunMonitor.DeleteExpiredReports(_paths, now.LocalDateTime);
+        Assert.False(Directory.Exists(old));
+        Assert.True(Directory.Exists(migrated));
+        Assert.True(Directory.Exists(recent));
+    }
+
+    [Fact]
+    public void CountRetentionUsesInstantsAcrossDifferentLocalFolderTimes()
+    {
+        var start = new DateTimeOffset(DateTime.Today.AddDays(-1).AddHours(12));
+        var old = ReportAt(start.ToOffset(TimeSpan.FromHours(14)));
+        var recent = ReportAt(start.AddHours(1).ToOffset(TimeSpan.FromHours(-5)));
+        RunMonitor.PruneOldReports(_paths, "demo", keep: 1);
+        Assert.True(Directory.Exists(recent));
+        Assert.False(Directory.Exists(old));
+    }
+
+    [Fact]
+    public void ExpiryIsolatesUnrepresentableDatesAndMismatchedStarts()
+    {
+        var cutoff = new DateTimeOffset(DateTime.Today.AddDays(-7).AddHours(12));
+        Directory.CreateDirectory(Path.Combine(RunMonitor.ReportsRoot(_paths), "demo-00010101-000000"));
+        var old = ReportAt(cutoff.AddSeconds(-10));
+        var recent = ReportAt(cutoff.AddSeconds(10));
+        var file = Path.Combine(recent, "evidence.json");
+        var record = JsonSerializer.Deserialize<RunEvidenceManifest>(File.ReadAllText(file))!;
+        var wrong = record.StartedAt.AddMonths(-1);
+        File.WriteAllText(file, JsonSerializer.Serialize(record with { StartedAt = wrong, EndedAt = wrong.AddSeconds(1) }));
+
+        RunMonitor.DeleteExpiredReports(_paths, cutoff.AddDays(7).LocalDateTime);
+        Assert.False(Directory.Exists(old));
+        Assert.True(Directory.Exists(recent));
+    }
+
+    [Theory]
+    [InlineData("offset")]
+    [InlineData("next-second")]
+    [InlineData("inconsistent")]
+    public void SameSecondPruningResolvesOffsetsAndMonitorStartRollover(string scenario)
+    {
+        var start = new DateTimeOffset(DateTime.Today.AddDays(-1).AddHours(12));
+        var first = ReportAt(start.AddMilliseconds(50));
+        var second = ReportAt(start.AddMilliseconds(750));
+        var file = Path.Combine(second, "evidence.json");
+        var record = JsonSerializer.Deserialize<RunEvidenceManifest>(File.ReadAllText(file))!;
+        var actual = scenario switch
+        {
+            "offset" => record.StartedAt.ToOffset(TimeSpan.FromHours(-6)),
+            "next-second" => start.AddSeconds(1).AddMilliseconds(50),
+            _ => start.AddMonths(-1)
+        };
+        File.WriteAllText(file, JsonSerializer.Serialize(record with { StartedAt = actual, EndedAt = actual.AddTicks(1) }));
+        RunMonitor.PruneOldReports(_paths, "demo", keep: 1);
+        Assert.True(Directory.Exists(second));
+        Assert.Equal(scenario == "inconsistent", Directory.Exists(first));
+    }
+
     [Fact]
     public void InactiveAndNormalExitDoNotInventClaimOrPlayableEvidence()
     {

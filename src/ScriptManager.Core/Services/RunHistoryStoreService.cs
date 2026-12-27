@@ -347,7 +347,7 @@ public sealed partial class RunHistoryStoreService
                 continue;
 
             var entry = TryParseLegacyReport(dir, fullReportPath, cutoff);
-            if (entry is not null)
+            if (entry is not null && IsRecent(entry, cutoff))
                 yield return entry;
         }
     }
@@ -355,23 +355,13 @@ public sealed partial class RunHistoryStoreService
     private static RunHistoryEntry? TryParseLegacyReport(string dir, string reportPath, DateTimeOffset cutoff)
     {
         var folderName = Path.GetFileName(dir);
-        if (string.IsNullOrWhiteSpace(folderName) || folderName.Length <= 16)
-            return null;
-
-        if (!DateTimeOffset.TryParseExact(
-                folderName[^15..],
-                "yyyyMMdd-HHmmss",
-                CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeLocal,
-                out var startedAt))
-        {
-            return null;
-        }
-
-        if (startedAt < cutoff)
-            return null;
+        if (RunMonitor.ReportFolderStart(folderName) is not { } startedAt) return null;
 
         var scriptId = RunMonitor.ReportScriptId(folderName);
+        var hasManifestId = folderName.Length == scriptId.Length + 49;
+        if (startedAt < cutoff && (!hasManifestId || cutoff - startedAt > RunMonitor.ReportClockWindow))
+            return null;
+
         var scriptName = scriptId;
         var endedAt = startedAt;
         var targetName = "主桌面";
@@ -410,24 +400,22 @@ public sealed partial class RunHistoryStoreService
             if (modeMatch.Success)
                 targetName = WebUtility.HtmlDecode(modeMatch.Groups[1].Value.Trim());
 
-            var codeMatch = MetaFieldRegex("退出码").Match(html);
-            var hasCode = int.TryParse(codeMatch.Groups[1].Value.Trim(), out var parsedCode);
+            var code = MetaFieldRegex("退出码").Match(html).Groups[1].Value.Trim();
+            var hasCode = int.TryParse(code, out var parsedCode);
             if (hasCode) exitCode = parsedCode;
 
+            // Commands and logs can quote earlier runs. Only result markup describes this process.
+            var stopped = code == "—（已停止）" || StoppedResultRegex().IsMatch(html);
+            var failed = FailedResultRegex().IsMatch(html);
             issueCount = IssueArticleRegex().Matches(html).Count;
 
-            if (folderName.Length == scriptId.Length + 49)
+            if (hasManifestId)
             {
                 // A detached v2 report needs a matching process result, never a default zero.
-                var file = new FileInfo(Path.Combine(dir, "evidence.json"));
-                if (!file.Exists || file.Length is 0 or > 32 * 1024 * 1024 ||
-                    (file.Attributes & FileAttributes.ReparsePoint) != 0) return BuildEntry();
-                var record = JsonSerializer.Deserialize<RunEvidenceManifest>(File.ReadAllBytes(file.FullName));
-                if (record is not { SchemaVersion: 2 } || record.ScriptId != scriptId ||
-                    record.ReportId == Guid.Empty || !folderName.StartsWith($"{scriptId}~{record.ReportId:N}-", StringComparison.OrdinalIgnoreCase) ||
-                    !html.Contains(RunReportWriter.ReportMeta(record.ReportId), StringComparison.Ordinal) ||
-                    record.EndedAt < record.StartedAt || (!record.WasCancelled && (!hasCode || exitCode != record.ExitCode)) ||
-                    (record.ProcessSucceeded && (record.WasCancelled || record.TimedOut || record.ExitCode != 0)))
+                var record = RunMonitor.ReadDetachedManifest(dir, scriptId);
+                if (record == null || !html.Contains(RunReportWriter.ReportMeta(record.ReportId), StringComparison.Ordinal) ||
+                    (!record.WasCancelled && (!hasCode || exitCode != record.ExitCode)) ||
+                    (record.ProcessSucceeded && (record.WasCancelled || record.TimedOut || record.ExitCode != 0 || failed || stopped)))
                     return BuildEntry();
                 reportId = record.ReportId;
                 startedAt = record.StartedAt;
@@ -436,13 +424,13 @@ public sealed partial class RunHistoryStoreService
                 status = record.ProcessSucceeded ? RunHistoryItemStatus.Succeeded
                     : record.WasCancelled && !record.TimedOut ? RunHistoryItemStatus.Cancelled : RunHistoryItemStatus.Failed;
             }
-            else if (html.Contains("ok-manager-report-id", StringComparison.Ordinal))
+            else if (ReportIdMetaRegex().IsMatch(html))
                 return BuildEntry();
-            else if (html.Contains("已手动停止", StringComparison.Ordinal))
+            else if (stopped)
                 status = RunHistoryItemStatus.Cancelled;
             else if (!hasCode)
                 return BuildEntry();
-            else if (exitCode == 0 && !html.Contains("运行失败", StringComparison.Ordinal))
+            else if (exitCode == 0 && !failed)
                 status = RunHistoryItemStatus.Succeeded;
             return BuildEntry(incomplete: false);
         }
@@ -483,6 +471,15 @@ public sealed partial class RunHistoryStoreService
             };
         }
     }
+
+    [GeneratedRegex("""<div class=["']verdict bad["']>|<span class=["']badge bad["']>运行失败</span>""", RegexOptions.CultureInvariant)]
+    private static partial Regex FailedResultRegex();
+
+    [GeneratedRegex("""<div class=["']verdict warn["']>已手动停止</div>""", RegexOptions.CultureInvariant)]
+    private static partial Regex StoppedResultRegex();
+
+    [GeneratedRegex(@"<meta\b[^<>]*\bok-manager-report-id\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex ReportIdMetaRegex();
 
     private static Regex MetaFieldRegex(string label) =>
         new($@"<dt>{Regex.Escape(label)}</dt><dd>([^<]*)</dd>", RegexOptions.CultureInvariant);

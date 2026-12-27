@@ -259,6 +259,55 @@ public sealed class RunHistoryStoreTests : IAsyncLifetime
         Assert.Contains("发现 2 个问题", singleSummary);
     }
 
+    [Theory]
+    [InlineData("0", "", "上次运行失败，本次成功", RunHistoryItemStatus.Succeeded)]
+    [InlineData("0", "", "上次已手动停止", RunHistoryItemStatus.Succeeded)]
+    [InlineData("0", "", "日志提到 ok-manager-report-id", RunHistoryItemStatus.Succeeded)]
+    [InlineData("5", "", "上次已手动停止", RunHistoryItemStatus.Failed)]
+    [InlineData("0", "<div class=\"verdict bad\">失败：上次已手动停止</div>", "", RunHistoryItemStatus.Failed)]
+    [InlineData("0", "<span class=\"badge bad\">运行失败</span>", "", RunHistoryItemStatus.Failed)]
+    [InlineData("0", "<span class=\"badge bad\">错误</span>", "", RunHistoryItemStatus.Succeeded)]
+    [InlineData("0", "<div class='verdict bad'>失败</div>", "", RunHistoryItemStatus.Failed)]
+    [InlineData("—（已停止）", "", "", RunHistoryItemStatus.Cancelled)]
+    [InlineData("", "<div class=\"verdict warn\">已手动停止</div>", "运行失败", RunHistoryItemStatus.Cancelled)]
+    public void LegacyProcessStatusUsesOnlyResultFields(string code, string fields, string log, RunHistoryItemStatus expected)
+    {
+        var entry = DiscoverLegacy($"{fields}<dt>退出码</dt><dd>{code}</dd><pre>{log}</pre>");
+        var item = Assert.Single(entry.Items);
+        Assert.False(entry.IsIncomplete);
+        Assert.Equal(expected, item.Status);
+        Assert.Null(item.RunCount);
+        Assert.False(RunHistoryEvidence.IsClaimed(item));
+    }
+
+    [Theory]
+    [InlineData("<pre>已手动停止</pre>")]
+    [InlineData("<div class=\"verdict good\">已完成</div>")]
+    [InlineData("<meta name=\"ok-manager-report-id\" content=\"bad\"><dt>退出码</dt><dd>0</dd>")]
+    public void LegacyReportCannotInventAnExitOrDowngradeDetachedEvidence(string fields)
+    {
+        var entry = DiscoverLegacy(fields);
+        Assert.True(entry.IsIncomplete);
+        Assert.Equal(RunHistoryItemStatus.Failed, Assert.Single(entry.Items).Status);
+    }
+
+    [Fact]
+    public void OnlyTimestampedReportFoldersAreRecovered()
+    {
+        var now = DateTimeOffset.Now;
+        var dir = Directory.CreateDirectory(Path.Combine(RunMonitor.ReportsRoot(_paths), $"demo_{now:yyyyMMdd-HHmmss}"));
+        File.WriteAllText(Path.Combine(dir.FullName, "report.html"), "<html><dt>退出码</dt><dd>0</dd></html>");
+        Assert.Empty(_store.Load(now));
+    }
+
+    private RunHistoryEntry DiscoverLegacy(string fields)
+    {
+        var now = DateTimeOffset.Now;
+        var dir = Directory.CreateDirectory(Path.Combine(RunMonitor.ReportsRoot(_paths), $"demo-{now:yyyyMMdd-HHmmss}"));
+        File.WriteAllText(Path.Combine(dir.FullName, "report.html"), $"<html><h1>Demo</h1>{fields}</html>");
+        return Assert.Single(_store.Load(now));
+    }
+
     [Fact]
     public async Task Load_DiscoversLegacyReportFolders_WithoutDuplicatingStoredEntries()
     {

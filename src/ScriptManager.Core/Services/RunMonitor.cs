@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using ScriptManager.Core.Models;
 
@@ -437,6 +438,11 @@ public sealed partial class RunMonitor : IDisposable
         return Path.Combine(ReportsRoot(paths), $"{scriptId}~{Guid.NewGuid():N}-{startedAt.ToLocalTime():yyyyMMdd-HHmmss}");
     }
 
+    internal static DateTimeOffset? ReportFolderStart(string name) =>
+        name.Length > 16 && name[^16] == '-' &&
+        DateTimeOffset.TryParseExact(name.AsSpan(^15), "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeLocal, out var start) ? start : null;
+
     internal static string ReportScriptId(string folderName)
     {
         var owner = folderName[..^16];
@@ -444,55 +450,117 @@ public sealed partial class RunMonitor : IDisposable
             ? owner[..^33] : owner;
     }
 
+    // A folder stores local time to seconds. Two DateTimeOffset values may be 28 hours apart
+    // on the wall clock (UTC-14 to UTC+14). The monitor samples its own start after naming.
+    internal static readonly TimeSpan ReportClockWindow = TimeSpan.FromHours(28) + TimeSpan.FromSeconds(2);
+
+    internal static RunEvidenceManifest? ReadDetachedManifest(string directory, string scriptId)
+    {
+        try
+        {
+            var folder = new DirectoryInfo(directory);
+            var file = new FileInfo(Path.Combine(directory, "evidence.json"));
+            if (folder.Name.Length != scriptId.Length + 49 || !file.Exists || file.Length is 0 or > 32 * 1024 * 1024 ||
+                ((folder.Attributes | file.Attributes) & FileAttributes.ReparsePoint) != 0) return null;
+            using var input = file.OpenRead();
+            var record = JsonSerializer.Deserialize<RunEvidenceManifest>(input);
+            return record is { SchemaVersion: 2 } && record.ScriptId == scriptId && record.ReportId != Guid.Empty &&
+                folder.Name.StartsWith($"{scriptId}~{record.ReportId:N}-", StringComparison.OrdinalIgnoreCase) &&
+                record.StartedAt != default && record.EndedAt >= record.StartedAt ? record : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static DateTimeOffset? BoundaryStart(string path, string scriptId, DateTime second)
+    {
+        // Allow the recorder to start in the following second. A moved report can retain
+        // its original offset, or its timestamp may have been normalized to UTC.
+        bool Matches(DateTime time) => (time - second).TotalSeconds is >= 0 and < 2;
+        var start = ReadDetachedManifest(path, scriptId)?.StartedAt;
+        return start is { } at && (Matches(at.DateTime) || Matches(at.LocalDateTime)) ? at : null;
+    }
+
     public static string ReportsRoot(AppPaths paths) => Path.Combine(paths.LogsDirectory, "reports");
+
+    private static bool IsDirectDirectory(string path) =>
+        Directory.Exists(path) && !File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
+
+    private static IEnumerable<string> CleanupDirectories(AppPaths paths)
+    {
+        var root = ReportsRoot(paths);
+        if (!IsDirectDirectory(paths.LogsDirectory) || !IsDirectDirectory(root)) return [];
+        return Directory.EnumerateDirectories(root, "*", new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint });
+    }
+
+    private static void TryDeleteReport(AppPaths paths, string dir)
+    {
+        try
+        {
+            if (IsDirectDirectory(paths.LogsDirectory) && IsDirectDirectory(ReportsRoot(paths)) && IsDirectDirectory(dir))
+                Directory.Delete(dir, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
 
     /// <summary>How long run reports are kept.</summary>
     public static readonly TimeSpan MaxReportAge = TimeSpan.FromDays(7);
 
     /// <summary>
-    /// Deletes report folders, of every project, started more than <paramref name="maxAge"/> before
-    /// <paramref name="now"/> (default <see cref="MaxReportAge"/>). The start time comes from the folder
-    /// name (&lt;id&gt;-yyyyMMdd-HHmmss, local time), else from the folder's last write time.
+    /// Expire old reports using the folder timestamp or its last write time for unrecognized names.
+    /// A matching v2 manifest resolves fractional seconds and offsets near the age limit.
     /// </summary>
     public static void DeleteExpiredReports(AppPaths paths, DateTime? now = null, TimeSpan? maxAge = null)
     {
-        var root = ReportsRoot(paths);
-        if (!Directory.Exists(root)) return;
-        var cutoff = (now ?? DateTime.Now) - (maxAge ?? MaxReportAge);
-        foreach (var dir in Directory.EnumerateDirectories(root))
+        var cutoff = new DateTimeOffset(now ?? DateTime.Now) - (maxAge ?? MaxReportAge);
+        foreach (var dir in CleanupDirectories(paths))
         {
             var name = Path.GetFileName(dir);
-            var started = name.Length > 15
-                          && DateTime.TryParseExact(name[^15..], "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture,
-                              DateTimeStyles.AssumeLocal, out var parsed)
-                ? parsed
-                : Directory.GetLastWriteTime(dir);
-            if (started >= cutoff) continue;
-            try { Directory.Delete(dir, recursive: true); } catch { }
+            var started = ReportFolderStart(name) ?? new DateTimeOffset(Directory.GetLastWriteTimeUtc(dir));
+            if (name.Length > 49 && name[^49] == '~' && (started - cutoff).Duration() <= ReportClockWindow)
+            {
+                if (BoundaryStart(dir, ReportScriptId(name), started.DateTime) is not { } exact) continue;
+                started = exact;
+            }
+            if (started < cutoff) TryDeleteReport(paths, dir);
         }
     }
 
-    /// <summary>Deletes the oldest report folders of <paramref name="scriptId"/> beyond <paramref name="keep"/>.</summary>
+    /// <summary>Keep the newest reports for this script, including ties at the cutoff.</summary>
     public static void PruneOldReports(AppPaths paths, string scriptId, int keep)
     {
-        var root = ReportsRoot(paths);
-        if (!Directory.Exists(root)) return;
-        var old = Directory.EnumerateDirectories(root)
-            .Where(d =>
-            {
-                var name = Path.GetFileName(d);
-                return name.Length > 16 && name[^16] == '-' &&
-                       DateTime.TryParseExact(name[^15..], "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture,
-                           DateTimeStyles.None, out _) &&
-                       ReportScriptId(name).Equals(scriptId, StringComparison.OrdinalIgnoreCase);
-            })
-            .OrderByDescending(d => d[^15..], StringComparer.Ordinal)
-            .ThenByDescending(Directory.GetLastWriteTimeUtc)
-            .Skip(Math.Max(1, keep));
-        foreach (var dir in old)
+        var folders = new List<(string Path, DateTimeOffset Start)>();
+        foreach (var dir in CleanupDirectories(paths))
         {
-            try { Directory.Delete(dir, recursive: true); } catch { }
+            var name = Path.GetFileName(dir);
+            if (ReportFolderStart(name) is { } start && ReportScriptId(name).Equals(scriptId, StringComparison.OrdinalIgnoreCase))
+                folders.Add((dir, start));
         }
+        keep = Math.Max(1, keep);
+        if (folders.Count <= keep) return;
+
+        // A late outcome or video changes the directory write time. Only inspect manifests
+        // close enough to change the cutoff. Without a reliable order, keep the second tied.
+        var boundary = folders.Select(f => f.Start).OrderDescending().ElementAt(keep - 1);
+        var ranked = new List<(string Path, DateTimeOffset Start)>(folders.Count);
+        foreach (var group in folders.GroupBy(f => f.Start))
+        {
+            if ((group.Key - boundary).Duration() <= ReportClockWindow)
+            {
+                var times = group.Select(f => (f.Path, Start: BoundaryStart(f.Path, scriptId, group.Key.DateTime))).ToArray();
+                if (times.All(t => t.Start.HasValue))
+                {
+                    ranked.AddRange(times.Select(t => (t.Path, t.Start!.Value)));
+                    continue;
+                }
+            }
+            ranked.AddRange(group);
+        }
+        var cutoff = ranked.Select(f => f.Start).OrderDescending().ElementAt(keep - 1);
+        foreach (var report in ranked)
+            if (report.Start < cutoff) TryDeleteReport(paths, report.Path);
     }
 
     public void Dispose()
