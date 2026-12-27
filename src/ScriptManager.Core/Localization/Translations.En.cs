@@ -85,7 +85,7 @@ internal static partial class Translations
         ["Scripts_QueueInstanceTooltip"] = "Instance to run: one saved in the app. Default runs the instance the app is set to auto-run",
         ["Scripts_QueueBetterGiProfileTooltip"] = "BetterGI One-Dragon profile to run (from User/OneDragon). Default runs BetterGI's active profile",
         ["Scripts_ResolutionTooltip"] = "Resize game window before running the task",
-        ["Scripts_SessionModeTooltip"] = "Where to run the task. Open UI always uses the main desktop.",
+        ["Scripts_SessionModeTooltip"] = "Choose where to open the UI and run tasks.",
         ["Scripts_DesktopSessionSingle"] = "PC Client (not emulator, single choice)",
         ["Scripts_PcClientMainDesktop"] = "PC Client · Main Desktop",
         ["Scripts_PcClientChildSession"] = "PC Client · Child Session",

@@ -85,7 +85,7 @@ internal static partial class Translations
         ["Scripts_QueueInstanceTooltip"] = "要执行的实例（在该软件中保存的实例）；默认执行软件中设置为自动执行的实例",
         ["Scripts_QueueBetterGiProfileTooltip"] = "要执行的 BetterGI 一条龙配置（读取自 User/OneDragon）；默认执行 BetterGI 当前选中的配置",
         ["Scripts_ResolutionTooltip"] = "执行任务前调整游戏分辨率",
-        ["Scripts_SessionModeTooltip"] = "选择任务运行位置。打开界面始终使用主桌面。",
+        ["Scripts_SessionModeTooltip"] = "选择打开界面和运行任务的位置。",
         ["Scripts_DesktopSessionSingle"] = "游戏 PC 端（非模拟器，单选）",
         ["Scripts_PcClientMainDesktop"] = "PC 端 · 主桌面",
         ["Scripts_PcClientChildSession"] = "PC 端 · 子会话",

@@ -94,7 +94,8 @@ public sealed partial class RunHistoryStoreService
             }
         }
 
-        foreach (var legacy in DiscoverLegacyReports(cutoff, knownReportPaths))
+        foreach (var legacy in DiscoverLegacyReports(cutoff, knownReportPaths)
+                     .OrderByDescending(entry => RunMonitor.ReportOrdinal(entry.Id)))
         {
             entries.Add(legacy);
         }
@@ -363,9 +364,7 @@ public sealed partial class RunHistoryStoreService
     private static RunHistoryEntry? TryParseLegacyReport(string dir, string reportPath, DateTimeOffset cutoff)
     {
         var folderName = Path.GetFileName(dir);
-        if (RunMonitor.ReportFolderStart(folderName) is not { } startedAt) return null;
-
-        var scriptId = RunMonitor.ReportScriptId(folderName);
+        if (!RunMonitor.TryParseReportName(folderName, out var scriptId, out var startedAt)) return null;
         var hasManifestId = folderName.Length == scriptId.Length + 49;
         if (startedAt < cutoff && (!hasManifestId || cutoff - startedAt > RunMonitor.ReportClockWindow))
             return null;

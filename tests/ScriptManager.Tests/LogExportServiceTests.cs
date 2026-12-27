@@ -71,6 +71,43 @@ public class LogExportServiceTests : IDisposable
     }
 
     [Fact]
+    public void ExportLatestLogs_PreservesBothArchivesWhenExportedInTheSameSecond()
+    {
+        var paths = new AppPaths(Path.Combine(_tempRoot, "app"));
+        paths.EnsureDirectoriesExist();
+        var log = Path.Combine(paths.LogsDirectory, "system-20261205.log");
+        var now = DateTimeOffset.Now;
+        File.WriteAllText(log, "first");
+        var first = LogExportService.ExportLatestLogs(paths, downloadsDirectoryOverride: _tempRoot, now: now);
+        var original = File.ReadAllBytes(first.ArchivePath);
+
+        File.WriteAllText(log, "second");
+        var second = LogExportService.ExportLatestLogs(paths, downloadsDirectoryOverride: _tempRoot, now: now);
+
+        Assert.NotEqual(first.ArchivePath, second.ArchivePath);
+        Assert.Equal(original, File.ReadAllBytes(first.ArchivePath));
+        using var archive = System.IO.Compression.ZipFile.OpenRead(second.ArchivePath);
+        using var reader = new StreamReader(Assert.Single(archive.Entries, e => e.Name == Path.GetFileName(log)).Open());
+        Assert.Equal("second", reader.ReadToEnd());
+    }
+
+    [Fact]
+    public void ExportLatestLogs_FailedRetryDoesNotDeletePreviousArchive()
+    {
+        var paths = new AppPaths(Path.Combine(_tempRoot, "app"));
+        paths.EnsureDirectoriesExist();
+        var log = Path.Combine(paths.LogsDirectory, "system-20261205.log");
+        var now = DateTimeOffset.Now;
+        File.WriteAllText(log, "first");
+        var first = LogExportService.ExportLatestLogs(paths, downloadsDirectoryOverride: _tempRoot, now: now);
+        var original = File.ReadAllBytes(first.ArchivePath);
+
+        using var locked = File.Open(log, FileMode.Open, FileAccess.Read, FileShare.None);
+        Assert.ThrowsAny<IOException>(() => LogExportService.ExportLatestLogs(paths, downloadsDirectoryOverride: _tempRoot, now: now));
+        Assert.Equal(original, File.ReadAllBytes(first.ArchivePath));
+    }
+
+    [Fact]
     public void ExportLatestLogs_RedactsLegacyOneBotRecipientsOnlyInArchive()
     {
         var paths = new AppPaths(Path.Combine(_tempRoot, "app"));
@@ -108,6 +145,34 @@ public class LogExportServiceTests : IDisposable
         {
             if (File.Exists(result.ArchivePath))
                 File.Delete(result.ArchivePath);
+        }
+    }
+
+    [Fact]
+    public async Task ConcurrentExports_PublishDistinctCompleteArchivesWithoutTemporaryFiles()
+    {
+        var paths = new AppPaths(Path.Combine(_tempRoot, "app"));
+        paths.EnsureDirectoriesExist();
+        var log = Path.Combine(paths.LogsDirectory, "system-20261205.log");
+        File.WriteAllText(log, "shared log");
+        var now = DateTimeOffset.Now;
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exports = Enumerable.Range(0, 4).Select(async _ =>
+        {
+            await start.Task.ConfigureAwait(false);
+            return LogExportService.ExportLatestLogs(paths, downloadsDirectoryOverride: _tempRoot, now: now);
+        }).ToArray();
+        start.SetResult();
+        var results = await Task.WhenAll(exports);
+
+        Assert.Equal(4, results.Select(r => r.ArchivePath).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Equal(4, Directory.GetFiles(_tempRoot, "*.zip").Length);
+        foreach (var result in results)
+        {
+            Assert.StartsWith("ok-manager-logs-", Path.GetFileName(result.ArchivePath));
+            using var archive = System.IO.Compression.ZipFile.OpenRead(result.ArchivePath);
+            using var reader = new StreamReader(Assert.Single(archive.Entries, e => e.Name == Path.GetFileName(log)).Open());
+            Assert.Equal("shared log", reader.ReadToEnd());
         }
     }
 

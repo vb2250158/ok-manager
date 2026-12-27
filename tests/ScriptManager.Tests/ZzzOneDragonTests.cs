@@ -261,6 +261,41 @@ public sealed class ZzzOneDragonTests : IDisposable
         Assert.Null(bad);
     }
 
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern uint GetACP();
+
+    [Theory]
+    [InlineData("ansi")]
+    [InlineData(" SyStEm ")]
+    [InlineData("DEFAULT")]
+    public void ProcessOutputEncoding_AnsiFollowsSystemCodePageNotCulture(string alias)
+    {
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            var acp = (int)GetACP();
+            // Always exercise a mismatch, even on a Japanese Windows installation.
+            var culture = new System.Globalization.CultureInfo(acp == 932 ? "en-US" : "ja-JP");
+            System.Globalization.CultureInfo.CurrentCulture = culture;
+            Assert.NotEqual(acp, culture.TextInfo.ANSICodePage);
+
+            var ansi = ProcessOutputEncoding.Resolve(alias, out var unknown);
+            Assert.False(unknown);
+            Assert.NotNull(ansi);
+            Assert.Equal(acp, ansi.CodePage);
+            Assert.Empty(ansi.GetPreamble());
+            if (acp is 65001 or 936 or 950)
+            {
+                var bytes = System.Text.Encoding.GetEncoding(acp).GetBytes("中文");
+                Assert.Equal("中文", ansi.GetString(bytes));
+            }
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
+
     public void Dispose()
     {
         try { Directory.Delete(_tempRoot, recursive: true); } catch { }

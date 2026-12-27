@@ -127,6 +127,15 @@ public sealed class RunHistoryStoreTests : IAsyncLifetime
         Assert.Null(_store.TryBeginCleanup());
     }
 
+    private string ReportAt(DateTimeOffset start, bool replay = true)
+    {
+        var report = new RunReport(new ScriptManifest { Id = "test", Name = "Test" },
+            ExecutionSessionMode.MainDesktop, "test", start, start.AddTicks(1), new("test", 0, false), [], [], []);
+        var path = Path.Combine(RunMonitor.ReportsRoot(_paths), $"test~{report.ReportId:N}-{start:yyyyMMdd-HHmmss}");
+        RunEvidenceWriter.WriteReport(report, path, replay);
+        return path;
+    }
+
     [Theory]
     [InlineData(ReportRange.All, 0)]
     [InlineData(ReportRange.ThreeDays, 2)]
@@ -139,10 +148,9 @@ public sealed class RunHistoryStoreTests : IAsyncLifetime
         foreach (var days in new[] { 0, 3, 7, 31, 32 })
         {
             var start = now.AddDays(-days).LocalDateTime;
-            var path = RunMonitor.NewReportDirectory(_paths, "test", start);
+            var path = ReportAt(start);
             Directory.CreateDirectory(Path.Combine(path, "frames"));
             var report = Path.Combine(path, "report.html");
-            File.WriteAllText(report, "test");
             await _store.AddAsync(new RunHistoryEntry
             {
                 StartedAt = start,
@@ -308,6 +316,68 @@ public sealed class RunHistoryStoreTests : IAsyncLifetime
         return Assert.Single(_store.Load(now));
     }
 
+    [Theory]
+    [InlineData("上次运行失败，重试成功", 0, false, null, RunHistoryItemStatus.Succeeded)]
+    [InlineData("ERROR 上次已手动停止", 0, false, null, RunHistoryItemStatus.Succeeded)]
+    [InlineData("上次已手动停止", 1, false, null, RunHistoryItemStatus.Failed)]
+    [InlineData("开始执行", 0, false, "上次已手动停止，本次未完成", RunHistoryItemStatus.Failed)]
+    [InlineData("上次运行失败", 1, true, null, RunHistoryItemStatus.Cancelled)]
+    public void Load_UsesReportVerdictInsteadOfLogText(
+        string message, int exitCode, bool stopped, string? error, RunHistoryItemStatus expected)
+    {
+        var now = DateTimeOffset.Now;
+        var dir = RunMonitor.NewReportDirectory(_paths, "demo", now);
+        using var logs = new LogHubService(_paths);
+        using var monitor = new RunMonitor(
+            new ScriptManifest { Id = "demo", Name = "Demo" }, ExecutionSessionMode.MainDesktop,
+            "demo.exe", dir, new RunMonitorOptions(TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(2)), logs);
+        monitor.AddLog(new LogEntry(now, "demo", LogLevelKind.StdOut, "stdout", message));
+        var path = monitor.Finish(new ScriptRunResult("demo", exitCode, stopped, error));
+        Assert.Contains(message, File.ReadAllText(path));
+
+        var entry = Assert.Single(_store.Load(now));
+        Assert.Equal(expected, Assert.Single(entry.Items).Status);
+    }
+
+    [Theory]
+    [InlineData("<dt>退出码</dt><dd>9</dd>", RunHistoryItemStatus.Failed)]
+    [InlineData("<dt>退出码</dt><dd>—（已停止）</dd>", RunHistoryItemStatus.Cancelled)]
+    [InlineData("<span class=\"badge bad\">运行失败</span>", RunHistoryItemStatus.Failed)]
+    [InlineData("<span class=\"badge bad\">错误</span><dt>退出码</dt><dd>0</dd>", RunHistoryItemStatus.Succeeded)]
+    public void Load_RecognizesLegacyResultFieldsWithoutVerdict(string fields, RunHistoryItemStatus expected)
+    {
+        var now = DateTimeOffset.Now;
+        var dir = Path.Combine(RunMonitor.ReportsRoot(_paths), $"demo-{now:yyyyMMdd-HHmmss}");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "report.html"), $"<html><h1>Demo</h1>{fields}</html>");
+
+        Assert.Equal(expected, Assert.Single(Assert.Single(_store.Load(now)).Items).Status);
+    }
+
+    [Theory]
+    [InlineData(ReportRange.ThreeDays)]
+    [InlineData(ReportRange.SevenDays)]
+    [InlineData(ReportRange.OneMonth)]
+    public async Task ManualAgeCleanupUsesTheCaptureOffsetAndKeepsUncertainEvidence(ReportRange range)
+    {
+        var cutoff = new DateTimeOffset(2026, 1, 15, 12, 0, 0, 500, TimeSpan.Zero);
+        var now = range == ReportRange.OneMonth ? cutoff.AddMonths(1) :
+            cutoff.AddDays(range == ReportRange.ThreeDays ? 3 : 7);
+        var recent = ReportAt(cutoff.AddMilliseconds(1).ToLocalTime());
+        var exact = ReportAt(cutoff);
+        var west = ReportAt(cutoff.AddHours(1).ToOffset(TimeSpan.FromHours(-5)));
+        var east = ReportAt(cutoff.AddHours(-1).ToOffset(TimeSpan.FromHours(14)));
+        var damaged = ReportAt(cutoff.AddHours(-1).ToLocalTime());
+        File.WriteAllText(Path.Combine(damaged, "evidence.json"), "{");
+        var noReplay = ReportAt(cutoff.AddDays(-1).ToLocalTime(), replay: false);
+        Assert.False(File.Exists(Path.Combine(noReplay, "evidence.json")));
+
+        Assert.Equal((0, 1, 0), await _store.CleanAsync(range, now));
+        Assert.False(Directory.Exists(east));
+        Assert.All(new[] { recent, exact, west, damaged, noReplay }, path => Assert.True(Directory.Exists(path)));
+        Assert.Equal((0, 5, 0), await _store.CleanAsync(ReportRange.All, now));
+    }
+
     [Fact]
     public async Task Load_DiscoversLegacyReportFolders_WithoutDuplicatingStoredEntries()
     {
@@ -363,6 +433,22 @@ public sealed class RunHistoryStoreTests : IAsyncLifetime
         // Custom reset hour (4 AM): 04:59 belongs to Dec 2.
         Assert.Equal(new DateOnly(2026, 12, 2), DailyResetSchedule.GetLogicalDate(beforeReset, resetHour: 4));
         Assert.Equal(new DateOnly(2026, 12, 1), DailyResetSchedule.GetLogicalDate(new DateTimeOffset(2026, 12, 2, 3, 59, 59, offset), resetHour: 4));
+    }
+
+    [Theory]
+    [InlineData("<div class=\"verdict warn\">已手动停止</div><dt>退出码</dt><dd>-1</dd>", RunHistoryItemStatus.Cancelled)]
+    [InlineData("<div class=\"verdict bad\">失败：任务未完成</div><dt>退出码</dt><dd>0</dd>", RunHistoryItemStatus.Failed)]
+    [InlineData("<div class=\"verdict warn\">已完成，但运行中发现问题</div><dt>退出码</dt><dd>0</dd>", RunHistoryItemStatus.Succeeded)]
+    public void Load_RespectsVerdictEvenWhenLogsQuoteResultMarkup(string fields, RunHistoryItemStatus expected)
+    {
+        var now = DateTimeOffset.Now;
+        var dir = Path.Combine(RunMonitor.ReportsRoot(_paths), $"demo-{now:yyyyMMdd-HHmmss}");
+        Directory.CreateDirectory(dir);
+        var quoted = System.Net.WebUtility.HtmlEncode(
+            "<div class=\"verdict warn\">已手动停止</div><span class=\"badge bad\">运行失败</span>");
+        File.WriteAllText(Path.Combine(dir, "report.html"), $"<html><header>{fields}</header><pre>{quoted}</pre></html>");
+
+        Assert.Equal(expected, Assert.Single(Assert.Single(_store.Load(now)).Items).Status);
     }
 
     [Fact]

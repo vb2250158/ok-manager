@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 
 namespace ScriptManager.Core.Services;
@@ -24,8 +23,8 @@ public static class ProcessOutputEncoding
             string.Equals(trimmed, "system", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(trimmed, "default", StringComparison.OrdinalIgnoreCase))
         {
-            var acp = CultureInfo.CurrentCulture.TextInfo.ANSICodePage;
-            return acp > 0 ? Encoding.GetEncoding(acp) : new UTF8Encoding(false);
+            // The provider has no entry for a UTF-8 (65001) system code page and returns null.
+            return CodePagesEncodingProvider.Instance.GetEncoding(0) ?? new UTF8Encoding(false);
         }
 
         try

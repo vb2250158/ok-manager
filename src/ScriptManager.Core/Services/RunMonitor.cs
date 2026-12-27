@@ -450,6 +450,26 @@ public sealed partial class RunMonitor : IDisposable
             ? owner[..^33] : owner;
     }
 
+    // Upstream retries append -runNNNN to a legacy name. A v2 ID must keep its
+    // original form: never turn a suffixed v2 folder into a legacy report.
+    internal static int ReportOrdinal(string name) =>
+        name.Length >= 8 && name.AsSpan(^8).StartsWith("-run", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(name.AsSpan(^4), NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
+
+    internal static bool TryParseReportName(string name, out string scriptId, out DateTimeOffset startedAt)
+    {
+        var numbered = ReportOrdinal(name) > 0;
+        if (numbered) name = name[..^8];
+        scriptId = "";
+        startedAt = default;
+        if (ReportFolderStart(name) is not { } start) return false;
+        var owner = ReportScriptId(name);
+        if (numbered && owner.Length != name.Length - 16) return false;
+        scriptId = owner;
+        startedAt = start;
+        return true;
+    }
+
     // A folder stores local time to seconds. Two DateTimeOffset values may be 28 hours apart
     // on the wall clock (UTC-14 to UTC+14). The monitor samples its own start after naming.
     internal static readonly TimeSpan ReportClockWindow = TimeSpan.FromHours(28) + TimeSpan.FromSeconds(2);
@@ -518,25 +538,31 @@ public sealed partial class RunMonitor : IDisposable
         foreach (var dir in CleanupDirectories(paths))
         {
             var name = Path.GetFileName(dir);
-            var started = ReportFolderStart(name) ?? new DateTimeOffset(Directory.GetLastWriteTimeUtc(dir));
-            if (name.Length > 49 && name[^49] == '~' && (started - cutoff).Duration() <= ReportClockWindow)
-            {
-                if (BoundaryStart(dir, ReportScriptId(name), started.DateTime) is not { } exact) continue;
-                started = exact;
-            }
-            if (started < cutoff) TryDeleteReport(paths, dir);
+            if (TryParseReportName(name, out var id, out var start)
+                ? IsExpiredReport(dir, id, start, cutoff)
+                : new DateTimeOffset(Directory.GetLastWriteTimeUtc(dir)) < cutoff)
+                TryDeleteReport(paths, dir);
         }
+    }
+
+    // Both manual age filters and automatic expiry must account for the capture
+    // offset and sub-second start. Keep an ambiguous v2 recording near the cutoff.
+    internal static bool IsExpiredReport(string dir, string id, DateTimeOffset start, DateTimeOffset cutoff)
+    {
+        if (Path.GetFileName(dir).Length == id.Length + 49 && (start - cutoff).Duration() <= ReportClockWindow)
+            return BoundaryStart(dir, id, start.DateTime) is { } exact && exact < cutoff;
+        return start < cutoff;
     }
 
     /// <summary>Keep the newest reports for this script, including ties at the cutoff.</summary>
     public static void PruneOldReports(AppPaths paths, string scriptId, int keep)
     {
-        var folders = new List<(string Path, DateTimeOffset Start)>();
+        var folders = new List<(string Path, DateTimeOffset Start, string Owner)>();
         foreach (var dir in CleanupDirectories(paths))
         {
             var name = Path.GetFileName(dir);
-            if (ReportFolderStart(name) is { } start && ReportScriptId(name).Equals(scriptId, StringComparison.OrdinalIgnoreCase))
-                folders.Add((dir, start));
+            if (TryParseReportName(name, out var owner, out var start) && owner.Equals(scriptId, StringComparison.OrdinalIgnoreCase))
+                folders.Add((dir, start, owner));
         }
         keep = Math.Max(1, keep);
         if (folders.Count <= keep) return;
@@ -554,8 +580,7 @@ public sealed partial class RunMonitor : IDisposable
                 continue;
             }
 
-            var times = group.Select(f => (f.Path, Start: BoundaryStart(f.Path,
-                ReportScriptId(Path.GetFileName(f.Path)), group.Key.DateTime))).ToArray();
+            var times = group.Select(f => (f.Path, Start: BoundaryStart(f.Path, f.Owner, group.Key.DateTime))).ToArray();
             var tied = times.Any(t => !t.Start.HasValue);
             // A broken or mismatched manifest puts only its own group in doubt. Disabled
             // replays have no manifest and still follow the local clock on an unmoved install.
@@ -572,11 +597,31 @@ public sealed partial class RunMonitor : IDisposable
             }
         }
         // Drop a report only when at least keep others are definitely newer.
-        var cutoff = ranked.Select(f => migrated || f.Uncertain ? f.Earliest : f.Local)
-            .OrderDescending().ElementAt(keep - 1);
+        long Earliest((string Path, long Local, long Earliest, long Latest, bool Uncertain) f) =>
+            migrated || f.Uncertain ? f.Earliest : f.Local;
+        var cutoff = ranked.Select(Earliest).OrderDescending().ElementAt(keep - 1);
+
+        // Ordinals order retries only within a purely legacy second. GUIDs, file
+        // timestamps and incomplete evidence cannot disambiguate a mixed group.
+        var ordinal = 0;
+        if (!migrated)
+        {
+            var sameSecond = ranked.Where(f => f.Local == cutoff).ToArray();
+            if (sameSecond.Length > 1 && sameSecond.All(f => !f.Uncertain &&
+                    Path.GetFileName(f.Path).Length != scriptId.Length + 49))
+            {
+                var remaining = keep - ranked.Count(f => Earliest(f) > cutoff);
+                ordinal = sameSecond.Select(f => ReportOrdinal(Path.GetFileName(f.Path)))
+                    .OrderDescending().ElementAtOrDefault(remaining - 1);
+            }
+        }
         foreach (var report in ranked)
-            if ((migrated || report.Uncertain ? report.Latest : report.Local) < cutoff)
+        {
+            var latest = migrated || report.Uncertain ? report.Latest : report.Local;
+            if (latest < cutoff || (latest == cutoff && !report.Uncertain &&
+                ReportOrdinal(Path.GetFileName(report.Path)) < ordinal))
                 TryDeleteReport(paths, report.Path);
+        }
     }
 
     public void Dispose()

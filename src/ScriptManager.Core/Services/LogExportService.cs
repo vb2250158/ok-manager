@@ -88,7 +88,8 @@ public static class LogExportService
 
         var (outputDir, usedTempFallback) = ResolveExportDirectory(downloadsDirectoryOverride);
         var stamp = (now ?? DateTimeOffset.Now).ToLocalTime().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-        var archivePath = Path.Combine(outputDir, $"ok-manager-logs-{stamp}.zip");
+        // Keep all size-trimming passes on a private path on the destination volume.
+        var archivePath = Path.Combine(outputDir, $".ok-manager-logs-{Guid.NewGuid():N}.zip");
 
         var stagingRoot = Path.Combine(Path.GetTempPath(), $"ok-manager-log-export-{Guid.NewGuid():N}");
         var stagingLogsDir = Path.Combine(stagingRoot, "logs");
@@ -169,7 +170,7 @@ public static class LogExportService
             }
 
             return new LogExportResult(
-                ArchivePath: archivePath,
+                ArchivePath: PublishArchive(archivePath, outputDir, stamp),
                 SizeBytes: archiveSize,
                 ExportedDate: latestDate,
                 LogFileCount: stagedLogs.Count,
@@ -185,6 +186,25 @@ public static class LogExportService
         finally
         {
             TryDeleteDirectory(stagingRoot);
+        }
+    }
+
+    // Publish only the finished archive. A failed export must never delete a previous one.
+    private static string PublishArchive(string archivePath, string outputDir, string stamp)
+    {
+        for (var index = 0; ; index++)
+        {
+            var suffix = index == 0 ? "" : $"-{index}";
+            var destination = Path.Combine(outputDir, $"ok-manager-logs-{stamp}{suffix}.zip");
+            try
+            {
+                File.Move(archivePath, destination, overwrite: false);
+                return destination;
+            }
+            catch (IOException) when (Path.Exists(destination))
+            {
+                // Another export already owns this name.
+            }
         }
     }
 
@@ -204,14 +224,9 @@ public static class LogExportService
     internal static DateTime ParseReportTimestamp(string dirPath)
     {
         var name = Path.GetFileName(dirPath);
-        if (name.Length > 15 &&
-            name[^16] == '-' &&
-            DateTime.TryParseExact(name[^15..], "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var parsed))
-        {
-            return parsed;
-        }
-
-        return Directory.GetLastWriteTime(dirPath);
+        return RunMonitor.TryParseReportName(name, out _, out var startedAt)
+            ? startedAt.LocalDateTime
+            : Directory.GetLastWriteTime(dirPath);
     }
 
     private static bool IsCoreLogFile(string filePath)

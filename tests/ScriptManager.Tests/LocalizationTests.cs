@@ -128,6 +128,19 @@ public sealed class LocalizationTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(AppLanguage.ZhHans, "打开界面", "运行任务", "始终")]
+    [InlineData(AppLanguage.ZhHant, "開啟介面", "執行任務", "一律")]
+    [InlineData(AppLanguage.En, "open the UI", "run tasks", "always")]
+    public void SessionModeTooltip_DescribesBothDropdownActions(
+        AppLanguage language, string openUi, string runTasks, string fixedMode)
+    {
+        var tooltip = Loc.Get("Scripts_SessionModeTooltip", language);
+        Assert.Contains(openUi, tooltip, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(runTasks, tooltip, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(fixedMode, tooltip, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void AppState_CopyFrom_PreservesLanguagePreference()
     {

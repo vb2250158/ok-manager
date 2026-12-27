@@ -268,6 +268,84 @@ public sealed class RunReportTests : IDisposable
     }
 
     [Fact]
+    public async Task SameSecondReports_RetainSeparateFilesAndCanBeDiscoveredAndCleaned()
+    {
+        var now = new DateTimeOffset(new DateTime(2026, 12, 5, 12, 0, 0, DateTimeKind.Local));
+        string WriteReport(string text, string suffix)
+        {
+            var dir = Path.Combine(RunMonitor.ReportsRoot(_paths), $"demo-pc-{now:yyyyMMdd-HHmmss}{suffix}");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "report.html"), text);
+            return dir;
+        }
+
+        var first = WriteReport("first", "");
+        var second = WriteReport("second", "-run0001");
+        Assert.Equal("demo-pc-20261205-120000", Path.GetFileName(first));
+        Assert.Equal("first", File.ReadAllText(Path.Combine(first, "report.html")));
+        Assert.Equal("second", File.ReadAllText(Path.Combine(second, "report.html")));
+
+        var history = new RunHistoryStoreService(_paths);
+        var entries = history.Load(now);
+        Assert.Equal(2, entries.Count);
+        Assert.All(entries, entry => Assert.Equal("demo-pc", Assert.Single(entry.Items).ScriptId));
+        Assert.Equal(Path.Combine(second, "report.html"), Assert.Single(entries[0].Items).ReportPath);
+        Directory.SetLastWriteTime(second, now.AddDays(8).LocalDateTime);
+        var export = LogExportService.ExportLatestLogs(_paths, downloadsDirectoryOverride: _tempRoot);
+        Assert.Equal(DateOnly.FromDateTime(now.LocalDateTime), export.ExportedDate);
+        Assert.Equal(2, export.IncludedReportCount);
+
+        var unrelated = Directory.CreateDirectory(first + "-2026");
+        File.WriteAllText(Path.Combine(unrelated.FullName, "report.html"), "unrelated");
+        Assert.Equal((0, 2, 0), await history.CleanAsync(ReportRange.All, now));
+        Assert.True(Directory.Exists(unrelated.FullName));
+    }
+
+    [Fact]
+    public void SameSecondReports_KeepTheNewestForTheRightScriptAndExpireByStartTime()
+    {
+        var now = new DateTimeOffset(new DateTime(2026, 12, 5, 12, 0, 0, DateTimeKind.Local));
+        var first = Directory.CreateDirectory(Path.Combine(RunMonitor.ReportsRoot(_paths),
+            $"demo-{now:yyyyMMdd-HHmmss}")).FullName;
+        var second = Directory.CreateDirectory(first + "-run0001").FullName;
+        var other = Directory.CreateDirectory(RunMonitor.NewReportDirectory(_paths, "demo-pc", now)).FullName;
+        Assert.NotEqual(first, second);
+        Assert.True(Directory.Exists(second));
+
+        RunMonitor.PruneOldReports(_paths, "demo", keep: 1);
+        Assert.False(Directory.Exists(first));
+        Assert.True(Directory.Exists(second));
+        Assert.True(Directory.Exists(other));
+
+        // Upstream resumes from the existing number if the first folder was already pruned.
+        var third = Directory.CreateDirectory(first + "-RUN0002").FullName;
+        RunMonitor.PruneOldReports(_paths, "demo", keep: 1);
+        Assert.NotEqual(first, third);
+        Assert.False(Directory.Exists(second));
+        Assert.True(Directory.Exists(third));
+
+        Directory.SetLastWriteTime(third, now.AddDays(8).LocalDateTime);
+        RunMonitor.DeleteExpiredReports(_paths, now.AddDays(8).LocalDateTime);
+        Assert.False(Directory.Exists(third));
+    }
+
+    [Fact]
+    public void SameSecondReports_SkipAnExistingNumberDespiteWindowsCasing()
+    {
+        var now = new DateTimeOffset(new DateTime(2026, 12, 5, 12, 0, 0, DateTimeKind.Local));
+        var first = Path.Combine(RunMonitor.ReportsRoot(_paths), $"pc-{now:yyyyMMdd-HHmmss}");
+        Directory.CreateDirectory(first);
+        var existing = Directory.CreateDirectory(first + "-RUN0001");
+
+        Assert.True(RunMonitor.TryParseReportName(existing.Name, out var id, out _));
+        Assert.Equal("pc", id);
+        var next = RunMonitor.NewReportDirectory(_paths, "pc", now);
+
+        Assert.NotEqual(first, next, StringComparer.OrdinalIgnoreCase);
+        Assert.NotEqual(existing.FullName, next, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void PruneOldReports_KeepsNewestOfThatProjectOnly()
     {
         var root = RunMonitor.ReportsRoot(_paths);
@@ -366,6 +444,36 @@ public sealed class RunReportTests : IDisposable
         var html = File.ReadAllText(result.ReportPath!);
         Assert.Contains("00001-game.jpg", html);
         Assert.Contains("领取未核验", html);
+    }
+
+    [Fact]
+    public async Task SameSecondReports_HaveIndependentIdentitiesBeforeWriting()
+    {
+        var now = DateTimeOffset.Now;
+        var folders = await Task.WhenAll(Enumerable.Range(0, 12).Select(_ =>
+            Task.Run(() => RunMonitor.NewReportDirectory(_paths, "demo-pc", now))));
+
+        Assert.Equal(12, folders.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.All(folders, path => Assert.Matches(@"^demo-pc~[0-9a-f]{32}-\d{8}-\d{6}$", Path.GetFileName(path)));
+    }
+
+    [Fact]
+    public void SameSecondReports_MixedNamesKeepTiesAndCannotSpoofLegacyRuns()
+    {
+        var now = DateTimeOffset.Now;
+        var first = Path.Combine(RunMonitor.ReportsRoot(_paths), $"demo-pc-{now:yyyyMMdd-HHmmss}");
+        Directory.CreateDirectory(first);
+        var last = Directory.CreateDirectory(first + "-run9999");
+        var report = Path.Combine(last.FullName, "report.html");
+        File.WriteAllText(report, "preserve");
+        var next = Directory.CreateDirectory(RunMonitor.NewReportDirectory(_paths, "demo-pc", now));
+        Assert.False(RunMonitor.TryParseReportName(next.Name + "-run0001", out _, out _));
+        Assert.False(RunMonitor.TryParseReportName(Path.GetFileName(first) + "-run0000", out _, out _));
+        Assert.False(RunMonitor.TryParseReportName(Path.GetFileName(first) + "-run10000", out _, out _));
+
+        RunMonitor.PruneOldReports(_paths, "demo-pc", keep: 1);
+        Assert.Equal("preserve", File.ReadAllText(report));
+        Assert.Equal(3, Directory.GetDirectories(RunMonitor.ReportsRoot(_paths)).Length);
     }
 
     [Fact]
