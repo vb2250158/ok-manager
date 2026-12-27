@@ -2,7 +2,9 @@
 
 把你的游戏日常脚本放在一起：一键安装、自动更新、排队执行。
 
-[**下载最新版**](https://github.com/ok-oldking/ok-manager/releases/latest) · [更新日志](https://github.com/ok-oldking/ok-manager/blob/main/CHANGELOG.zh-CN.md) · [加入社区](https://ok-script.com/community/?project=ok-manager)
+维护版从[提示词索引](prompts/ok-manager-operator.md)进入。需要本分支功能时，请按[源码构建说明](https://github.com/vb2250158/ok-manager/blob/main/AGENTS.md)操作。
+
+[**下载上游最新版**](https://github.com/ok-oldking/ok-manager/releases/latest) · [上游更新日志](https://github.com/ok-oldking/ok-manager/blob/main/CHANGELOG.zh-CN.md) · [加入社区](https://ok-script.com/community/?project=ok-manager)
 
 ## 它能帮你做什么
 
@@ -47,16 +49,17 @@
 | [子会话](child-session.md) | 第一次连接、登录密码、预览与游戏鼠标、显卡设置 |
 | [常见问题](faq.md) | 下载更新、队列不执行或卡住、子会话连接失败、反馈问题 |
 | [运行证据](run-evidence.md) | 截图、离线回放和证据清单 |
-| [提示词索引](prompts/ok-manager-operator.md) | 查找任务入口、执行技能和各项规则的维护位置 |
 | [游戏自动化验收](automation-workflow.md) | 按账号核对运行、领取、定时派发和回归结果 |
 
 ## 反馈与参与
 
 遇到问题或有建议，欢迎到[社区](https://ok-script.com/community/?project=ok-manager)交流，或[提交 Issue](https://github.com/ok-oldking/ok-manager/issues)，并附上运行报告或日志截图（请先遮住账号等个人信息）。某个脚本自身的功能问题，请到「支持的游戏」中对应的项目页面反馈。
 
-想自行编译、参与开发或添加新项目？请看[开发者文档](https://github.com/ok-oldking/ok-manager/blob/main/docs/DEVELOPMENT.md)。
+想自行编译、参与开发或添加新项目？请看[开发者文档](https://github.com/vb2250158/ok-manager/blob/main/docs/DEVELOPMENT.md)。
 
 ## 代码签名政策 (Code signing policy)
+
+以下政策适用于[上游项目](https://github.com/ok-oldking/ok-manager#code-signing-policy)的发行流程。自行构建的文件需单独核验。
 
 Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 

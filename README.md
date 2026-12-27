@@ -8,13 +8,17 @@
 
 **把你的游戏日常脚本放在一起：一键安装、自动更新、排队执行。**
 
-[**下载最新版**](https://github.com/ok-oldking/ok-manager/releases/latest) · [更新日志](CHANGELOG.zh-CN.md) · [反馈问题](https://github.com/ok-oldking/ok-manager/issues) · [官网文档](https://ok-script.com/ok-manager/)
+[**维护版提示词索引**](docs/prompts/ok-manager-operator.md) · [从源码构建](AGENTS.md#开发与验收) · [逐账号验收](docs/automation-workflow.md)
+
+本仓库是 `vb2250158/ok-manager`。下方安装包与镜像由上游发布。需要本分支功能时，请保留现有配置并从本仓库构建。
+
+[**下载上游最新版**](https://github.com/ok-oldking/ok-manager/releases/latest) · [更新日志](CHANGELOG.zh-CN.md) · [上游反馈](https://github.com/ok-oldking/ok-manager/issues) · [上游文档](https://ok-script.com/ok-manager/)
 
 国内下载：[Mirror酱](https://mirrorchyan.com/zh/projects?rid=ok-manager&source=ok-manager_readme) · [百度网盘（提取码 2b7c）](https://pan.baidu.com/s/11YqrgJnz6R07uhFeL9Ay9Q?pwd=2b7c) · [夸克网盘](https://pan.quark.cn/s/dc3d3d611082)
 
 [加入社区](https://ok-script.com/community/?project=ok-manager)
 
-代码签名由 [SignPath.io](https://signpath.io/) 免费赞助，证书由 [SignPath Foundation](https://signpath.org/) 提供。查看[代码签名政策 / Code signing policy](#code-signing-policy)。
+上游发行版的代码签名由 [SignPath.io](https://signpath.io/) 免费赞助，证书由 [SignPath Foundation](https://signpath.org/) 提供。查看[代码签名政策 / Code signing policy](#code-signing-policy)。
 
 </div>
 
@@ -61,7 +65,7 @@
 | Windows 10 / 11 专业版、企业版、教育版 | ✅ | ✅ |
 | Windows 10 / 11 家庭版 | ✅ | ⚠️ 通常可用，连接失败时建议升级到专业版 |
 
-1. 打开[下载页面](https://github.com/ok-oldking/ok-manager/releases/latest)，在 Assets 中下载文件名以 **`-setup.exe`** 结尾的安装包。
+1. 打开[上游下载页面](https://github.com/ok-oldking/ok-manager/releases/latest)，在 Assets 中下载文件名以 **`-setup.exe`** 结尾的安装包。
 2. 运行安装包，按提示完成安装。
 3. 启动软件。每次启动时 Windows 会询问是否允许以管理员身份运行，请选择「是」。
 
@@ -100,7 +104,7 @@ GitHub 下载慢时，可以从 [Mirror酱](https://mirrorchyan.com/zh/projects?
 | [子会话](docs/child-session.md) | 第一次连接、登录密码、预览与游戏鼠标、显卡设置 |
 | [常见问题](docs/faq.md) | 下载更新、队列不执行或卡住、子会话连接失败、反馈问题 |
 
-也可以在[官网](https://ok-script.com/ok-manager/)阅读这些文档。
+上游版本的使用说明见[官网](https://ok-script.com/ok-manager/)。
 
 ## 常见问题
 
@@ -148,6 +152,8 @@ GitHub 下载慢时，可以从 [Mirror酱](https://mirrorchyan.com/zh/projects?
 想自行编译、参与开发或添加新项目？请看[开发者文档](docs/DEVELOPMENT.md)。
 
 ## Code signing policy
+
+以下为[上游项目](https://github.com/ok-oldking/ok-manager#code-signing-policy)的签名政策，适用于上游发行流程。请分别核验自行构建的文件。
 
 Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 

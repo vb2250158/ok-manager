@@ -2,7 +2,9 @@
 
 Keep your daily game scripts in one place: install with one click, update automatically, and run them in a queue.
 
-[**Download the latest release**](https://github.com/ok-oldking/ok-manager/releases/latest) · [Changelog](https://github.com/ok-oldking/ok-manager/blob/main/CHANGELOG.md) · [Community](https://ok-script.com/community/?project=ok-manager)
+See the [prompt index](../prompts/ok-manager-operator.md) for this fork’s workflow and [build instructions](https://github.com/vb2250158/ok-manager/blob/main/AGENTS.md) for its local features. Both are in Chinese.
+
+[**Download the upstream release**](https://github.com/ok-oldking/ok-manager/releases/latest) · [Upstream changelog](https://github.com/ok-oldking/ok-manager/blob/main/CHANGELOG.md) · [Community](https://ok-script.com/community/?project=ok-manager)
 
 ## What it does
 
@@ -51,9 +53,11 @@ Your script is not listed? [Add it as a custom script](getting-started.md#add-a-
 
 Join the [community](https://ok-script.com/community/?project=ok-manager) or [open an issue](https://github.com/ok-oldking/ok-manager/issues) with a run report or log screenshot, after hiding personal information such as account names. Report problems with a script itself to its project under "Supported games".
 
-To build the app or add a project, see the [developer documentation (Chinese)](https://github.com/ok-oldking/ok-manager/blob/main/docs/DEVELOPMENT.md).
+To build the app or add a project, see the [developer documentation (Chinese)](https://github.com/vb2250158/ok-manager/blob/main/docs/DEVELOPMENT.md).
 
 ## Code signing policy
+
+The following policy applies to [upstream releases](https://github.com/ok-oldking/ok-manager#code-signing-policy). Verify local builds separately.
 
 Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 

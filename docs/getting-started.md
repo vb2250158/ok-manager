@@ -11,9 +11,11 @@
 
 ## 安装
 
+以下安装包和镜像来自上游。使用维护版时请先保留配置，按[源码构建说明](https://github.com/vb2250158/ok-manager/blob/main/AGENTS.md)核对版本，避免覆盖已有功能。
+
 请参阅[代码签名政策 / Code signing policy](index.md#代码签名政策-code-signing-policy)，了解签名范围与审批流程。
 
-1. 打开[下载页面](https://github.com/ok-oldking/ok-manager/releases/latest)，在 Assets 中下载文件名以 **`-setup.exe`** 结尾的安装包。
+1. 打开[上游下载页面](https://github.com/ok-oldking/ok-manager/releases/latest)，在 Assets 中下载文件名以 **`-setup.exe`** 结尾的安装包。
 2. 运行安装包，按提示完成安装。
 3. 启动软件。每次启动时 Windows 会询问是否允许以管理员身份运行，请选择「是」。
 

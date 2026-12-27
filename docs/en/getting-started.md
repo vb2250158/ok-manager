@@ -11,9 +11,11 @@ OK-Manager needs 64-bit Windows 10 or Windows 11. We recommend **Windows 11 Pro*
 
 ## Install
 
+These installers and mirrors come from upstream. To keep this fork’s features, back up your settings and follow the [source build instructions](https://github.com/vb2250158/ok-manager/blob/main/AGENTS.md) (Chinese) before replacing an existing build.
+
 See the [Code signing policy](index.md#code-signing-policy) for signing and approval details.
 
-1. Open the [download page](https://github.com/ok-oldking/ok-manager/releases/latest) and, under Assets, download the file ending in **`-setup.exe`**.
+1. Open the [upstream download page](https://github.com/ok-oldking/ok-manager/releases/latest) and, under Assets, download the file ending in **`-setup.exe`**.
 2. Run the installer and follow the steps.
 3. Start the app. Windows asks for administrator permission each time; choose "Yes".
 

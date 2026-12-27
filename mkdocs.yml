@@ -1,9 +1,8 @@
-# Built by .github/workflows/docs.yml (GitHub Pages) and read by ok-oldking/ok-websites (ok-script.com/ok-manager).
+# Set site_url when this fork has a published documentation site.
 site_name: OK-Manager
 site_description: OK脚本管家：一键安装、自动更新、排队执行你的游戏日常脚本。
-site_url: https://ok-oldking.github.io/ok-manager/
-repo_name: ok-oldking/ok-manager
-repo_url: https://github.com/ok-oldking/ok-manager
+repo_name: vb2250158/ok-manager
+repo_url: https://github.com/vb2250158/ok-manager
 edit_uri: edit/main/docs/
 
 docs_dir: docs
