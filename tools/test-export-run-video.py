@@ -138,6 +138,132 @@ class VideoTest(unittest.TestCase):
         recovered, = self.run_dir.glob("replay-recovered-*.mp4")
         self.inspect(recovered, 10912)
 
+    def gap_report(self, sequences=(1, 2, 3, 5, 7, 8), count=10):
+        rows = []
+        for i, seq in enumerate(sequences):
+            file = f"{seq:05d}-game.jpg"
+            image = self.images[i % 3]
+            (self.frames / file).write_bytes(image)
+            rows.append(dict(Sequence=seq, Time=f"2026-01-01T20:00:0{i}.{i * 79:03d}Z",
+                             GameFile=file, GameSha256=sha256(image).hexdigest()))
+        return dict(self.manifest, Frames=rows, FrameCount=len(rows), CaptureCount=count, HasGaps=True)
+
+    def split(self, report, success, output=None, *args):
+        data = json.dumps(report).encode()
+        self.html = self.html.split(b"\n")[0] + b"\nconst evidence=" + data + b";const ticks=evidence.Frames;"
+        for name in ("report.html", "replay.html"):
+            (self.run_dir / name).write_bytes(self.html)
+        target = output or self.parent / "独立 片段"
+        result = self.invoke(report, success, "--split-at-gaps", str(target), *args)
+        self.assertFalse(list(self.run_dir.glob("*.mp4")))
+        self.assertFalse(list(self.parent.glob(".video-*")))
+        return target, result
+
+    def test_split_preserves_gaps_original_images_and_original_timestamps(self):
+        report = self.gap_report()
+        source_images = {p: p.read_bytes() for p in self.frames.iterdir()}
+        self.invoke(report, False)
+        target, result = self.split(report, True, None, "--report-id", self.report_id)
+        self.assertIn("不完整", result)
+        index = json.loads((target / "parts.json").read_bytes())
+        self.assertEqual(index["EvidenceSha256"], sha256(self.source.read_bytes()).hexdigest())
+        self.assertEqual(index["MissingRanges"], [[4, 4], [6, 6], [9, 10]])
+        self.assertEqual([r["Sequence"] for r in index["Stills"]], [5])
+        self.assertEqual([p["File"] for p in index["Parts"]], ["part-00001-00003.mp4", "part-00007-00008.mp4"])
+        for part, ids in zip(index["Parts"], ([1, 2, 3], [7, 8])):
+            movie = target / part["File"]
+            self.assertEqual(part["VideoSha256"], sha256(movie.read_bytes()).hexdigest())
+            self.assertEqual(part["Frames"], [{k: f[k] for k in ("Sequence", "Time", "GameSha256")}
+                                              for f in report["Frames"] if f["Sequence"] in ids])
+            decoded = json.loads(subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_entries", "frame=pts:stream=codec_type,duration_ts:format_tags",
+                "-of", "json", movie.name], cwd=target))
+            self.assertEqual([s["codec_type"] for s in decoded["streams"]], ["video"])
+            self.assertEqual([f["pts"] for f in decoded["frames"]], [1079 * i for i in range(len(ids))])
+            self.assertEqual(decoded["streams"][0]["duration_ts"], 1079 * (len(ids) - 1) + 1)
+            self.assertIn("partial", decoded["format"]["tags"]["comment"])
+            self.assertNotIn(b"private-canary", movie.read_bytes())
+        before = {p: p.stat().st_mtime_ns for p in target.iterdir()}
+        self.split(report, True)
+        self.assertEqual(before, {p: p.stat().st_mtime_ns for p in target.iterdir()})
+        self.assertEqual(source_images, {p: p.read_bytes() for p in self.frames.iterdir()})
+        self.assertNotIn(b"private-canary", (target / "parts.json").read_bytes())
+
+    def test_split_requires_actual_gap_and_unchanged_source(self):
+        report = self.gap_report()
+        self.invoke(report, False, "--split-at-gaps", str(self.parent / "detached"))
+        self.assertFalse((self.parent / "detached").exists())
+        for bad in (self.manifest, self.make_report(start=2, count=6), self.gap_report((1, 3, 5)),
+                    dict(report, MissingFileCount=1), dict(report, OmittedFrameCount=1),
+                    dict(report, HasGaps=False), dict(report, CaptureCount=7)):
+            target, _ = self.split(bad, False)
+            self.assertFalse(target.exists())
+        for patch in [dict(Sequence=3), dict(Sequence=2), dict(Sequence=True),
+                      dict(Time=report["Frames"][2]["Time"]), dict(Time=TIMES[0]),
+                      dict(GameFile="00005-app.jpg"), dict(GameFile="../private-canary.jpg")]:
+            bad = deepcopy(report)
+            bad["Frames"][3].update(patch)
+            target, _ = self.split(bad, False)
+            self.assertFalse(target.exists())
+        self.split(report, False, self.run_dir / "inside")
+        self.split(report, False, None, "--recover")
+        self.split(report, False, None, "--report-id", str(uuid4()))
+        self.assertFalse((self.run_dir / "inside").exists())
+
+    def test_split_rejects_corruption_even_after_first_decoded_part(self):
+        for num, mode in [(8, "missing"), (7, "other"), (8, "damaged"), (5, "damaged")]:
+            report = self.gap_report()
+            f = self.frames / f"{num:05d}-game.jpg"
+            if mode == "missing":
+                f.unlink()
+            elif mode == "other":
+                f.write_bytes(self.images[-1])
+            else:
+                f.write_bytes(b"\xff\xd8" + bytes(64) + b"\xff\xd9")
+                next(row for row in report["Frames"] if row["Sequence"] == num)["GameSha256"] = sha256(f.read_bytes()).hexdigest()
+            target, _ = self.split(report, False)
+            self.assertFalse(target.exists())
+
+    def test_split_never_replaces_existing_parts_or_index(self):
+        report = self.gap_report()
+        target, _ = self.split(report, True)
+        for name in ("parts.json", "part-00007-00008.mp4"):
+            f = target / name
+            original = f.read_bytes()
+            f.write_bytes(original[:24])
+            self.split(report, False)
+            self.assertEqual(f.read_bytes(), original[:24])
+            f.unlink()
+            self.split(report, False)
+            self.assertFalse(f.exists())
+            f.write_bytes(original)
+
+    def test_split_timeout_and_source_drift_prevent_publish(self):
+        import runpy
+        from unittest.mock import patch
+        lib = runpy.run_path(str(EXPORTER))
+        export, real_run = lib["export"], lib["run"]
+        target = self.parent / "not-published"
+        for fault in ("timeout", "manifest", "image"):
+            report = self.gap_report()
+            raw = json.dumps(report).encode()
+            self.source.write_bytes(raw)
+            (self.run_dir / "replay.html").write_bytes(self.html + b"\nconst evidence=" + raw + b";const ticks=evidence.Frames;")
+            def failing(command, work, timeout):
+                if command[0].stem == "ffprobe" and command[-1] == "part-00007-00008.mp4":
+                    if fault == "timeout":
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    if fault == "manifest":
+                        self.source.write_bytes(raw + b" ")
+                    else:
+                        (self.frames / "00001-game.jpg").write_bytes(self.images[1])
+                return real_run(command, work, timeout)
+            with patch.dict(export.__globals__, run=failing):
+                with self.assertRaises(subprocess.TimeoutExpired if fault == "timeout" else lib["ExportError"]):
+                    export(self.run_dir, None, split_at_gaps=target)
+            self.assertFalse(target.exists())
+            self.assertFalse(list(self.parent.glob(".video-*")))
+
 
 if __name__ == "__main__":
     unittest.main()

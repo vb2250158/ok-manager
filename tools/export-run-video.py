@@ -40,31 +40,49 @@ def timestamp(value):
     return datetime.fromisoformat(iso).astimezone(timezone.utc)
 
 
-def timeline(manifest):
+def timeline(manifest, split=False):
     frames = manifest["Frames"]
     check(manifest["ReplayAvailable"] is True and isinstance(frames, list) and len(frames) >= 2
-          and len(frames) == manifest["FrameCount"], "可回放帧不足或帧数不符")
-    first, count = frames[0]["Sequence"], manifest["CaptureCount"]
-    check(type(first) is int and type(count) is int and 1 <= first <= count - len(frames) + 1,
-          "采样范围无效")
+          and type(manifest["FrameCount"]) is int and len(frames) == manifest["FrameCount"],
+          "可回放帧不足或帧数不符")
+    count = manifest["CaptureCount"]
+    check(type(count) is int and len(frames) <= count <= 2147483647, "采样范围无效")
     segment = len(frames) != count
-    check(manifest["HasGaps"] is segment and manifest["MissingFileCount"] == 0
-          and manifest["OmittedFrameCount"] == 0, "报告含丢失或精简的帧")
-    times = []
-    for seq, frame in enumerate(frames, first):
-        check(type(frame["Sequence"]) is int and frame["Sequence"] == seq
-              and frame["GameFile"] == f"{seq:05d}-game.jpg",
-              "游戏帧不连续或文件名不符")
+    check(manifest["HasGaps"] is segment and all(type(manifest[k]) is int and manifest[k] == 0
+          for k in ("MissingFileCount", "OmittedFrameCount")), "报告含丢失或精简的帧")
+    times, runs, gaps = [], [], []
+    previous = 0
+    for frame in frames:
+        seq = frame["Sequence"]
+        check(type(seq) is int and previous < seq <= count and frame["GameFile"] == f"{seq:05d}-game.jpg",
+              "游戏采样序号或文件名不符")
+        if seq > previous + 1:
+            check(split or not previous, "游戏帧不连续，可另用 --split-at-gaps 分段核查")
+            gaps.append([previous + 1, seq - 1])
+        if not previous or seq > previous + 1:
+            runs.append([])
+        runs[-1].append(frame)
         times.append(timestamp(frame["Time"]))
+        previous = seq
+    if previous < count:
+        gaps.append([previous + 1, count])
+    check(not split or len(runs) > 1, "只有中间缺采的报告才可分段")
     end = timestamp(manifest["EndedAt"])
     check(timestamp(manifest["StartedAt"]) <= times[0] and times[-1] <= end, "截图超出本次运行时段")
     pts = [round((t - times[0]).total_seconds() * 1000) for t in times]
     check(all(a < b for a, b in zip(pts, pts[1:])), "帧时间必须按毫秒递增")
+    return runs, gaps, None if segment else end
+
+
+def timing(frames, end):
+    times = [timestamp(f["Time"]) for f in frames]
+    pts = [round((t - times[0]).total_seconds() * 1000) for t in times]
+    check(all(a < b for a, b in zip(pts, pts[1:])), "帧时间必须按毫秒递增")
     # A partial replay stops at the last sample, never padding an unobserved tail.
-    stop = times[-1] if segment else end
+    stop = end or times[-1]
     duration = max(pts[-1] + 1, round((stop - times[0]).total_seconds() * 1000))
     span = f"{times[0].isoformat()} .. {stop.isoformat()}"
-    return segment, pts, duration, span
+    return pts, duration, span
 
 
 def tools(ffmpeg):
@@ -86,7 +104,7 @@ def run(command, folder, timeout):
     return result.stdout
 
 
-def export(directory, ffmpeg, expected_id=None, recover=False):
+def export(directory, ffmpeg, expected_id=None, recover=False, split_at_gaps=None):
     encoder, probe = tools(ffmpeg)
     folder = directory.absolute()
     local_item(folder, True)
@@ -100,33 +118,53 @@ def export(directory, ffmpeg, expected_id=None, recover=False):
     marker = f'<meta name="ok-manager-report-id" content="{report_id}">'.encode()
     # The manager checks the mutable report page with delete sharing. Never lock it while
     # the history store is attaching a verdict. The replay page remains immutable.
-    pages = ["replay.html"] if expected_id else ["report.html", "replay.html"]
+    pages = ["replay.html"] if expected_id and split_at_gaps is None else ["report.html", "replay.html"]
     for page in (folder / filename for filename in pages):
-        if expected_id or os.path.lexists(page):
+        if expected_id or split_at_gaps is not None or os.path.lexists(page):
             local_item(page)
             with page.open("rb") as stream:
                 check(marker in stream.read(4096), "报告与清单不属于同一运行")
-    segment, pts, duration, span = timeline(manifest)
-    name = "replay-segment.mp4" if segment else "replay.mp4"
+    if split_at_gaps is not None:
+        # Segments must come from the unmodified v2 replay, not a detached list of surviving files.
+        replay = (folder / "replay.html").read_bytes().replace(b"\r\n", b"\n")
+        check(b"const evidence=" + raw.replace(b"\r\n", b"\n") + b";const ticks=evidence.Frames;" in replay,
+              "回放页和清单的采样记录不一致")
+    runs, gaps, end = timeline(manifest, split_at_gaps is not None)
+    local_item(folder / "frames", True)
+    provenance = f"ReportId={report_id} SHA256={hashlib.sha256(raw).hexdigest()}"
+    if split_at_gaps is not None:
+        check(not recover, "请为分段导出选择新目录")
+        export_parts(folder, split_at_gaps, runs, gaps, manifest, encoder, probe, source, raw, provenance)
+        return
+    pts, duration, span = timing(runs[0], end)
+    name = "replay-segment.mp4" if gaps else "replay.mp4"
     if recover and os.path.lexists(folder / name):
         name = f"{Path(name).stem}-recovered-{uuid4().hex}.mp4"
-    tag = (f"OK-Manager sampled {'segment' if segment else 'replay'} {span} "
-           f"ReportId={report_id} SHA256={hashlib.sha256(raw).hexdigest()}")
-    destination = folder / name
-    existing = os.path.lexists(destination)
+    tag = f"OK-Manager sampled {'segment' if gaps else 'replay'} {span} {provenance}"
+    write_video(folder, folder, runs[0], name, tag, pts, duration, encoder, probe, source, raw)
+    print(f"{name}  {'采样片段' if gaps else '采样回放'}  {span}  {len(pts)} 帧")
+
+
+def read_image(folder, frame):
+    path = folder / "frames" / frame["GameFile"]
+    check(16 <= local_item(path).st_size <= 32 * 1024 * 1024, "游戏帧大小异常")
+    image = path.read_bytes()
+    check(image.startswith(b"\xff\xd8") and image.endswith(b"\xff\xd9")
+          and hashlib.sha256(image).hexdigest() == frame["GameSha256"],
+          f"第 {frame['Sequence']} 帧与原图摘要不符")
+    return image
+
+
+def write_video(folder, output, frames, name, tag, pts, duration, encoder, probe, source, raw, verify=False):
+    destination = output / name
+    existing = verify or os.path.lexists(destination)
     if existing:
         local_item(destination)
-    local_item(folder / "frames", True)
-    with tempfile.TemporaryDirectory(dir=folder, prefix=".video-") as scratch:
+    with tempfile.TemporaryDirectory(dir=output.parent if verify else output, prefix=".video-") as scratch:
         work = Path(scratch)
         lines = ["ffconcat version 1.0"]
-        for index, frame in enumerate(manifest["Frames"]):
-            path = folder / "frames" / frame["GameFile"]
-            check(16 <= local_item(path).st_size <= 32 * 1024 * 1024, "游戏帧大小异常")
-            image = path.read_bytes()
-            check(image.startswith(b"\xff\xd8") and image.endswith(b"\xff\xd9")
-                  and hashlib.sha256(image).hexdigest() == frame["GameSha256"],
-                  f"第 {frame['Sequence']} 帧与原图摘要不符")
+        for index, frame in enumerate(frames):
+            image = read_image(folder, frame)
             if not existing:
                 # Only verified bytes and generated leaf names reach the concat demuxer.
                 (work / f"{index}.jpg").write_bytes(image)
@@ -150,7 +188,7 @@ def export(directory, ffmpeg, expected_id=None, recover=False):
         # Decode and compare every presentation timestamp, including on repeated calls.
         info = json.loads(run([probe, "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
                                "-show_entries", "format_tags=comment:stream=codec_name,time_base,duration_ts:frame=pts",
-                               "-of", "json", name], folder if existing else work, limit))
+                               "-of", "json", name], output if existing else work, limit))
         check(len(info["streams"]) == 1 and info["streams"][0]["codec_name"] == "h264"
               and info["streams"][0]["time_base"] == "1/1000"
               and info["streams"][0]["duration_ts"] == duration
@@ -160,7 +198,69 @@ def export(directory, ffmpeg, expected_id=None, recover=False):
         if not existing:
             # Atomic, same-volume publish without ever replacing another export.
             (os.rename if os.name == "nt" else os.link)(work / name, destination)
-    print(f"{name}  {'采样片段' if segment else '采样回放'}  {span}  {len(pts)} 帧")
+
+def file_hash(path):
+    local_item(path)
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def export_parts(folder, output, runs, gaps, manifest, encoder, probe, source, raw, provenance):
+    check(not str(output).startswith(("//", "\\\\")), "分段导出需要本地目录")
+    output = output.absolute()
+    check(not output.resolve().is_relative_to(folder.resolve())
+          and not folder.resolve().is_relative_to(output.resolve()), "分段目录必须位于原报告之外")
+    local_item(output.parent, True)
+    existing = os.path.lexists(output)
+    if existing:
+        local_item(output, True)
+    check(any(len(run) > 1 for run in runs), "缺口之间没有连续两帧")
+    index = dict(Format="OK-Manager partial clips v1", ReportId=str(UUID(manifest["ReportId"])),
+                 EvidenceSha256=hashlib.sha256(raw).hexdigest(), CaptureCount=manifest["CaptureCount"],
+                 FrameCount=manifest["FrameCount"], MissingRanges=gaps, Stills=[], Parts=[])
+    # Do not publish a prefix if a later clip fails or the input changes.
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".video-") as scratch:
+        work = Path(scratch)
+        target = output if existing else work / "clips"
+        if not existing:
+            target.mkdir()
+        for frames in runs:
+            samples = [{k: f[k] for k in ("Sequence", "Time", "GameSha256")} for f in frames]
+            if len(frames) == 1:
+                # A single sample is not a clip. Check even these original pixels.
+                (work / "still.jpg").write_bytes(read_image(folder, frames[0]))
+                run([encoder, "-v", "error", "-xerror", "-nostdin", "-protocol_whitelist", "file",
+                     "-f", "image2", "-pattern_type", "none", "-i", "still.jpg", "-f", "null", "-"], work, 120)
+                index["Stills"].append(samples[0])
+                continue
+            first, last = frames[0]["Sequence"], frames[-1]["Sequence"]
+            name = f"part-{first:05d}-{last:05d}.mp4"
+            pts, duration, span = timing(frames, None)
+            tag = f"OK-Manager partial samples {first}-{last} {span} {provenance}"
+            write_video(folder, target, frames, name, tag, pts, duration, encoder, probe, source, raw, verify=existing)
+            index["Parts"].append(dict(File=name, VideoSha256=file_hash(target / name),
+                                       DurationMs=duration, Frames=samples))
+        summary = target / "parts.json"
+        data = (json.dumps(index, indent=2) + "\n").encode("ascii")
+        if existing:
+            local_item(summary)
+            check(summary.read_bytes() == data and {p.name for p in target.iterdir()} ==
+                  {"parts.json", *(part["File"] for part in index["Parts"])},
+                  "已有分段目录与本次校验不符，请选择新目录")
+        else:
+            summary.write_bytes(data)
+        local_item(folder / "frames", True)
+        for frame in manifest["Frames"]:
+            read_image(folder, frame)
+        local_item(source)
+        check(source.read_bytes() == raw, "导出期间报告发生变化")
+        if not existing:
+            check(not os.path.lexists(output), "分段目录已存在")
+            os.rename(target, output)
+    print(f"不完整采样，已核验 {len(index['Parts'])} 段，另有 {len(index['Stills'])} 张孤帧。详见 parts.json")
 
 
 if __name__ == "__main__":
@@ -169,9 +269,10 @@ if __name__ == "__main__":
     parser.add_argument("--ffmpeg", type=Path, help="可信 FFmpeg 程序路径，默认从 PATH 查找")
     parser.add_argument("--report-id", type=UUID, help=argparse.SUPPRESS)
     parser.add_argument("--recover", action="store_true", help="已有视频损坏时保留原件并另存恢复副本")
+    parser.add_argument("--split-at-gaps", type=Path, metavar="DIR", help="仅中间缺采时，按原序号分段到独立目录")
     args = parser.parse_args()
     try:
-        export(args.directory, args.ffmpeg, args.report_id, args.recover)
+        export(args.directory, args.ffmpeg, args.report_id, args.recover, args.split_at_gaps)
     except ExportError as error:
         sys.exit(f"视频未导出。{error}")
     except (ValueError, TypeError, KeyError, AttributeError, OSError, OverflowError, subprocess.SubprocessError):
