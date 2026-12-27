@@ -3,6 +3,11 @@
 Each release has a `## vX.Y.Z (YYYY-MM-DD)` section. The release workflow copies the section of the
 tagged version into the GitHub release notes, and OK-Manager shows it as the update notes.
 
+## v0.1.64 (2026-12-27)
+- A scheduled run whose time arrives while the previous queue is still closing no longer gets skipped. OK-Manager checks again as soon as the old queue has finished cleaning up (#133).
+- The queue no longer waits indefinitely for an update. Update checks, download responses and stalled downloads each time out after two minutes, and the queue continues with the installed version (#136).
+- After a script exits, leftover `TapTap.exe` and orphaned `conhost.exe` processes no longer count as part of the running task (#137).
+
 ## v0.1.63 (2026-12-25)
 - Refresh MirrorChyan download URLs when starting an update to avoid expired 404 links, and fall back to GitHub automatically if MirrorChyan downloads fail.
 - Queue runs of MAA now check `debug/gui.log` entries from the current run and mark the run as failed when MAA reports task errors even if it exits with code 0 (#130).
