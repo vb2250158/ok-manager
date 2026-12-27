@@ -34,6 +34,34 @@ public sealed partial class RunHistoryStoreService
     }
 
     public string HistoryFilePath => Path.Combine(RunMonitor.ReportsRoot(_paths), "history.json");
+    private string IndexFilePath => Path.Combine(RunMonitor.ReportsRoot(_paths), "index.html");
+
+    /// <summary>Resolve the existing snapshot or let its single writer restore a missing page.</summary>
+    public async Task<string?> GetAccountProgressPathAsync()
+    {
+        var path = IndexFilePath;
+        var parts = new[] { _paths.LogsDirectory, RunMonitor.ReportsRoot(_paths), path };
+        static bool Redirected(string part) =>
+            (Directory.Exists(part) || File.Exists(part)) && File.GetAttributes(part).HasFlag(FileAttributes.ReparsePoint);
+        if (parts.Any(Redirected) || Redirected(HistoryFilePath)) return null;
+
+        var missing = new FileInfo(path) is not { Exists: true, Length: > 0 };
+        Task writer;
+        lock (_indexGate)
+        {
+            // A failed replacement can leave a readable pre-cleanup page. Retry only on demand.
+            if (_indexWriter == null && (missing || _indexNeedsRetry))
+                QueueIndex();
+            writer = _indexWriter ?? Task.CompletedTask;
+        }
+
+        await writer.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        lock (_indexGate)
+            if (_indexNeedsRetry || _indexWriter != null) return null;
+        if (parts.Any(Redirected)) return null;
+        using var page = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return page.Length > 0 ? path : null;
+    }
 
     /// <summary>
     /// Loads runs within <paramref name="maxAge"/> (default 7 days), newest first.
@@ -144,7 +172,7 @@ public sealed partial class RunHistoryStoreService
         var cutoff = current - (maxAge ?? TimeSpan.FromDays(RetentionDays));
 
         // A crash during the first target may have left only a timestamped progress page.
-        if (!File.Exists(HistoryFilePath) && !File.Exists(Path.Combine(RunMonitor.ReportsRoot(_paths), "index.html")))
+        if (!File.Exists(HistoryFilePath) && !File.Exists(IndexFilePath))
             return;
 
         _ioLock.Wait();
@@ -250,6 +278,7 @@ public sealed partial class RunHistoryStoreService
     private IndexUpdate? _pendingIndex;
     private RunReportWriter.HistoryPage? _historyPage;
     private Task? _indexWriter;
+    private bool _indexNeedsRetry;
     internal Task IndexReady { get { lock (_indexGate) return _indexWriter ?? Task.CompletedTask; } }
 
     private void QueueIndex(List<RunHistoryEntry>? entries = null)
@@ -263,6 +292,7 @@ public sealed partial class RunHistoryStoreService
 
     private void WritePendingIndex()
     {
+        var retry = false;
         while (true)
         {
             IndexUpdate snapshot;
@@ -270,6 +300,7 @@ public sealed partial class RunHistoryStoreService
             {
                 if (_pendingIndex == null)
                 {
+                    _indexNeedsRetry = retry;
                     _indexWriter = null;
                     return;
                 }
@@ -289,9 +320,11 @@ public sealed partial class RunHistoryStoreService
                 if (_historyPage != null)
                     RunReportWriter.WriteIndex(_paths, _historyPage, snapshot.Targets, snapshot.Schedule,
                         () => Volatile.Read(ref _pendingIndex) != null);
+                retry = _historyPage == null;
             }
             catch (Exception ex)
             {
+                retry = true;
                 System.Diagnostics.Trace.TraceWarning("Report index not refreshed ({0}).", ex.GetType().Name);
             }
         }

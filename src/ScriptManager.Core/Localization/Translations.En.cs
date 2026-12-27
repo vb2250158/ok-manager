@@ -332,7 +332,9 @@ internal static partial class Translations
         ["Close_StopAndExit"] = "Stop & Exit",
 
         // Reports
-        ["Reports_CleanMenu"] = "Clean up reports ▾",
+        ["Reports_AccountProgress"] = "Account progress",
+        ["Reports_ProgressUnavailable"] = "Account progress is unavailable. Try again shortly.",
+        ["Reports_CleanMenu"] = "Clean up ▾",
         ["Reports_Clean"] = "Delete reports",
         ["Reports_All"] = "Delete all reports",
         ["Reports_ThreeDays"] = "Older than 3 days",
@@ -343,7 +345,7 @@ internal static partial class Translations
         ["Reports_CleanResult"] = "Removed {0} history entries and {1} report folders. Failed folders: {2}.",
         ["Reports_CleanError"] = "Report cleanup failed: {0}",
         ["Reports_Title"] = "Run Reports",
-        ["Reports_OpenFolder"] = "Open Reports Folder",
+        ["Reports_OpenFolder"] = "Open folder",
         ["Settings_ExtendReports"] = "Keep history for 90 days instead of 7 (up to 20 reports per project)",
         ["Reports_EmptyTitle"] = "No runs yet",
         ["Reports_EmptyHint"] = "After running a project or queue from Projects, daily summaries and individual project reports will appear here.",
@@ -372,7 +374,7 @@ internal static partial class Translations
         ["Reports_IssueFound"] = "{0} issue(s)",
         ["Reports_NoIssues"] = "No issues",
         ["Reports_DayRuns"] = "{0} run(s)",
-        ["Reports_DayOk"] = "{0} succeeded",
+        ["Reports_DayOk"] = "{0} successful run(s)",
         ["Reports_DayFail"] = "{0} failed",
         ["Reports_DayStop"] = "{0} stopped",
         ["Reports_DurationHms"] = "{0}h {1}m {2}s",

@@ -332,6 +332,8 @@ internal static partial class Translations
         ["Close_StopAndExit"] = "停止并退出",
 
         // Reports
+        ["Reports_AccountProgress"] = "账号进度",
+        ["Reports_ProgressUnavailable"] = "暂时无法查看账号进度，请稍后重试。",
         ["Reports_CleanMenu"] = "清理报告 ▾",
         ["Reports_Clean"] = "清理报告",
         ["Reports_All"] = "清理全部报告",
@@ -372,7 +374,7 @@ internal static partial class Translations
         ["Reports_IssueFound"] = "发现 {0} 个问题",
         ["Reports_NoIssues"] = "无问题",
         ["Reports_DayRuns"] = "{0} 次运行",
-        ["Reports_DayOk"] = "{0} 成功",
+        ["Reports_DayOk"] = "{0} 次执行成功",
         ["Reports_DayFail"] = "{0} 失败",
         ["Reports_DayStop"] = "{0} 已停止",
         ["Reports_DurationHms"] = "{0} 小时 {1} 分 {2} 秒",

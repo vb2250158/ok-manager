@@ -159,14 +159,17 @@ public sealed partial class ReportsViewModel : ViewModelBase
     private readonly AppPaths _paths;
     private readonly RunHistoryStoreService _store;
     private readonly Func<int> _resetHourProvider;
+    private readonly Action<string> _openReport;
     private int _refreshVersion;
     private List<RunHistoryEntry> _cachedEntries = new();
 
-    public ReportsViewModel(AppPaths paths, RunHistoryStoreService store, Func<int> resetHourProvider)
+    public ReportsViewModel(AppPaths paths, RunHistoryStoreService store, Func<int> resetHourProvider,
+        Action<string>? openReport = null)
     {
         _paths = paths;
         _store = store;
         _resetHourProvider = resetHourProvider;
+        _openReport = openReport ?? BrowserLauncher.OpenReport;
         DayGroups.CollectionChanged += (_, _) => NotifySummaryChanged();
     }
 
@@ -309,17 +312,32 @@ public sealed partial class ReportsViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void OpenItemReport(RunHistoryItemViewModel? item)
+    private async Task OpenAccountProgressAsync()
     {
-        if (item?.ReportPath is not { } path || !File.Exists(path))
-        {
-            StatusMessage = Loc.Get("Reports_FileNotFound");
-            return;
-        }
-
         try
         {
-            BrowserLauncher.OpenReport(path);
+            OpenReport(await _store.GetAccountProgressPathAsync(), "Reports_ProgressUnavailable");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+        {
+            StatusMessage = Loc.Get("Reports_ProgressUnavailable");
+        }
+    }
+
+    [RelayCommand]
+    private void OpenItemReport(RunHistoryItemViewModel? item) =>
+        OpenReport(item?.ReportPath, "Reports_FileNotFound");
+
+    private void OpenReport(string? path, string unavailable)
+    {
+        if (path is null || !File.Exists(path))
+        {
+            StatusMessage = Loc.Get(unavailable);
+            return;
+        }
+        try
+        {
+            _openReport(path);
             StatusMessage = string.Empty;
         }
         catch (Exception ex)

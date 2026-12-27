@@ -15,6 +15,115 @@ public sealed class ReportsViewModelTests
         ClaimReason = "verified", PostClaimFile = "claimed.jpg"
     };
 
+    public sealed class AccountProgress : IAsyncLifetime
+    {
+        private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("ok-progress-");
+        private readonly List<string> _opened = [];
+        private readonly RunHistoryStoreService _store;
+        private readonly ReportsViewModel _vm;
+        private readonly string _index;
+
+        public AccountProgress()
+        {
+            var paths = new AppPaths(_root.FullName);
+            _store = new(paths);
+            _vm = new(paths, _store, () => 4, _opened.Add);
+            _index = Path.Combine(RunMonitor.ReportsRoot(paths), "index.html");
+        }
+
+        public Task InitializeAsync() => Task.CompletedTask;
+
+        public async Task DisposeAsync()
+        {
+            await _store.IndexReady.WaitAsync(TimeSpan.FromSeconds(5));
+            _root.Delete(true);
+        }
+
+        private Task Open() => _vm.OpenAccountProgressCommand.ExecuteAsync(null);
+
+        [Fact]
+        public async Task FirstOpenDoesNotImportLegacyReportsOrWriteHistory()
+        {
+            var orphan = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(_index)!, $"orphan-{DateTime.Now:yyyyMMdd-HHmmss}"));
+            File.WriteAllText(Path.Combine(orphan.FullName, "report.html"), "<html><h1>orphan</h1></html>");
+            Assert.Single(_store.Load());
+            await Open();
+            Assert.Equal(_index, Assert.Single(_opened));
+            Assert.Contains("暂无运行记录", File.ReadAllText(_index));
+            Assert.False(File.Exists(_store.HistoryFilePath));
+            Assert.Single(_store.Load());
+        }
+
+        [Fact]
+        public async Task MissingPagePreservesTheLiveSnapshotAndDurableHistory()
+        {
+            var now = DateTimeOffset.Now;
+            var item = Verified();
+            item.StartedAt = item.EndedAt = now;
+            item.AssistantStartedAt = now;
+            item.ResetHour = 4;
+            item.GameDay = DailyResetSchedule.GetLogicalDate(now, 4);
+            await _store.AddAsync(new() { StartedAt = now, EndedAt = now, Items = [item] });
+            using var target = _store.BeginTarget("demo", "正在运行的项目", now);
+            await _store.IndexReady;
+            var history = File.ReadAllBytes(_store.HistoryFilePath);
+            File.Delete(_index);
+            await Open();
+            Assert.Equal(_index, Assert.Single(_opened));
+            var html = File.ReadAllText(_index);
+            Assert.Contains("正在运行的项目", html);
+            Assert.Contains("目标账号 1", html);
+            Assert.DoesNotContain(item.AccountKey!, html);
+            Assert.Equal(history, File.ReadAllBytes(_store.HistoryFilePath));
+        }
+
+        [Fact]
+        public async Task FailedCleanupRefreshNeverOpensTheReadableOldPageAndCanRetry()
+        {
+            var now = DateTimeOffset.Now;
+            await _store.AddAsync(new() { StartedAt = now, EndedAt = now, Items = [Verified()] });
+            await _store.IndexReady;
+            using (File.Open(_index, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                await _store.CleanAsync(ReportRange.All, now);
+                await _store.IndexReady.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Contains("sample", File.ReadAllText(_index));
+                await Open();
+                Assert.Equal(Loc.Get("Reports_ProgressUnavailable"), _vm.StatusMessage);
+                Assert.Empty(_opened);
+            }
+            await Open();
+            Assert.Equal(_index, Assert.Single(_opened));
+            Assert.Contains("暂无运行记录", File.ReadAllText(_index));
+            Assert.Empty(_vm.StatusMessage);
+        }
+
+        [Fact]
+        public async Task UnavailablePageCanRecoverWithoutRewritingAHealthyPage()
+        {
+            Directory.CreateDirectory(_index);
+            await Open();
+            Assert.Equal(Loc.Get("Reports_ProgressUnavailable"), _vm.StatusMessage);
+            Assert.Empty(_opened);
+
+            Directory.Delete(_index);
+            await Open();
+            Assert.Equal(_index, Assert.Single(_opened));
+            Assert.Empty(_vm.StatusMessage);
+            var timestamp = File.GetLastWriteTimeUtc(_index);
+            using (File.Open(_index, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                await Open();
+                Assert.Equal(Loc.Get("Reports_ProgressUnavailable"), _vm.StatusMessage);
+                Assert.Single(_opened);
+            }
+            await Open();
+            Assert.Equal(new[] { _index, _index }, _opened);
+            Assert.Equal(timestamp, File.GetLastWriteTimeUtc(_index));
+            Assert.Empty(_vm.StatusMessage);
+        }
+    }
+
     [Fact]
     public void HistoryKeepsTheRecordedVerdictAfterTheReportIsRemoved()
     {
