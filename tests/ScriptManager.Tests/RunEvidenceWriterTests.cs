@@ -174,15 +174,78 @@ public sealed class RunEvidenceWriterTests : IDisposable
         Assert.True(Directory.Exists(recent));
     }
 
-    [Fact]
-    public void CountRetentionUsesInstantsAcrossDifferentLocalFolderTimes()
+    [Theory]
+    [InlineData("demo")]
+    [InlineData("DEMO")]
+    public void CountRetentionUsesInstantsAcrossDifferentLocalFolderTimes(string scriptId)
     {
         var start = new DateTimeOffset(DateTime.Today.AddDays(-1).AddHours(12));
         var old = ReportAt(start.ToOffset(TimeSpan.FromHours(14)));
         var recent = ReportAt(start.AddHours(1).ToOffset(TimeSpan.FromHours(-5)));
-        RunMonitor.PruneOldReports(_paths, "demo", keep: 1);
+        RunMonitor.PruneOldReports(_paths, scriptId, keep: 1);
         Assert.True(Directory.Exists(recent));
         Assert.False(Directory.Exists(old));
+    }
+
+    [Theory]
+    [InlineData("broken-recent", false)]
+    [InlineData("broken-older", false)]
+    [InlineData("normalized-recent", false)]
+    [InlineData("broken-recent", true)]
+    [InlineData("normalized-recent", true)]
+    public void CountRetentionKeepsOnlyAmbiguousBoundaryWhenOffsetIsLost(string scenario, bool localOlder)
+    {
+        var start = new DateTimeOffset(2026, 6, 15, 11, 0, 0, TimeSpan.Zero);
+        // Use a foreign folder clock even when the host happens to be in one of these zones.
+        var east = start.ToLocalTime().Offset == TimeSpan.FromHours(14) ? 13 : 14;
+        var west = start.AddHours(1).ToLocalTime().Offset == TimeSpan.FromHours(-5) ? -6 : -5;
+        var prior = ReportAt(start.AddDays(-3));
+        var older = ReportAt(localOlder ? start.ToLocalTime() : start.ToOffset(TimeSpan.FromHours(east)));
+        var recent = ReportAt(start.AddHours(1).ToOffset(TimeSpan.FromHours(west)));
+        var file = Path.Combine(scenario == "broken-older" ? older : recent, "evidence.json");
+        if (scenario == "normalized-recent")
+        {
+            var record = JsonSerializer.Deserialize<RunEvidenceManifest>(File.ReadAllText(file))!;
+            File.WriteAllText(file, JsonSerializer.Serialize(record with
+            {
+                StartedAt = record.StartedAt.ToUniversalTime(), EndedAt = record.EndedAt.ToUniversalTime()
+            }));
+        }
+        else File.WriteAllText(file, "{");
+
+        RunMonitor.PruneOldReports(_paths, "demo", keep: 1);
+
+        Assert.False(Directory.Exists(prior));
+        Assert.True(Directory.Exists(older));
+        Assert.True(Directory.Exists(recent));
+    }
+
+    [Fact]
+    public void CountRetentionCannotAssumeTheLocalOffsetForMigratedLegacyReports()
+    {
+        var start = new DateTimeOffset(2026, 6, 15, 12, 0, 0, TimeSpan.Zero);
+        var migrated = start.ToOffset(TimeSpan.FromHours(start.ToLocalTime().Offset.Hours == 14 ? 12 : 14));
+        var legacy = Path.Combine(RunMonitor.ReportsRoot(_paths), $"demo-{migrated:yyyyMMdd-HHmmss}");
+        Directory.CreateDirectory(legacy);
+        var recent = ReportAt(migrated.AddMinutes(1));
+
+        RunMonitor.PruneOldReports(_paths, "demo", keep: 1);
+
+        Assert.True(Directory.Exists(recent));
+        Assert.True(Directory.Exists(legacy));
+    }
+
+    [Fact]
+    public void CountRetentionStillBoundsLocalReportsWithoutReplay()
+    {
+        var start = new DateTimeOffset(DateTime.Today.AddDays(-1).AddHours(12));
+        var old = ReportAt(start, replay: false);
+        var recent = ReportAt(start.AddSeconds(1), replay: false);
+
+        RunMonitor.PruneOldReports(_paths, "demo", keep: 1);
+
+        Assert.False(Directory.Exists(old));
+        Assert.True(Directory.Exists(recent));
     }
 
     [Fact]

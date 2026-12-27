@@ -544,23 +544,39 @@ public sealed partial class RunMonitor : IDisposable
         // A late outcome or video changes the directory write time. Only inspect manifests
         // close enough to change the cutoff. Without a reliable order, keep the second tied.
         var boundary = folders.Select(f => f.Start).OrderDescending().ElementAt(keep - 1);
-        var ranked = new List<(string Path, DateTimeOffset Start)>(folders.Count);
+        var ranked = new List<(string Path, long Local, long Earliest, long Latest, bool Uncertain)>(folders.Count);
+        var migrated = false;
         foreach (var group in folders.GroupBy(f => f.Start))
         {
-            if ((group.Key - boundary).Duration() <= ReportClockWindow)
+            if ((group.Key - boundary).Duration() > ReportClockWindow)
             {
-                var times = group.Select(f => (f.Path, Start: BoundaryStart(f.Path, scriptId, group.Key.DateTime))).ToArray();
-                if (times.All(t => t.Start.HasValue))
-                {
-                    ranked.AddRange(times.Select(t => (t.Path, t.Start!.Value)));
-                    continue;
-                }
+                ranked.AddRange(group.Select(f => (f.Path, f.Start.UtcTicks, f.Start.UtcTicks, f.Start.UtcTicks, false)));
+                continue;
             }
-            ranked.AddRange(group);
+
+            var times = group.Select(f => (f.Path, Start: BoundaryStart(f.Path,
+                ReportScriptId(Path.GetFileName(f.Path)), group.Key.DateTime))).ToArray();
+            var tied = times.Any(t => !t.Start.HasValue);
+            // A broken or mismatched manifest puts only its own group in doubt. Disabled
+            // replays have no manifest and still follow the local clock on an unmoved install.
+            var uncertain = times.Any(t => !t.Start.HasValue && File.Exists(Path.Combine(t.Path, "evidence.json")));
+            // An unknown offset means a range of possible instants, not this PC's offset.
+            var first = group.Key.Ticks - 14 * TimeSpan.TicksPerHour;
+            var last = first + ReportClockWindow.Ticks;
+            foreach (var t in times)
+            {
+                var local = group.Key.UtcTicks;
+                var ticks = t.Start?.UtcTicks;
+                migrated |= ticks.HasValue && Math.Abs(ticks.Value - local) >= 2 * TimeSpan.TicksPerSecond;
+                ranked.Add((t.Path, tied ? local : ticks!.Value, ticks ?? first, tied ? last : ticks!.Value, uncertain));
+            }
         }
-        var cutoff = ranked.Select(f => f.Start).OrderDescending().ElementAt(keep - 1);
+        // Drop a report only when at least keep others are definitely newer.
+        var cutoff = ranked.Select(f => migrated || f.Uncertain ? f.Earliest : f.Local)
+            .OrderDescending().ElementAt(keep - 1);
         foreach (var report in ranked)
-            if (report.Start < cutoff) TryDeleteReport(paths, report.Path);
+            if ((migrated || report.Uncertain ? report.Latest : report.Local) < cutoff)
+                TryDeleteReport(paths, report.Path);
     }
 
     public void Dispose()

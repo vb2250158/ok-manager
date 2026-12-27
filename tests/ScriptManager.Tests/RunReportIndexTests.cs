@@ -49,6 +49,81 @@ public sealed class RunReportIndexTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task IndependentPageAppearsAndDisappearsWithoutImportingAttempts()
+    {
+        const string link = """<a href="../independent.html">手动领取实拍</a>""";
+        Assert.Equal(Index, await _store.GetAccountProgressPathAsync());
+        var page = Path.Combine(_paths.LogsDirectory, "independent.html");
+        File.WriteAllText(Path.Combine(RunMonitor.ReportsRoot(_paths), "independent.html"), "wrong folder");
+        File.WriteAllText(page, "");
+        Assert.Equal(Index, await _store.GetAccountProgressPathAsync());
+        Assert.DoesNotContain(link, await Read());
+
+        File.WriteAllText(page, "<script>privateText()</script>曾核实已领");
+        Assert.Equal(Index, await _store.GetAccountProgressPathAsync());
+        var html = await Read();
+        Assert.Contains(link, html);
+        Assert.Contains("暂无运行记录", html);
+        Assert.DoesNotContain("privateText", html);
+        Assert.DoesNotContain("曾核实已领", html);
+        Assert.DoesNotContain("目标账号", html);
+        Assert.False(File.Exists(_store.HistoryFilePath));
+
+        var stamp = File.GetLastWriteTimeUtc(Index);
+        File.WriteAllText(page, "new snapshot");
+        Assert.Equal(Index, await _store.GetAccountProgressPathAsync());
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(Index));
+        File.Delete(page);
+        Assert.Equal(Index, await _store.GetAccountProgressPathAsync());
+        Assert.DoesNotContain(link, await Read());
+        Assert.False(File.Exists(_store.HistoryFilePath));
+    }
+
+    [Fact]
+    public async Task ColdOpenRefreshesOnlyAChangedLinkBeforeAnyScheduleSnapshot()
+    {
+        Directory.CreateDirectory(_paths.LogsDirectory);
+        var page = Path.Combine(_paths.LogsDirectory, "independent.html");
+        File.WriteAllText(page, "isolated proof");
+        Assert.Equal(Index, await _store.GetAccountProgressPathAsync());
+        Assert.Contains("手动领取实拍", await Read());
+        var stamp = File.GetLastWriteTimeUtc(Index);
+        Assert.Equal(Index, await new RunHistoryStoreService(_paths).GetAccountProgressPathAsync());
+        var reopened = File.GetLastWriteTimeUtc(Index);
+        File.Delete(page);
+        Assert.Equal(Index, await new RunHistoryStoreService(_paths).GetAccountProgressPathAsync());
+        Assert.DoesNotContain("手动领取实拍", await Read());
+        Assert.Equal(stamp, reopened);
+        File.WriteAllText(page, "returned");
+        Assert.Equal(Index, await new RunHistoryStoreService(_paths).GetAccountProgressPathAsync());
+        Assert.Contains("手动领取实拍", await Read());
+        Assert.False(File.Exists(_store.HistoryFilePath));
+    }
+
+    [Fact]
+    public async Task IndependentLinkFollowsProgressWithoutChangingManagerResults()
+    {
+        Directory.CreateDirectory(_paths.LogsDirectory);
+        var page = Path.Combine(_paths.LogsDirectory, "independent.html");
+        File.WriteAllText(page, "independent");
+        await _store.AddAsync(Entry(Row(_time)));
+        var html = await Read();
+        Assert.Contains("手动领取实拍", html);
+        Assert.Contains("领取未确认", html);
+        Assert.Contains("第 1 次", html);
+        var history = File.ReadAllBytes(_store.HistoryFilePath);
+
+        File.Delete(page);
+        Directory.CreateDirectory(page);
+        using var target = _store.BeginTarget("demo", "新任务", DateTimeOffset.Now);
+        html = await Read();
+        Assert.DoesNotContain("手动领取实拍", html);
+        Assert.Contains("准备中", html);
+        Assert.Contains("领取未确认", html);
+        Assert.Equal(history, File.ReadAllBytes(_store.HistoryFilePath));
+    }
+
+    [Fact]
     public async Task ReceiptDateUnknownRoleAndPreflightStaySeparateAcrossCheckpoints()
     {
         var before = Row(_time);

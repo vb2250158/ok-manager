@@ -46,21 +46,29 @@ public sealed partial class RunHistoryStoreService
         if (parts.Any(Redirected) || Redirected(HistoryFilePath)) return null;
 
         var missing = new FileInfo(path) is not { Exists: true, Length: > 0 };
-        Task writer;
-        lock (_indexGate)
+        var deadline = Environment.TickCount64 + 5000;
+        var refreshLink = false;
+        while (true)
         {
-            // A failed replacement can leave a readable pre-cleanup page. Retry only on demand.
-            if (_indexWriter == null && (missing || _indexNeedsRetry))
-                QueueIndex();
-            writer = _indexWriter ?? Task.CompletedTask;
-        }
+            Task writer;
+            lock (_indexGate)
+            {
+                if (refreshLink || (_indexWriter == null && (missing || _indexNeedsRetry)))
+                    QueueIndex();
+                writer = _indexWriter ?? Task.CompletedTask;
+            }
 
-        await writer.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-        lock (_indexGate)
-            if (_indexNeedsRetry || _indexWriter != null) return null;
-        if (parts.Any(Redirected)) return null;
-        using var page = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        return page.Length > 0 ? path : null;
+            var remaining = TimeSpan.FromMilliseconds(Math.Max(0, deadline - Environment.TickCount64));
+            await writer.WaitAsync(remaining).ConfigureAwait(false);
+            lock (_indexGate)
+                if (_indexNeedsRetry || _indexWriter != null) return null;
+            if (parts.Any(Redirected)) return null;
+            using var page = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (page.Length == 0) return null;
+            // Check the actual published header after any in-flight writer. Refresh at most once.
+            if (refreshLink || !RunReportWriter.IndependentLinkChanged(_paths, page)) return path;
+            refreshLink = true;
+        }
     }
 
     /// <summary>

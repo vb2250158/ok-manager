@@ -128,21 +128,49 @@ public static partial class RunReportWriter
         return $"{current} · 本次启动后最近时段 <time datetime=\"{last.Slot:yyyy-MM-ddTHH:mm}\">{last.Slot:MM-dd HH:mm}</time> · <strong>{decision}</strong>";
     }
 
+    // The independent page is a fixed local link. Never read its contents or assign it to a run.
+    private static bool HasIndependentPage(AppPaths paths)
+    {
+        try
+        {
+            var file = new FileInfo(Path.Combine(paths.LogsDirectory, "independent.html"));
+            return file.Exists && !file.Attributes.HasFlag(FileAttributes.ReparsePoint) && file.Length > 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    private const string IndexStart = "<!doctype html><html lang=\"zh-CN\"";
+    private const string LinkedStart = IndexStart + " data-independent>";
+
+    // The sibling can appear or disappear while the manager is closed. Only check our own header.
+    internal static bool IndependentLinkChanged(AppPaths paths, Stream index)
+    {
+        using var reader = new StreamReader(index, leaveOpen: true);
+        Span<char> start = stackalloc char[LinkedStart.Length];
+        var linked = reader.ReadBlock(start) == start.Length && start.SequenceEqual(LinkedStart);
+        return linked != HasIndependentPage(paths);
+    }
+
     internal static void WriteIndex(AppPaths paths, HistoryPage page,
         RunHistoryStoreService.TargetSnapshot[] targets, RunHistoryStoreService.ScheduleSnapshot? schedule,
         Func<bool> superseded)
     {
         if (superseded() || !IndexRootReady(paths)) return;
         var root = RunMonitor.ReportsRoot(paths);
+        var independent = HasIndependentPage(paths);
+        var scope = independent
+            ? """<a href="../independent.html">手动领取实拍</a> 供独立核对。"""
+            : "未记录的领取请在游戏内核对。";
         var html = new StringBuilder();
         html.Append($$"""
-            <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+            {{(independent ? LinkedStart : IndexStart + ">")}}<head><meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';base-uri 'none'">
             <title>账号进度 · OK-Manager</title><style>{{Css}}{{IndexCss}}</style></head><body><main>
             <header><p class="eyebrow">OK-Manager · 本机运行报告</p><h1>账号进度</h1>
             <p class="muted">生成于 {{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}} · <a href="index.html">刷新</a></p>
             <p class="schedule">{{ScheduleLine(schedule)}}</p>
+            <p class="schedule muted">本页只统计管家运行记录。{{scope}}</p>
             {{page.Navigation}}
             """);
         if (targets.Length > 0)
