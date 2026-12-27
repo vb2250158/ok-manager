@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using ScriptManager.Core.Localization;
 using ScriptManager.Core.Services;
 using static ScriptManager.Core.Services.OfficialLauncher;
 
@@ -144,9 +145,80 @@ public sealed class OfficialLauncherSilverTests
     }
 
     [Fact]
+    public async Task TimeoutBeforeAButtonAndAfterOneClickCannotLookTheSame()
+    {
+        var button = Trace();
+        foreach (var expected in new[] { SilverStage.Dialog, SilverStage.Idle, SilverStage.Client })
+        {
+            var progress = new SilverProgress();
+            var clicks = 0;
+            var seconds = 0;
+            using var stop = new CancellationTokenSource();
+            Observation Inspect()
+            {
+                progress.Launcher = button.Window.Handle;
+                if (expected == SilverStage.Dialog || clicks > 0)
+                    return new(Step.Wait, Reason: "private title") { SilverWait = SilverStage.Dialog };
+                return new(Step.Start, Silver: button);
+            }
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WaitForClientAsync(Inspect,
+                _ => { if (++seconds == 180) stop.Cancel(); return Task.CompletedTask; }, _ => { }, stop.Token,
+                press: (_, _) => { if (expected == SilverStage.Idle) return false; clicks++; return true; },
+                silver: progress));
+            Assert.Equal(expected, progress.Stage);
+            Assert.Equal(expected == SilverStage.Client ? 1 : 0, clicks);
+            var message = progress.Timeout(91, AppLanguage.ZhHans);
+            Assert.DoesNotContain("private title", message);
+            Assert.Equal(clicks == 0, message.Contains("前台"));
+            Assert.Equal(clicks == 1, message.Contains("已点击一次"));
+            Assert.Equal(expected == SilverStage.Idle, message.Contains("4.2"));
+        }
+    }
+
+    [Fact]
+    public async Task InterruptedObservationDoesNotInventAClickOrAWindow()
+    {
+        var progress = new SilverProgress();
+        using var stop = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WaitForClientAsync(() =>
+        {
+            stop.Cancel();
+            return new(Step.Start, Silver: Trace());
+        }, _ => Task.CompletedTask, _ => { }, stop.Token,
+            press: (_, _) => throw new InvalidOperationException("stale click"), silver: progress));
+        Assert.Equal(SilverStage.Inspecting, progress.Stage);
+        Assert.DoesNotContain("前台", progress.Timeout(91, AppLanguage.ZhHans));
+    }
+
+    [Theory]
+    [InlineData(AppLanguage.ZhHans, "启动超时", "前台", "结果未确认", "已点击一次")]
+    [InlineData(AppLanguage.ZhHant, "啟動逾時", "前景", "結果未確認", "已點選一次")]
+    [InlineData(AppLanguage.En, "timed out", "foreground", "click was interrupted", "Clicked Start Game once")]
+    public void TimeoutsUseOneLanguageAndNeverExposeWindowIdentifiers(AppLanguage language,
+        string timeout, string other, string pending, string clicked)
+    {
+        var progress = new SilverProgress { Launcher = 76543 };
+        foreach (var stage in Enum.GetValues<SilverStage>())
+        {
+            progress.Stage = stage;
+            var message = progress.Timeout(98765, language);
+            Assert.Contains(timeout, message);
+            Assert.DoesNotContain("SP_", message);
+            Assert.DoesNotContain("76543", message);
+            Assert.DoesNotContain("98765", message);
+            Assert.Equal(stage == SilverStage.Pressing, message.Contains(pending));
+            Assert.Equal(stage == SilverStage.Client, message.Contains(clicked));
+            Assert.Equal(stage is not (SilverStage.Client or SilverStage.Pressing), message.Contains(other));
+            Assert.DoesNotContain(other, progress.Timeout(76543, language));
+            Assert.DoesNotContain(other, progress.Timeout(0, language));
+        }
+    }
+
+    [Fact]
     public async Task ADelayedClientNeedsOnePressAndTwoMatchingWindowChecks()
     {
         var b = Trace();
+        var progress = new SilverProgress();
         var client = new Window(123, 456, 789, b.Profile.ClientPath);
         int ticks = 0, inspections = 0, started = 0;
         var events = new List<int>();
@@ -160,8 +232,9 @@ public sealed class OfficialLauncherSilverTests
                     (x, y) => Assert.Equal((2649, 1375), (x, y)), () => (2649, 1375),
                     () => events.Add(-1), () => events.Add(-2), token);
                 return true;
-            });
+            }, silver: progress);
         Assert.Equal(client, actual);
+        Assert.Equal(SilverStage.Client, progress.Stage);
         Assert.Equal(10, ticks);
         Assert.Equal(1, started);
         Assert.Equal(3, inspections);

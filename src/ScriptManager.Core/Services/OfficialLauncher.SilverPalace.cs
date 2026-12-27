@@ -1,11 +1,46 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using ScriptManager.Core.Localization;
 
 namespace ScriptManager.Core.Services;
 
 public static partial class OfficialLauncher
 {
+    // The deadline can fire while UIA is blocked, or between mouse down and mouse up.
+    // Keep only the launcher's handle and the stage. Never log window text.
+    internal enum SilverStage { Inspecting, Button, Dialog, Update, Existing, Verifying, Idle, Pressing, Client }
+
+    internal sealed class SilverProgress
+    {
+        internal volatile nint Launcher;
+        internal volatile SilverStage Stage;
+
+        internal void Inspecting()
+        {
+            Launcher = 0;
+            Stage = SilverStage.Inspecting;
+        }
+
+        internal void Observed(Observation current) => Stage = current.Step switch
+        {
+            Step.Ready => SilverStage.Existing,
+            Step.Update => SilverStage.Update,
+            Step.Start => SilverStage.Verifying,
+            _ => current.SilverWait
+        };
+
+        internal string Timeout(nint foreground, AppLanguage language)
+        {
+            var stage = Stage;
+            var launcher = Launcher;
+            var different = stage is not (SilverStage.Client or SilverStage.Pressing) && launcher != 0 &&
+                foreground != 0 && foreground != launcher;
+            return string.Format(Loc.Get("SP_TimeoutFmt", language), Loc.Get($"SP_{stage}", language),
+                different ? Loc.Get("SP_OtherWindow", language) : "");
+        }
+    }
+
     // Keep the original UIA rectangle, process creation time and window across every observation.
     internal sealed record SilverButton(OfficialLauncherProfile Profile, Window Window, int X, int Y, int Width, int Height)
     {

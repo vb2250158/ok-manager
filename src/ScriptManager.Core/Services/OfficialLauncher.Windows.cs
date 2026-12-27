@@ -15,6 +15,7 @@ public static partial class OfficialLauncher
     {
         internal Window? WeGameBackground { get; init; }
         internal NtePair? Nte { get; init; }
+        internal SilverStage SilverWait { get; init; } = SilverStage.Button;
     }
 
     /// <summary>Runs on the same Windows session as the helper. Only the helper receives the verified window.</summary>
@@ -38,6 +39,7 @@ public static partial class OfficialLauncher
         var waitToken = startup?.Token ?? token;
         var reason = "等待官方启动器或游戏窗口";
         var startedHere = false;
+        var silver = id.Equals("ok-spa", StringComparison.OrdinalIgnoreCase) ? new SilverProgress() : null;
         try
         {
             // A nonresponsive UIA provider must not hold the manager's queue. Recheck the token before every action.
@@ -51,7 +53,7 @@ public static partial class OfficialLauncher
                     var opened = FindBoundClient(profile, out _);
                     return new(opened == null ? Step.Wait : Step.Ready, Client: opened, Reason: Localization.Loc.Get("NTE_Client"));
                 }
-                var observation = InspectWithToken(profile, waitToken, deadline, shortcut);
+                var observation = InspectWithToken(profile, waitToken, deadline, shortcut, silver);
                 ntePair = observation.Nte != null;
                 startup?.Check();
                 return observation;
@@ -61,7 +63,8 @@ public static partial class OfficialLauncher
                 () => Volatile.Write(ref startedHere, true), starting: host => origin = new(host, DateTime.UtcNow.ToFileTimeUtc()),
                 afterStart: shortcut != null ? () => shortcut.Describe(WaitForWeGameClient(profile, origin)) :
                     profile.EndfieldPage == null ? null : () => WaitForEndfield(profile),
-                afterLaunch: profile.WeGameVisual is { } page ? () => InspectWeGameVisual(profile, page, shortcut!, waitToken, deadline) : null),
+                afterLaunch: profile.WeGameVisual is { } page ? () => InspectWeGameVisual(profile, page, shortcut!, waitToken, deadline) : null,
+                silver: silver),
                 waitToken).ConfigureAwait(false);
             if (startedHere && startup != null)
             {
@@ -78,6 +81,8 @@ public static partial class OfficialLauncher
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            if (silver != null)
+                throw new TimeoutException(silver.Timeout(GetForegroundWindow(), Localization.Loc.CurrentLanguage));
             if (RequiresNtePair(profile))
                 throw new TimeoutException(NteTimeout(profile, Volatile.Read(ref startedHere), Localization.Loc.CurrentLanguage));
             if (profile.WeGameVisual != null)
@@ -94,7 +99,7 @@ public static partial class OfficialLauncher
     internal static async Task<Window> WaitForClientAsync(Func<Observation> inspect,
         Func<CancellationToken, Task> delay, Action<string> status, CancellationToken token, Action? started = null,
         Func<SilverButton, CancellationToken, bool>? press = null, Action<Window>? starting = null,
-        Func<Observation>? afterStart = null, Func<Observation>? afterLaunch = null)
+        Func<Observation>? afterStart = null, Func<Observation>? afterLaunch = null, SilverProgress? silver = null)
     {
         var sent = new HashSet<Step>();
         Window? previous = null;
@@ -102,6 +107,7 @@ public static partial class OfficialLauncher
         while (true)
         {
             token.ThrowIfCancellationRequested();
+            silver?.Inspecting();
             Observation current;
             // Once the verified start action was sent, a changing launcher page is no longer relevant.
             try
@@ -112,10 +118,11 @@ public static partial class OfficialLauncher
             catch (FileNotFoundException) when (sent.Contains(Step.Update))
             {
                 // Self-updates may temporarily replace the executable. Never fall back to the game binary.
-                current = new(Step.Wait, Reason: "等待官方启动器完成自更新");
+                current = new(Step.Wait, Reason: "等待官方启动器完成自更新") { SilverWait = SilverStage.Update };
             }
             token.ThrowIfCancellationRequested();
             status(current.Reason);
+            silver?.Observed(current);
             // Discard a splash window, a client that exited, or an HWND recycled between observations.
             if (current.Step == Step.Ready && current.Client is { } window && window == previous)
                 return window;
@@ -125,12 +132,23 @@ public static partial class OfficialLauncher
             if (!stable) status("复核米哈游启动器当前页和重叠按钮");
             else if (current.Silver is { } button && !sent.Contains(Step.Start))
             {
-                if (press == null ? TryClickSilver(button, token, () => starting?.Invoke(button.Window)) : press(button, token))
+                void Starting()
+                {
+                    starting?.Invoke(button.Window);
+                    if (silver != null) silver.Stage = SilverStage.Pressing;
+                }
+                if (press == null ? TryClickSilver(button, token, Starting) : press(button, token))
                 {
                     sent.Add(Step.Start);
+                    if (silver != null) silver.Stage = SilverStage.Client;
+                    silver = null; // Keep the completed click even if the launcher page changes.
                     started?.Invoke();
                 }
-                else status("等待桌面输入空闲，尚未点击白银之城开始游戏");
+                else
+                {
+                    if (silver != null) silver.Stage = SilverStage.Idle;
+                    status("等待桌面输入空闲，尚未点击白银之城开始游戏");
+                }
             }
             else if (current.Invoke != null && !sent.Contains(Step.Start) && sent.Add(current.Step))
             {
@@ -147,11 +165,11 @@ public static partial class OfficialLauncher
     private static Observation Inspect(OfficialLauncherProfile profile) => InspectWithToken(profile, default);
 
     private static Observation InspectWithToken(OfficialLauncherProfile profile, CancellationToken token,
-        long? deadline = null, WeGameShortcut? shortcut = null)
+        long? deadline = null, WeGameShortcut? shortcut = null, SilverProgress? silver = null)
     {
         var client = FindBoundClient(profile, out var running);
         if (client != null) return new(Step.Ready, Client: client, Reason: "复核游戏窗口");
-        if (running) return new(Step.Wait, Reason: "等待已运行的游戏窗口就绪");
+        if (running) return new(Step.Wait, Reason: "等待已运行的游戏窗口就绪") { SilverWait = SilverStage.Existing };
         if (profile.WeGameEntrySha256 != null)
             return InspectWeGame(profile, token, deadline, shortcut);
         var launcher = FindWindow(profile.LauncherPath, null, out _);
@@ -159,6 +177,7 @@ public static partial class OfficialLauncher
             launcher = FindWindow(ui, null, out _) ?? launcher;
         if (launcher != null)
         {
+            if (silver != null) silver.Launcher = launcher.Handle;
             if (IsIconic(launcher.Handle))
                 return new(Step.Restore, () => ShowWindowAsync(launcher.Handle, 4 /* SW_SHOWNOACTIVATE */));
             if (profile.EndfieldPage is { } page)
@@ -321,14 +340,14 @@ public static partial class OfficialLauncher
                 "输入验证码" or "立即登录" or "重新登录")
                 login = true;
             if (silver && name is "登录" or "验证码" or "购买" or "支付" or "确认支付" or "同意" or "确定")
-                return new(Step.Wait, Reason: "等待白银之城启动器对话框关闭");
+                return new(Step.Wait, Reason: "等待白银之城启动器对话框关闭") { SilverWait = SilverStage.Dialog };
             if (name is "服务器维护中" or "游戏维护中" or "停服维护中" or "维护中" or "正在维护")
                 throw new InvalidOperationException("游戏维护中，已跳过该项。");
             if (control.ControlType == ControlType.Button && name is "确认支付" or "购买" or "同意" or "确定")
                 return new(Step.Wait, Reason: "等待官方启动器对话框关闭");
             if (System.Text.RegularExpressions.Regex.IsMatch(name,
                     @"^(?:正在)?(?:更新|下载|校验|解压|安装|检查)(?:中|进度|[ .…0-9%])"))
-                return new(Step.Wait, Reason: "等待官方更新完成");
+                return new(Step.Wait, Reason: "等待官方更新完成") { SilverWait = SilverStage.Update };
             if (profile.SelectedGame is { } selected)
             {
                 if (control.ControlType == ControlType.Document)
@@ -386,7 +405,7 @@ public static partial class OfficialLauncher
             return new(Step.Select, Reason: "等待库洛启动器选中鸣潮");
         if (silverButton != null && !login)
             return silverUpdateVisible
-                ? new(Step.Wait, Reason: "等待白银之城启动器完成更新")
+                ? new(Step.Wait, Reason: "等待白银之城启动器完成更新") { SilverWait = SilverStage.Update }
                 : new(Step.Start, Reason: "等待白银之城游戏窗口出现", Silver: silverButton);
         if (!login && nte != null && (nte.Count > 0 || updates.Count == 0))
             return ChooseNteAction(window, nte.Count, starts.Count, updates.Count, nteConflict || !IsNteHost(profile, window),
