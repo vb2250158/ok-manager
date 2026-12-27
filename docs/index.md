@@ -47,7 +47,8 @@
 | [子会话](child-session.md) | 第一次连接、登录密码、预览与游戏鼠标、显卡设置 |
 | [常见问题](faq.md) | 下载更新、队列不执行或卡住、子会话连接失败、反馈问题 |
 | [运行证据](run-evidence.md) | 截图、离线回放和证据清单 |
-| [游戏自动化工作流](automation-workflow.md) | 账号隔离、完成判据和失败恢复 |
+| [提示词索引](prompts/ok-manager-operator.md) | 查找任务入口、执行技能和各项规则的维护位置 |
+| [游戏自动化验收](automation-workflow.md) | 按账号核对运行、领取、定时派发和回归结果 |
 
 ## 反馈与参与
 

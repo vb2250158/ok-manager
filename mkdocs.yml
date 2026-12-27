@@ -46,8 +46,8 @@ nav:
       - 官方启动器: official-launcher.md
       - 运行证据: run-evidence.md
       - 每日领取校验: claim-verification.md
-      - 游戏自动化工作流: automation-workflow.md
-      - 操作提示词: prompts/ok-manager-operator.md
+      - 提示词索引: prompts/ok-manager-operator.md
+      - 游戏自动化验收: automation-workflow.md
       - 迁移说明: migration-from-yeyugamer.md
       - 子会话: child-session.md
       - 常见问题: faq.md
