@@ -719,6 +719,7 @@ internal static partial class Translations
         ["SP_Pressing"] = "The Start Game click was interrupted. Check the client before retrying.",
         ["SP_Client"] = "Clicked Start Game once. The game window was not yet verified.",
         ["SP_OtherWindow"] = " A different window was in the foreground at timeout.",
+        ["WG_DailyOnly"] = "NIKKE CN only supports the full daily routine. Unsupported arguments. Nothing was started.",
         ["WG_Binding"] = "Check the WeGame shortcut and start button settings.",
         ["WG_Version"] = "WeGame files changed. Verify the official version.",
         ["WG_Ocr"] = "Check the matching OK-Manager Agent and the Windows Simplified Chinese OCR language pack.",

@@ -89,15 +89,25 @@ public static partial class OfficialLauncher
                 return launch with { Error = "无法确认助手的 Python 入口，请检查源码环境或 PyAppify 安装。" };
             const string prefix = "-X utf8 -u \"main.py\"";
             // CreateQueueRunManifest can replace the entire checkout command with task flags.
+            var command = $"-I -B -X utf8 -u \"{bootstrap}\"";
             var tail = launch.Arguments.Trim();
             if (id == "custom-ok-nikke-cn")
-                tail = ""; // Only run the configured CN helper. Never forward a raw custom command.
+            {
+                // The CN helper only runs the daily routine. Accept the .py prefix added by
+                // CustomScriptService or the registered Python command, never discard task options.
+                var script = manifest.Source.Type == DownloadSourceType.Custom &&
+                    Path.GetExtension(manifest.Executable).Equals(".py", StringComparison.OrdinalIgnoreCase);
+                var expected = script ? $"-X utf8 -u \"{manifest.Executable}\"" : command;
+                if (tail != expected && (script || tail.Length != 0))
+                    return launch with { Arguments = "", DisplayArguments = "", Error = Localization.Loc.Get("WG_DailyOnly") };
+                tail = "";
+            }
             else if (tail.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 tail = tail[prefix.Length..].TrimStart();
             else if (manifest.Source.Type != DownloadSourceType.GitCheckout || !tail.StartsWith("-t ", StringComparison.Ordinal))
                 return launch with { Error = "助手入口与已验证的 main.py 不符。" };
             tail = Regex.Replace(tail, @"(?i)(?:^|\s)--auto-start(?:[=\s]+(?:true|false|0|1))?(?=\s|$)", "").Trim();
-            var args = $"-I -B -X utf8 -u \"{bootstrap}\"" + (tail.Length == 0 ? "" : " " + tail);
+            var args = command + (tail.Length == 0 ? "" : " " + tail);
             launch = launch with { Arguments = args, DisplayArguments = $"custom/attach-only/{id}.py {tail}".TrimEnd() };
         }
         else if (needsClient)

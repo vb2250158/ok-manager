@@ -106,6 +106,8 @@
 
 ### NIKKE 国服的 WeGame 专页
 
+国服助手仅支持整套每日任务。自定义项目可选择不带额外参数的 Python 脚本，或选择 `python.exe` 并留空参数或使用已绑定的 `-I -B -X utf8 -u "<管理器目录>\custom\attach-only\custom-ok-nikke-cn.py"`。指定 `--only weekly`、`--only mail` 等未支持参数时，本次启动会被取消，不会改跑整套每日。
+
 专页模式默认关闭。已有的 WeGame 绑定可继续使用。要启用专页模式，保留上表中的 `launcherPath`、`clientPath` 和 `selectedGame`，省略 `arguments`。先核实两个文件的官方来源、签名和版本，再按上面的 PowerShell 命令分别读取 SHA-256。表中路径只说明安装目录结构，绑定文件中的路径须填本机绝对路径。
 
 | 文件相对位置 | 用途 | 摘要字段 |

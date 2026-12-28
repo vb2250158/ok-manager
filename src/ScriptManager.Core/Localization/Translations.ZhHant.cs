@@ -719,6 +719,7 @@ internal static partial class Translations
         ["SP_Pressing"] = "「開始遊戲」點選過程中斷，結果未確認。請先檢查用戶端。",
         ["SP_Client"] = "已點選一次「開始遊戲」，尚未確認遊戲視窗就緒。",
         ["SP_OtherWindow"] = "逾時時前景視窗與觀察到的啟動器視窗不同。",
+        ["WG_DailyOnly"] = "NIKKE 國服僅支援整套每日任務。參數不受支援，本次未啟動。",
         ["WG_Binding"] = "請核對國服 WeGame 專頁入口和啟動按鈕設定。",
         ["WG_Version"] = "WeGame 檔案已變更，請核對官方版本。",
         ["WG_Ocr"] = "請核對同版本管理器代理與 Windows 簡體中文光學字元辨識元件。",

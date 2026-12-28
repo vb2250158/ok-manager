@@ -1,5 +1,9 @@
 using System.Security.Cryptography;
+using System.Text.Json;
+using ScriptManager.Core.Localization;
+using ScriptManager.Core.Models;
 using ScriptManager.Core.Services;
+using ScriptManager.Win32;
 using static ScriptManager.Core.Services.OfficialLauncher;
 
 namespace ScriptManager.Tests;
@@ -23,6 +27,97 @@ public sealed class OfficialLauncherWeGameTests : IDisposable
             SelectedGame: "胜利女神：新的希望", StartButton: "启动",
             UiLauncherSha256: Hash(Local("WeGame/QBBlinkTrial/browser.exe")),
             WeGameEntrySha256: Hash(Local("cn/WeGameLauncher/launcher.exe")));
+    }
+
+    private (CustomProjectDefinition Project, string Command) DailyProject(bool script)
+    {
+        void Write(string path, string contents = "")
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, contents);
+        }
+
+        var wrapper = Local($"custom/attach-only/{Id}.py");
+        var python = Local("CN helper/.venv/Scripts/python.exe");
+        var entry = Local("CN helper/daily.py");
+        Write(Local($"custom/official-launchers/{Id}.json"), JsonSerializer.Serialize(Profile(), AgentMessage.JsonOptions));
+        Write(wrapper);
+        Write(python);
+        Write(entry);
+        return (new CustomProjectDefinition { Id = Id, Name = "NIKKE CN", ScriptPath = script ? entry : python },
+            $"-I -B -X utf8 -u \"{wrapper}\"");
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void DailyLaunchKeepsTheBoundHelperAndQueueIdentity(bool script, bool registered)
+    {
+        var (project, command) = DailyProject(script);
+        var paths = new AppPaths(_root.FullName);
+        project.Arguments = registered ? command : "";
+        var manifest = CustomScriptService.CreateManifest(project);
+        var queued = ManifestService.CreateQueueRunManifest(manifest).ForOfficialClient();
+        foreach (var input in new[] { manifest, queued })
+        {
+            var launch = paths.ResolveSessionLaunch(input, null);
+            Assert.Null(launch.Error);
+            Assert.Equal(Id, input.Id);
+            Assert.Equal(Local("CN helper/.venv/Scripts/python.exe"), launch.ExecutablePath);
+            Assert.Equal(command, launch.Arguments);
+            Assert.Equal($"custom/attach-only/{Id}.py", launch.DisplayArguments);
+            Assert.Equal("胜利女神：新的希望", launch.OfficialLauncher?.SelectedGame);
+        }
+        Assert.Equal(project.Arguments, manifest.Arguments);
+    }
+
+    [Theory]
+    [InlineData("--only weekly")]
+    [InlineData("--only mail")]
+    [InlineData("--only weekly,mail")]
+    [InlineData("-t weekly")]
+    [InlineData("--task=interception")]
+    [InlineData("--only simulation")]
+    [InlineData("--unknown")]
+    [InlineData("--auto-start")]
+    [InlineData("--account other")]
+    public void UnsupportedTasksCannotBecomeFullDailyRuns(string option)
+    {
+        var paths = new AppPaths(_root.FullName);
+        foreach (var script in new[] { true, false })
+        {
+            var (project, command) = DailyProject(script);
+            var original = CustomScriptService.CreateManifest(project);
+            project.Arguments = script ? option : command + " " + option;
+            var custom = CustomScriptService.CreateManifest(project);
+            var queued = ManifestService.CreateQueueRunManifest(custom).ForOfficialClient();
+            foreach (var (input, replacement) in new[] { (custom, (string?)null), (queued, null), (original, option) })
+            {
+                Assert.EndsWith(option, paths.ResolveLaunch(input, replacement).Arguments);
+                var rejected = paths.ResolveSessionLaunch(input, replacement);
+                Assert.Equal(Loc.Get("WG_DailyOnly"), rejected.Error);
+                Assert.Null(rejected.OfficialLauncher);
+                Assert.Empty(rejected.Arguments);
+                Assert.Empty(rejected.DisplayArguments);
+            }
+            project.Id = "custom-other";
+            Assert.EndsWith(option, paths.ResolveSessionLaunch(CustomScriptService.CreateManifest(project), null).Arguments);
+        }
+    }
+
+    [Fact]
+    public async Task WrongHelperIsRejectedBeforeStartingWeGame()
+    {
+        var (project, command) = DailyProject(false);
+        project.Arguments = command.Replace(Id + ".py", "other.py");
+        var paths = new AppPaths(_root.FullName);
+        using var logs = new LogHubService(paths);
+        using var runner = new MainDesktopScriptRunner(paths, logs, new Win32ProcessJobFactory());
+        var result = await runner.RunAsync(CustomScriptService.CreateManifest(project));
+        Assert.True(result.PreflightFailed);
+        Assert.Null(result.AssistantStartedAt);
+        Assert.Equal(Loc.Get("WG_DailyOnly"), result.ErrorMessage);
     }
 
     [Fact]

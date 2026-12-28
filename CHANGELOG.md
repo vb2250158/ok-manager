@@ -4,6 +4,7 @@ Each release has a `## vX.Y.Z (YYYY-MM-DD)` section. The release workflow copies
 tagged version into the GitHub release notes, and OK-Manager shows it as the update notes.
 
 ## v0.1.66 (2026-12-28)
+- The NIKKE CN helper now rejects unsupported arguments before opening WeGame. Asking for a single task no longer starts the full daily routine.
 - Fork integration keeps each original time on catch-up receipts. Once-per-day plans use the project reset hour and the actual assistant start. A stop or a busy manual session consumes the slot.
 - Task plans catch up missed runs again. If OK-Manager was closed or the PC was off or asleep at a planned time, each plan runs its latest missed time once when OK-Manager opens or the PC resumes. The limit is 12 hours by default and can be set to up to 24 hours. You can change it or switch it off right below the times on the Task plans page. Times missed before this update are not run (#126).
 
