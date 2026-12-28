@@ -41,14 +41,18 @@ public sealed partial class LogHubService : IDisposable
         => Log(scriptId, LogLevelKind.Error, source, message);
 
     // Diagnostic events only. Missing entries (including after a crash) never authorize another run.
-    public void LogScheduleDecision(DateTime slot, ScheduleDecision decision)
+    public void LogScheduleDecision(DateTime slot, ScheduleDecision decision) =>
+        LogScheduleDecision(slot, decision, catchUp: false);
+
+    public void LogScheduleDecision(DateTime slot, ScheduleDecision decision, bool catchUp)
     {
         var label = decision switch
         {
             ScheduleDecision.Busy => "Sched_SkippedBusyLog",
             ScheduleDecision.SucceededToday => "Sched_SkippedDoneLog",
+            ScheduleDecision.SucceededForPlan => "Sched_SkippedPriorLog",
             ScheduleDecision.NoProjects => "Sched_SkippedEmptyLog",
-            ScheduleDecision.Requested => "Sched_TriggeredLog",
+            ScheduleDecision.Requested => catchUp ? "Sched_CatchUpLog" : "Sched_TriggeredLog",
             _ => null
         };
         if (label is null) return;

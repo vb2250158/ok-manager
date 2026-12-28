@@ -7,6 +7,8 @@ public sealed record PlannedProject(string Id, string? Option);
 
 public sealed record PlanFlow(string Name, IReadOnlyList<IReadOnlyList<PlannedProject>> Steps, bool SkipCompleted = false)
 {
+    // Null for a manually started plan. A catch-up must retain its original minute on every receipt.
+    public DateTime? ScheduledSlot { get; init; }
     public IEnumerable<PlannedProject> Projects => Steps.SelectMany(step => step);
 }
 

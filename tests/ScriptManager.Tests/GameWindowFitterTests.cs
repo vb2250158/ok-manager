@@ -19,6 +19,48 @@ public sealed class GameWindowFitterTests
     private static readonly GameWindowFitter.WindowCandidate Shrunk =
         Endfield with { HasFrame = false, WindowRect = WorkArea };
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FrameRestoredAtStartup_RetriesOnlyTheObservedOuterSize(bool recover)
+    {
+        var fitter = new GameWindowFitter(() => EndfieldRules, (_, _) => { });
+        var restored = Endfield with
+        {
+            WindowRect = new Rectangle(0, 0, 1936, 1089),
+            ClientSize = new Size(1920, 1050),
+            WorkArea = Monitor
+        };
+        var stuck = restored with { HasFrame = false, ClientSize = restored.WindowRect.Size };
+        var attempts = 0;
+        bool Fit(GameWindowFitter.WindowCandidate window, int ms, Size result) =>
+            fitter.TryFitWindow(window, EndfieldRules, ms, (_, target, script) =>
+            {
+                Assert.Equal("other", script);
+                Assert.Equal(Monitor, target);
+                attempts++;
+                return result;
+            });
+
+        Assert.True(Fit(Endfield, 0, Monitor.Size));
+        Assert.False(Fit(stuck, 2000, Monitor.Size)); // No failed removal yet.
+        Assert.False(Fit(restored, 4000, stuck.ClientSize));
+        Assert.False(Fit(stuck with { Handle = 2 }, 5000, Monitor.Size));
+        Assert.False(Fit(stuck with { ProcessName = "unknown.exe" }, 5000, Monitor.Size));
+        Assert.False(Fit(stuck with { WindowRect = new Rectangle(1, 0, 1936, 1089) }, 5000, Monitor.Size));
+        var resized = new Rectangle(0, 0, 1940, 1090);
+        Assert.False(Fit(stuck with { WindowRect = resized, ClientSize = resized.Size }, 5000, Monitor.Size));
+        Assert.Equal(2, attempts);
+
+        Assert.False(Fit(stuck, 6000, stuck.ClientSize));
+        Assert.False(Fit(stuck, 8000, Monitor.Size)); // Recovery cooldown.
+        Assert.Equal(3, attempts);
+        Assert.Equal(recover, Fit(stuck, 10000, recover ? Monitor.Size : stuck.ClientSize));
+        for (int ms = 14000; ms <= 26000; ms += 4000)
+            Assert.False(Fit(stuck, ms, stuck.ClientSize));
+        Assert.Equal(recover ? 4 : 1 + GameWindowFitter.MaxAttemptsPerWindow, attempts);
+    }
+
     [Fact]
     public void MaaEnd_RepeatedWorkAreaClamp_SettlesBeforeNextTask()
     {

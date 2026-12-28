@@ -857,7 +857,7 @@ internal static partial class Translations
         ["Sched_EnableTime"] = "啟用此時間點",
         ["Sched_RemoveTime"] = "刪除時間點",
         ["Sched_LastPower"] = "當天只有最後一個有效時間點的任務全部結束後才執行電源操作。",
-        ["Sched_GroupHelp"] = "選擇任務並啟用時間點。錯過的時間點不補跑。",
+        ["Sched_GroupHelp"] = "選擇任務並啟用時間點。{0}",
         ["Sched_ManualHint"] = "可在同一天重複執行已勾選的專案。任務計畫不受影響。",
         ["Sched_RemoveSuccessful"] = "執行結束後自動移出手動佇列中全部目標均成功的專案",
         ["Plan_Follow"] = "跟隨專案卡片",
@@ -914,7 +914,14 @@ internal static partial class Translations
         ["Sched_WarnShutdownWake"] = "關機後的電腦無法被定時喚醒。如需為下次定時執行喚醒，請選擇「睡眠」或「休眠」。",
         ["Sched_DailyTimeLabel"] = "啟動時間",
         ["Sched_TimesTitle"] = "依任務計畫執行",
-        ["Sched_TimesDesc"] = "可在 {0} 喚醒電腦，{1} 啟動任務。錯過不補跑。",
+        ["Sched_TimesDesc"] = "可在 {0} 喚醒電腦，{1} 啟動任務。{2}",
+        ["Sched_MissedCaughtUp"] = "錯過的時間點會在 {0} 小時內補跑。",
+        ["Sched_MissedSkipped"] = "錯過的時間點不補跑。",
+        ["Sched_CatchUpTitle"] = "補跑錯過的時間點",
+        ["Sched_CatchUpDesc"] = "適用於所有計畫。管家未開啟，或電腦關機、睡眠時錯過的時間點，會在開啟管家或電腦恢復後補跑。每個計畫只補跑最近一次，超過時限則跳過。",
+        ["Sched_CatchUpHour"] = "錯過 1 小時以內",
+        ["Sched_CatchUpHours"] = "錯過 {0} 小時以內",
+        ["Sched_CatchUpLog"] = "{0} 已請求補跑錯過的定時任務。",
         ["Sched_AutoRunTitle"] = "佇列啟動方式",
         ["Sched_AutoRunDesc"] = "每天最多自動執行一次，以設定中的「每日重新整理時間」為準。",
         ["Sched_WakeTitle"] = "喚醒電腦",
@@ -964,7 +971,8 @@ internal static partial class Translations
         ["Sched_PowerSkippedBusy"] = "已略過電源操作：倒數期間有任務開始執行。",
         ["Sched_PowerExecutingLog"] = "正在進行電源操作：{0}。",
         ["Sched_PowerFailed"] = "{0}失敗: {1}",
-        ["Sched_SkippedBusyLog"] = "{0} 時佇列忙，本次已略過。",
+        ["Sched_SkippedBusyLog"] = "{0} 檢查時佇列忙，本次已略過。",
+        ["Sched_SkippedPriorLog"] = "{0} 計畫日或目前遊戲日已有成功記錄，本次已略過。",
         ["Sched_SkippedEmptyLog"] = "已略過 {0} 的定時執行：佇列為空。",
         ["Sched_SkippedDoneLog"] = "已略過 {0} 的定時執行：佇列中的專案今天都已完成。",
         ["Sched_TriggeredLog"] = "{0} 已請求啟動定時佇列。",

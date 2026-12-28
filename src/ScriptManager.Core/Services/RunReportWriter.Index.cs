@@ -122,6 +122,7 @@ public static partial class RunReportWriter
             ScheduleDecision.Busy => "队列忙，未派发",
             ScheduleDecision.NoProjects => "无可用项目，未派发",
             ScheduleDecision.SucceededToday => "助手当天已成功，未派发",
+            ScheduleDecision.SucceededForPlan => "计划日或当前游戏日已有成功记录，未派发",
             ScheduleDecision.Requested => "已请求派发",
             _ => "派发结果未知"
         };

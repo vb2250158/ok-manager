@@ -49,6 +49,8 @@ public partial class SchedulingViewModel : ViewModelBase
         _selectedPowerAction = _powerActions[0];
         _wakeLeadOptions = BuildWakeLeadOptions();
         _selectedWakeLead = _wakeLeadOptions[1];
+        _catchUpOptions = BuildCatchUpOptions();
+        _selectedCatchUp = _catchUpOptions[SchedulingSettings.DefaultCatchUpHours - 1];
         _countdownOptions = BuildCountdownOptions();
         _selectedCountdown = _countdownOptions[1];
         ApplyLoadedState();
@@ -156,11 +158,28 @@ public partial class SchedulingViewModel : ViewModelBase
     public string StartRuleHint => AutoRunMode switch
     {
         QueueAutoRunMode.Scheduled when ScheduledRunPlanner.NextRun(_appState.ActiveSchedule(), DateTime.Now) is { } next =>
-            Loc.Format("Sched_TimesDesc", next.AddMinutes(-SelectedWakeLead.Value).ToString("HH:mm"), next.ToString("HH:mm")),
-        QueueAutoRunMode.Scheduled => Loc.Get("Sched_GroupHelp"),
+            Loc.Format("Sched_TimesDesc", next.AddMinutes(-SelectedWakeLead.Value).ToString("HH:mm"), next.ToString("HH:mm"), MissedHint),
+        QueueAutoRunMode.Scheduled => Loc.Format("Sched_GroupHelp", MissedHint),
         QueueAutoRunMode.Never => Loc.Get("Sched_NoTimesHint"),
         _ => Loc.Get("Sched_AutoRunDesc")
     };
+
+    private string MissedHint => _appState.Scheduling.CatchUpMissed
+        ? Loc.Format("Sched_MissedCaughtUp", (int)_appState.Scheduling.CatchUpLimit.TotalHours)
+        : Loc.Get("Sched_MissedSkipped");
+
+    // ---- Missed times (shown below the times of the selected plan) ----
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StartRuleHint))]
+    private bool _catchUpMissed;
+
+    [ObservableProperty]
+    private IReadOnlyList<NumberChoice> _catchUpOptions;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StartRuleHint))]
+    private NumberChoice _selectedCatchUp;
 
     public QueueAutoRunMode AutoRunMode => SelectedAutoRunOption?.Mode ?? QueueAutoRunMode.Never;
 
@@ -360,6 +379,11 @@ public partial class SchedulingViewModel : ViewModelBase
             .Select(m => new NumberChoice(m, Loc.Format("Sched_MinutesBefore", m)))
             .ToArray();
 
+    private static IReadOnlyList<NumberChoice> BuildCatchUpOptions() =>
+        Enumerable.Range(1, SchedulingSettings.MaxCatchUpHours)
+            .Select(h => new NumberChoice(h, h == 1 ? Loc.Get("Sched_CatchUpHour") : Loc.Format("Sched_CatchUpHours", h)))
+            .ToArray();
+
     private static IReadOnlyList<NumberChoice> BuildCountdownOptions() => new[]
     {
         new NumberChoice(30, Loc.Format("Sched_Seconds", 30)),
@@ -387,6 +411,8 @@ public partial class SchedulingViewModel : ViewModelBase
             UpdateParallelEnvironments(SchedulingSettings.IsValidSelection(s.ParallelEnvironments)
                 ? s.ParallelEnvironments : QueueEnvironment.All);
             SelectedWakeLead = Closest(WakeLeadOptions, s.WakeLeadMinutes, o => o.Value);
+            CatchUpMissed = s.CatchUpMissed;
+            SelectedCatchUp = Closest(CatchUpOptions, s.CatchUpHours, o => o.Value);
             SelectedPowerAction = PowerActions.FirstOrDefault(o => o.Action == s.PowerAction) ?? PowerActions[0];
             PowerActionOnlyAfterAutoRun = s.PowerActionOnlyAfterAutoRun;
             SelectedCountdown = Closest(CountdownOptions, s.PowerActionCountdownSeconds, o => o.Value);
@@ -418,6 +444,9 @@ public partial class SchedulingViewModel : ViewModelBase
             var action = SelectedPowerAction.Action;
             var lead = SelectedWakeLead.Value;
             var countdown = SelectedCountdown.Value;
+            var catchUp = SelectedCatchUp.Value;
+            CatchUpOptions = BuildCatchUpOptions();
+            SelectedCatchUp = CatchUpOptions.First(o => o.Value == catchUp);
             AutoRunOptions = BuildAutoRunOptions();
             SelectedAutoRunOption = AutoRunOptions.First(o => o.Mode == mode);
             PowerActions = BuildPowerActions();
@@ -599,6 +628,27 @@ public partial class SchedulingViewModel : ViewModelBase
         if (_isLoading || value is null) return;
         _appState.Scheduling.WakeLeadMinutes = value.Value;
         await SaveSettingsAsync(scheduleChanged: true);
+    }
+
+    async partial void OnCatchUpMissedChanged(bool value)
+    {
+        if (_isLoading) return;
+        _appState.Scheduling.CatchUpMissed = value;
+        await SaveCatchUpAsync();
+    }
+
+    async partial void OnSelectedCatchUpChanged(NumberChoice value)
+    {
+        if (_isLoading || value is null) return;
+        _appState.Scheduling.CatchUpHours = value.Value;
+        await SaveCatchUpAsync();
+    }
+
+    private Task SaveCatchUpAsync()
+    {
+        // A wider limit applies from now on. It must not start an older missed time at once.
+        _appState.Scheduling.CatchUpSince = ScheduledRunPlanner.FormatSlot(DateTime.Now);
+        return SaveSettingsAsync();
     }
 
     async partial void OnSelectedPowerActionChanged(PowerActionOption value)

@@ -32,6 +32,12 @@ The manager saves progress in the background after each target. If the app exits
 
 Invalid filters return `2`. When a manager is already open, `0` acknowledges delivery only. A busy or empty queue cannot start another run. Queue commands leave the existing manager window in the background. On `1`, check the running version and logs for a missing or incompatible acknowledgement. A fresh launch stays open. Exit codes never confirm a reward. Always invoke a version that supports these options, as older executables may ignore unknown arguments.
 
+### MaaNikki (Infinity Nikki)
+
+Open MaaNikki and save your PC game window and task settings first. The main desktop is the default. You can also select a child session. The queue starts the selected MXU instance and exits after its tasks finish. To open the UI for configuration only, disable automatic execution on launch in MaaNikki. Existing custom projects still work. Avoid queuing both entries. OK-Manager reads MaaNikki.exe output as UTF-8 when the encoding field is blank.
+
+Enable **Update before run** on the built-in MaaNikki card for update checks before tasks. You can link an existing installation to the built-in project. Custom scripts do not receive automatic updates. If Windows prompts for elevation when launching the script, run OK-Manager as administrator to capture script output on the main desktop.
+
 ### March 7th Assistant
 
 This fork's [official launcher mode (Chinese)](../official-launcher.md) supports only the single account currently signed in on the local PC client. Choose the currently logged-in account. Explicit account selection, rotation and other options that pass `--account` are unsupported in this mode. The following describes the upstream task and account settings.
@@ -71,7 +77,11 @@ Select **Run task plans**, then **New plan**. Name and enable each plan separate
 - **Timeline** starts each row at the specified minute without waiting for earlier rows. For example, run OK-WW at 09:00, OK-AP and OK-NTE together at 11:00, and MAA and ALAS together at both 12:00 and 18:00.
 - **Sequence** starts the entire flow at each enabled time or with **Run now**. Reorder steps with the arrows. All tasks in a step run together. The next step waits for all of them to finish. Stopping the queue cancels subsequent steps.
 
-Switch on each new time after configuring it. Missed times are skipped, including when a manual queue or standalone run is busy. If only an update check is in progress, the manager checks again every 15 seconds within the scheduled minute and skips the slot if the last check is still busy. An exception in one project records a failure and later steps continue.
+Switch on each new time after configuring it. A busy manual queue or standalone run skips the slot permanently. While the manager is only checking for updates, it polls every 15 seconds during the minute it detects a due slot. If the final check is still busy, the slot is skipped. A failed project does not prevent later steps from running.
+
+**Catch up missed times**, right below the times, is on by default and applies to all plans. If OK-Manager was closed or the PC was off or asleep at a planned time, the run starts when OK-Manager opens or the PC resumes. The limit is 12 hours by default and can be set from 1 to 24 hours. It can reach past midnight, and older misses are skipped. Each plan catches up only its latest missed time, and only once. A time that was just created, enabled or moved into the past does not start at once. Changing the catch-up settings does not start older missed times either.
+
+The schedule log retains the original time for each plan. A caught-up run counts for the game day when the assistant actually starts. Plans that run once per day skip projects that already succeeded today or on the day the run was planned for. The power action still follows a caught-up run if no later time is active that day. It does not follow a run caught up from the previous day.
 
 Plans can overlap. Tasks sharing a project or emulator instance run one at a time. Official launcher tasks in the same Windows session also run one at a time. Put other scripts that need exclusive desktop input in separate steps. Automatic runs record Child Session logon or environment errors. Connect manually to review repair prompts.
 
@@ -79,7 +89,7 @@ Choose to run every time or skip projects that already succeeded on all targets 
 
 All targets must succeed in the same attempt. For example, if one of two emulators fails at 08:00 and both succeed on retry at 12:00, the 18:00 slot skips the project. Partial successes from different attempts do not add up. The attempt start time determines the day. Restarting the manager or clearing reports preserves daily completion.
 
-Expand the settings below the plans for Windows startup, wake timers and power actions. Windows wake timers can wake a sleeping or hibernating computer. Scheduled startup requires an enabled, unfired slot within the configured lead time or the current minute. Exiting after a run on the previous game day leaves the next morning's schedule active. Scheduled power actions wait for the last active time of the day and all running tasks to finish.
+Expand the settings below the plans for Windows startup, wake timers and power actions. Windows wake timers can wake a sleeping or hibernating computer. Scheduled startup requires an enabled, unfired slot within the configured lead time, current minute or catch-up window. Exiting after a run on the previous game day leaves the next morning's schedule active. Scheduled power actions wait for the last active time of the day and all running tasks to finish.
 
 ### Parallel execution
 

@@ -201,6 +201,26 @@ public sealed class RunReportTests : IDisposable
     }
 
     [Fact]
+    public void MaaNikki_Utf8OutputSurvivesReportGenerationAndManualEncodingWins()
+    {
+        var script = Path.Combine(_tempRoot, "MaaNikki.exe");
+        File.WriteAllBytes(script, []);
+        var project = new CustomProjectDefinition { Id = "custom-nikki", Name = "Nikki", ScriptPath = script };
+        var manifest = ManifestService.CreateQueueRunManifest(CustomScriptService.CreateManifest(project));
+        var encoding = ProcessOutputEncoding.Resolve(manifest.OutputEncoding, out var unknown);
+        Assert.False(unknown);
+        Assert.NotNull(encoding);
+        const string summary = "本轮队列结束：完成 14 项（含跳过 9 项）";
+        using var monitor = NewMonitor(manifest);
+        var message = encoding.GetString(System.Text.Encoding.UTF8.GetBytes(summary));
+        monitor.AddLog(new LogEntry(DateTimeOffset.UtcNow, manifest.Id, LogLevelKind.StdOut, "stdout", message));
+        var path = monitor.Finish(new ScriptRunResult(manifest.Id, 0, false));
+        Assert.Contains(summary, File.ReadAllText(path, new System.Text.UTF8Encoding(false, true)));
+        project.OutputEncoding = "ansi";
+        Assert.Equal("ansi", CustomScriptService.CreateManifest(project).OutputEncoding);
+    }
+
+    [Fact]
     public void Finish_WritesReportWithIssues_AndDeletesUnkeptFrames()
     {
         var monitor = NewMonitor();

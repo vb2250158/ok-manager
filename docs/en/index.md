@@ -26,7 +26,7 @@ See the [prompt index](../prompts/ok-manager-operator.md) for this fork’s work
 | Arknights: Endfield | [OK-EndField](https://github.com/AliceJump/ok-end-field) | Arknights: Endfield | [MaaEnd](https://maaend.com/) |
 | Neverness to Everness | [OK-NTE](https://github.com/BnanZ0/ok-nte) | Duet Night Abyss | [OK-DNA](https://github.com/BnanZ0/ok-duet-night-abyss) |
 | Girls' Frontline 2: Exilium | [OK-GF2](https://github.com/ok-oldking/ok-gf2) | Azur Promilia | [OK-AP](https://github.com/longer-sausage/ok-ap) |
-| Azur Lane | [AzurPilot](https://github.com/wess09/AzurPilot) | | |
+| Azur Lane | [AzurPilot](https://github.com/wess09/AzurPilot) | Infinity Nikki | [MaaNikki](https://maanikki.cn/) |
 | BrownDust II | [OK-BD2](https://github.com/GodRaymond233/ok-bd2) | Chaos Zero Nightmare | [OK-KES](https://github.com/baoxin1100/ok-kes) |
 | Star Resonance | [OK-Star-Resonance](https://github.com/Sanheiii/ok-star-resonance) | Onmyoji | [OK-Onmyoji](https://github.com/YunLiuZ/ok-Onmyoji) |
 | Infinity Nikki | [Whimbox](https://nikkigallery.vip/whimbox/) | Punishing: Gray Raven | [MAA_Punish](https://github.com/overflow65537/MAA_Punish) |

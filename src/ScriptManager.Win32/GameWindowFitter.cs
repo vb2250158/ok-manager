@@ -45,11 +45,15 @@ public sealed class GameWindowFitter
     public Func<string>? PrepareFullscreen { get; init; }
 
     private readonly record struct FitState(
-        Rectangle? LastTarget, int FrameAttempts, int ConsecutiveFailures, long NextRecoveryMs)
+        Rectangle? LastTarget, int FrameAttempts, int ConsecutiveFailures, long NextRecoveryMs,
+        Size? PendingOuterSize)
     {
-        public FitState AfterAttempt(bool hadFrame, Rectangle target, Size? measured, long nowMs)
+        public FitState AfterAttempt(WindowCandidate window, Rectangle target, Size? measured, long nowMs)
         {
+            bool hadFrame = window.HasFrame;
             bool fitted = measured == target.Size;
+            // #141: frame removal can leave the old outer size as the new client size.
+            var pending = hadFrame ? (measured == window.WindowRect.Size ? measured : null) : PendingOuterSize;
             // Frame removal starts a new recovery cycle. A successful recovery
             // ends it even if the game later undoes the resize.
             long nextRecovery = 0;
@@ -58,7 +62,7 @@ public sealed class GameWindowFitter
                 fitted || (hadFrame && measured.HasValue) ? target : LastTarget,
                 FrameAttempts + (hadFrame ? 1 : 0),
                 fitted ? 0 : ConsecutiveFailures + 1,
-                nextRecovery);
+                nextRecovery, fitted ? null : pending);
         }
     }
 
@@ -142,7 +146,7 @@ public sealed class GameWindowFitter
 
         var decision = EvaluateWindow(candidate.ProcessName, candidate.Title, candidate.WindowRect,
             candidate.ClientSize, candidate.MonitorRect, candidate.WorkArea, candidate.HasFrame,
-            candidate.IsMaximized, rules, _fitUnknownOversizedWindows, state.LastTarget);
+            candidate.IsMaximized, rules, _fitUnknownOversizedWindows, state.LastTarget, state.PendingOuterSize);
         if (decision.Target is not { } target) return false;
 
         // A successful SetWindowPos can still leave the client clamped to the work area.
@@ -150,7 +154,7 @@ public sealed class GameWindowFitter
         // borderless recovery so the next poll can retry within the existing limits.
         var actual = apply(candidate, target, decision.ScriptId);
         var fitted = actual == target.Size;
-        var next = state.AfterAttempt(candidate.HasFrame, target, actual, nowMs);
+        var next = state.AfterAttempt(candidate, target, actual, nowMs);
         _attempts[candidate.Handle] = next;
         if (next.ConsecutiveFailures == MaxAttemptsPerWindow)
             _log(decision.ScriptId, $"窗口「{candidate.ProcessName}」连续调整失败 {MaxAttemptsPerWindow} 次，停止调整此窗口。");
@@ -174,13 +178,16 @@ public sealed class GameWindowFitter
         bool isMaximized,
         IReadOnlyList<GameWindowFitRule> rules,
         bool fitUnknownOversizedWindows,
-        Rectangle? lastTarget = null)
+        Rectangle? lastTarget = null,
+        Size? pendingOuterSize = null)
     {
-        // A game can clamp itself to the old work area after we removed its frame (#90).
-        // Only revisit our own full-monitor fit, at the same origin and with a taskbar-sized loss.
+        // Only recover a taskbar clamp (#90) or the exact failed measurement for this handle.
+        bool retryOuterSize = pendingOuterSize == clientSize &&
+            clientSize.Width > monitor.Width && clientSize.Height >= monitor.Height;
+        bool clamped = clientSize.Width == monitor.Width &&
+            monitor.Height - clientSize.Height is > 0 and <= FullHeightSlack;
         if (!hasFrame && (lastTarget != monitor || windowRect.Location != monitor.Location ||
-            windowRect.Size != clientSize || clientSize.Width != monitor.Width ||
-            monitor.Height - clientSize.Height is <= 0 or > FullHeightSlack))
+            windowRect.Size != clientSize || !(clamped || retryOuterSize)))
             return (null, null);
 
         var matchedKnown = false;
@@ -204,6 +211,9 @@ public sealed class GameWindowFitter
         {
             if (!hasFrame)
             {
+                if (retryOuterSize)
+                    return (monitor, matchedScriptId);
+
                 // A measured fullscreen fit was undone between polls. Honor the
                 // observed clamp even if Explorer now reports the whole desktop.
                 var available = Rectangle.Intersect(windowRect, workArea);

@@ -857,7 +857,7 @@ internal static partial class Translations
         ["Sched_EnableTime"] = "Enable time",
         ["Sched_RemoveTime"] = "Remove time",
         ["Sched_LastPower"] = "Power actions wait for the last active time of the day and all running tasks.",
-        ["Sched_GroupHelp"] = "Choose tasks and enable times. Missed times are skipped.",
+        ["Sched_GroupHelp"] = "Choose tasks and enable times. {0}",
         ["Sched_ManualHint"] = "Run the selected projects again, even on the same day. Task plans are unaffected.",
         ["Sched_RemoveSuccessful"] = "Remove successful projects from the manual queue after each run",
         ["Plan_Follow"] = "Use project setting",
@@ -914,7 +914,14 @@ internal static partial class Translations
         ["Sched_WarnShutdownWake"] = "A PC that is shut down cannot be woken by a timer. To wake for the next scheduled run, choose Sleep or Hibernate.",
         ["Sched_DailyTimeLabel"] = "Start times",
         ["Sched_TimesTitle"] = "Run task plans",
-        ["Sched_TimesDesc"] = "Wake at {0} if enabled. Start at {1}. Missed times are skipped.",
+        ["Sched_TimesDesc"] = "Wake at {0} if enabled. Start at {1}. {2}",
+        ["Sched_MissedCaughtUp"] = "Missed times are caught up within {0} h.",
+        ["Sched_MissedSkipped"] = "Missed times are skipped.",
+        ["Sched_CatchUpTitle"] = "Catch up missed times",
+        ["Sched_CatchUpDesc"] = "For all plans. If OK-Manager was closed or the PC was off or asleep, each plan runs its latest missed time once when OK-Manager opens or the PC resumes. Older misses are skipped.",
+        ["Sched_CatchUpHour"] = "Up to 1 hour late",
+        ["Sched_CatchUpHours"] = "Up to {0} hours late",
+        ["Sched_CatchUpLog"] = "{0} Requested a missed scheduled run.",
         ["Sched_AutoRunTitle"] = "Start the queue",
         ["Sched_AutoRunDesc"] = "Runs at most once per day. The daily reset hour in Settings marks the start of a new day.",
         ["Sched_WakeTitle"] = "Wake this PC",
@@ -964,7 +971,8 @@ internal static partial class Translations
         ["Sched_PowerSkippedBusy"] = "Power action skipped: a task started during the countdown.",
         ["Sched_PowerExecutingLog"] = "Running power action: {0}.",
         ["Sched_PowerFailed"] = "{0} failed: {1}",
-        ["Sched_SkippedBusyLog"] = "Skipped {0} because the queue was busy.",
+        ["Sched_SkippedBusyLog"] = "{0} Skipped because the queue was busy at the time of the check.",
+        ["Sched_SkippedPriorLog"] = "{0} Skipped. Projects succeeded on the planned or current game day.",
         ["Sched_SkippedEmptyLog"] = "Scheduled run at {0} skipped: the queue is empty.",
         ["Sched_SkippedDoneLog"] = "Scheduled run at {0} skipped: every queued project has already finished today.",
         ["Sched_TriggeredLog"] = "{0} Requested a scheduled queue start.",

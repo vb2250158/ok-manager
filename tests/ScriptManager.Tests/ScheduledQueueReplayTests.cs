@@ -147,6 +147,118 @@ public class ScheduledQueueReplayTests
         Assert.Equal(ScheduledRunPlanner.FormatSlot(Four.AddDays(-6)), tuesday.LastFiredSlot);
     }
 
+    private static SchedulingSettings CatchUpMorning() => new()
+    {
+        CatchUpSince = ScheduledRunPlanner.FormatSlot(Four.AddDays(-1)),
+        Groups =
+        [
+            new() { Mode = PlanMode.Timeline, Name = "later", Times = [At("05:00", "late")] },
+            new() { Mode = PlanMode.Timeline, Name = "earlier", Times = [At("04:00", "early")] }
+        ]
+    };
+
+    [Theory]
+    [InlineData(60)]
+    [InlineData(72)]
+    [InlineData(720)]
+    public void MixedSlotsKeepOriginalDispatchAndReceiptTimesAcrossRestart(int minutesLate)
+    {
+        var settings = CatchUpMorning();
+        var now = Four.AddMinutes(minutesLate);
+        var batch = GroupSchedulePlanner.FindDue(settings, now)!;
+        var decisions = batch.Decide(ScheduledAvailability.Ready, _ => new HashSet<string>(), _ => true);
+        Assert.Equal([Four, Four.AddHours(1)], decisions.Select(d => d.Slot));
+        Assert.All(decisions, d =>
+        {
+            Assert.Equal(ScheduleDecision.Requested, d.Decision);
+            Assert.Equal(d.Slot, Assert.Single(d.Flows).ScheduledSlot);
+        });
+        Assert.Equal(["early", "late"], decisions.SelectMany(d => d.Flows).SelectMany(f => f.Projects).Select(p => p.Id));
+        batch.MarkFired();
+        Assert.Null(GroupSchedulePlanner.FindDue(settings.Clone(), now.AddMinutes(1)));
+        Assert.Null(Assert.Single(new ScheduledBatch(now, [new() { ProjectIds = ["manual"] }])
+            .BuildFlows(_ => false, _ => true)).ScheduledSlot);
+    }
+
+    [Theory]
+    [InlineData(44, false, ScheduledAvailability.CheckingUpdate)]
+    [InlineData(45, false, ScheduledAvailability.Busy)]
+    [InlineData(0, true, ScheduledAvailability.Busy)]
+    public void CatchUpDefersOnlyMetadataChecksAndNeverReopensConsumedSlots(
+        int seconds, bool stopped, ScheduledAvailability expected)
+    {
+        var now = Four.AddMinutes(72).AddSeconds(seconds);
+        var settings = CatchUpMorning();
+        var batch = GroupSchedulePlanner.FindDue(settings, now)!;
+        var status = batch.Availability(now, stopped, [ScriptRunState.CheckingUpdate]);
+        Assert.Equal(expected, status);
+        var decisions = batch.Decide(status, _ => new HashSet<string>(), _ => true);
+        if (expected == ScheduledAvailability.CheckingUpdate)
+        {
+            Assert.Empty(decisions);
+            batch = GroupSchedulePlanner.FindDue(settings, now + GroupSchedulePlanner.PollInterval)!;
+            decisions = batch.Decide(batch.Availability(now, false, []), _ => new HashSet<string>(), _ => true);
+            Assert.All(decisions, d => Assert.Equal(ScheduleDecision.Requested, d.Decision));
+        }
+        else Assert.All(decisions, d => Assert.Equal(ScheduleDecision.Busy, d.Decision));
+        Assert.Equal(2, decisions.Count);
+        batch.MarkFired();
+        Assert.Null(GroupSchedulePlanner.FindDue(settings.Clone(), now.AddMinutes(1)));
+    }
+
+    [Fact]
+    public void LateWakeRequiresAnInitializedEnabledUnconsumedSlotAndHonorsAnExplicitExit()
+    {
+        var state = new AppState { QueueAutoRunMode = QueueAutoRunMode.Scheduled, DailyResetHour = 4,
+            Scheduling = CatchUpMorning() };
+        var at = new DateTimeOffset(Four.AddMinutes(1));
+        Assert.False(QueueAutoRunScheduler.ShouldSkipWake(state, at));
+        state.Scheduling.CatchUpMissed = false;
+        Assert.True(QueueAutoRunScheduler.ShouldSkipWake(state, at));
+        state.Scheduling.CatchUpMissed = true;
+        state.LastCompletedQueueLogicalDate = state.LastExitedAfterQueueLogicalDate = "2026-12-21";
+        Assert.True(QueueAutoRunScheduler.ShouldSkipWake(state, at));
+        state.LastExitedAfterQueueLogicalDate = null;
+        GroupSchedulePlanner.FindDue(state.Scheduling, at.LocalDateTime)!.MarkFired();
+        Assert.True(QueueAutoRunScheduler.ShouldSkipWake(state, at));
+        Assert.True(QueueAutoRunScheduler.ShouldSkipWake(state, Four.AddHours(14)));
+    }
+
+    [Fact]
+    public void DelayedPlansUseTheProjectResetAndAssistantStartForEachOriginalMinute()
+    {
+        var state = new AppState { Scheduling = CatchUpMorning(), DailyResetHour = 4 };
+        var now = new DateTimeOffset(Four.AddHours(2));
+        RunHistoryItem Success(string id, DateTime at) => new()
+        {
+            ScriptId = id, StartedAt = at.AddMinutes(-2), AssistantStartedAt = at, EndedAt = at.AddMinutes(1),
+            Status = RunHistoryItemStatus.Succeeded
+        };
+        RunHistoryEntry[] history = [new() { IsQueueRun = true, Items =
+            [Success("early", Four), Success("late", Four.AddMinutes(59)), Success("future", Four.AddHours(3))] }];
+        IReadOnlySet<string> Done(DateTime slot) => GroupSchedulePlanner.SuccessfulProjects(history, now, state,
+            id => id == "late" ? 5 : 4, new DateTimeOffset(slot));
+        var batch = GroupSchedulePlanner.FindDue(state.Scheduling, now.LocalDateTime)!;
+        var decisions = batch.Decide(ScheduledAvailability.Ready, Done, _ => true);
+        Assert.Equal([ScheduleDecision.SucceededToday, ScheduleDecision.Requested], decisions.Select(d => d.Decision));
+        Assert.Equal("late", Assert.Single(Assert.Single(decisions[1].Flows).Projects).Id);
+        Assert.DoesNotContain("future", Done(Four));
+        Assert.Contains("late", Done(Four)); // also check the day before the 05:00 reset
+        var prior = CatchUpMorning();
+        prior.Groups[0].Times[0].Time = "04:30";
+        var earlier = GroupSchedulePlanner.FindDue(prior, now.LocalDateTime)!;
+        var today = GroupSchedulePlanner.SuccessfulProjects(history, now, state, id => id == "late" ? 5 : 4);
+        var priorDecisions = earlier.Decide(ScheduledAvailability.Ready, Done, _ => true, today.Contains);
+        Assert.Equal([ScheduleDecision.SucceededToday, ScheduleDecision.SucceededForPlan],
+            priorDecisions.Select(d => d.Decision));
+        state.ClearedProgressAt = Four.AddHours(1);
+        state.ClearedSuccessfulProjects = ["late"];
+        decisions = batch.Decide(ScheduledAvailability.Ready, Done, id => id != "early");
+        Assert.Equal([ScheduleDecision.NoProjects, ScheduleDecision.SucceededToday], decisions.Select(d => d.Decision));
+        state.Scheduling.Groups[0].SkipCompleted = false;
+        Assert.Equal(ScheduleDecision.Requested, batch.Decide(ScheduledAvailability.Ready, Done, _ => true)[1].Decision);
+    }
+
     [Fact]
     public async Task MissingProjectAtSelectionOrAtDispatchCannotCancelNeighbors()
     {

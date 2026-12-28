@@ -205,7 +205,9 @@ public static class CustomScriptService
             GameWindow = game.IsEmpty ? null : game,
             OutputEncoding = !string.IsNullOrWhiteSpace(definition.OutputEncoding)
                 ? definition.OutputEncoding.Trim()
-                : string.Equals(extension, ".py", StringComparison.OrdinalIgnoreCase) ? "utf-8" : null,
+                : string.Equals(extension, ".py", StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(Path.GetFileName(scriptPath), "MaaNikki.exe", StringComparison.OrdinalIgnoreCase)
+                    ? "utf-8" : null,
             SupportsDesktop = true,
             SupportsEmulator = true,
             SupportsChildSession = true,

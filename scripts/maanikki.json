@@ -1,0 +1,51 @@
+{
+  "id": "maanikki",
+  "name": "MaaNikki（无限暖暖）",
+  "description": "《无限暖暖》PC 端助手，支持日常任务、幻境挑战和祝福闪光收集。请先在 MaaNikki 中配置任务，再从管家选择实例运行。",
+  "nameI18n": {
+    "en": "MaaNikki (Infinity Nikki)",
+    "zh-Hant": "MaaNikki（無限暖暖）"
+  },
+  "descriptionI18n": {
+    "en": "PC assistant for Infinity Nikki. Supports daily tasks and Realm Challenges. Configure tasks in MaaNikki, then select an instance in OK-Manager.",
+    "zh-Hant": "《無限暖暖》PC 端助手，支援日常任務、幻境挑戰和祝福閃光收集。請先在 MaaNikki 中設定任務，再從管家選擇執行個體。"
+  },
+  "category": "游戏自动化",
+  "icon": "icons/maanikki.png",
+  "homepageUrl": "https://github.com/architect9331/MaaNikki",
+  "officialWebsiteUrl": "https://maanikki.cn/",
+  "sources": [
+    {
+      "type": "MirrorChyan",
+      "resourceId": "MaaNikki",
+      "channel": "stable",
+      "os": "win",
+      "arch": "x86_64",
+      "packageExtension": ".zip",
+      "installerType": "Archive",
+      "stripTopLevelDirectory": true
+    },
+    {
+      "type": "GitHubRelease",
+      "repo": "architect9331/MaaNikki",
+      "assetPattern": "MaaNikki-v*-win-x86_64.zip",
+      "includePrereleases": true,
+      "assetReleaseLookback": 5,
+      "installerType": "Archive",
+      "stripTopLevelDirectory": true
+    }
+  ],
+  "installDirectory": "installed/maanikki",
+  "executable": "MaaNikki.exe",
+  "arguments": "",
+  "queueArguments": "--autostart --quit-after-run",
+  "queueFailurePattern": "任务启动失败|任務啟動失敗|Failed to start tasks|预任务执行失败|本轮队列(?:中止|失败)",
+  "workingDirectory": "",
+  "outputEncoding": "utf-8",
+  "gameWindow": {
+    "process": "X6Game-Win64-Shipping.exe"
+  },
+  "requiresAdmin": true,
+  "supportsChildSession": true,
+  "defaultSessionMode": "MainDesktop"
+}

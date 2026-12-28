@@ -392,6 +392,18 @@ public sealed class CustomScriptTests : IDisposable
     }
 
     [Fact]
+    public void MaaNikki_DefaultsToUtf8AndHonorsManualEncoding()
+    {
+        var definition = new CustomProjectDefinition
+        {
+            Id = "custom-nikki", Name = "Nikki", ScriptPath = WriteFile("MaaNikki.exe")
+        };
+        Assert.Equal("utf-8", CustomScriptService.CreateManifest(definition).OutputEncoding);
+        definition.OutputEncoding = "ansi";
+        Assert.Equal("ansi", CustomScriptService.CreateManifest(definition).OutputEncoding);
+    }
+
+    [Fact]
     public void OutputEncoding_IsValidated_AndPassedToManifest()
     {
         var exe = WriteFile("tool.exe", "");

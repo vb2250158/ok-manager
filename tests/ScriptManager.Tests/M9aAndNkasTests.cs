@@ -378,6 +378,7 @@ public sealed class M9aAndNkasTests : IDisposable
     [InlineData("maafgo")]
     [InlineData("m9a")]
     [InlineData("maapetit")]
+    [InlineData("maanikki")]
     [InlineData("mra")]
     [InlineData("maa-auto-naruto")]
     public void MxuManifests_FailOnMxuStartFailure(string id)

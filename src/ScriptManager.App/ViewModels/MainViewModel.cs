@@ -56,6 +56,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private DateOnly _lastLogicalDate;
     private bool _allowOnStartAutoRun = true;
     private bool _isAutoRunCheckActive;
+    /// <summary>Set while started plans still prepare and cannot take in further ones.</summary>
+    private object? _startingPlans;
     private KeepAwakeHold? _queueKeepAwake;
     private KeepAwakeHold? _preRunKeepAwake;
     private readonly ScheduledQueueHandoff _scheduleHandoff;
@@ -290,6 +292,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 AppState.LastExitedAfterQueueLogicalDate = null;
                 _ = StateStore.SaveAsync(AppState);
             }
+            if (GroupSchedulePlanner.InitializeCatchUp(AppState.Scheduling, DateTime.Now))
+                _ = StateStore.SaveAsync(AppState);
             ApplyManifestsOnce(manifestResult);
 
             _logHub.LogInfo(
@@ -1796,17 +1800,24 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     }
                 }
 
+                void Enqueue(IReadOnlyList<PlanFlow> incoming, DateTime? slot)
+                {
+                    foreach (var group in incoming.GroupBy(flow => flow.ScheduledSlot ?? slot))
+                        active.Add(RunBatchAsync(group.ToList(), group.Key));
+                }
+
                 // Keep the queue and its cancellation token alive until all overlapping slots finish.
                 // Manual plans keep their own queue and power policy.
+                _startingPlans = null;
                 _appendPlans = scheduledSlot is null ? null : (incoming, slot, label) =>
                 {
-                    scheduledSlot = slot;
+                    if (slot > scheduledSlot) scheduledSlot = slot;
                     QueueVm.ScheduledRunLabel = label;
-                    active.Add(RunBatchAsync(incoming, slot));
+                    Enqueue(incoming, slot);
                 };
                 try
                 {
-                    active.Add(RunBatchAsync(flows!, scheduledSlot));
+                    Enqueue(flows!, scheduledSlot);
                     while (active.Count != 0)
                     {
                         var done = await Task.WhenAny(active);
@@ -2717,10 +2728,13 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         var plan = ++_planGeneration;
         QueueVm.ScheduledRunLabel = label;
+        var starting = new object();
+        if (slot.HasValue) _startingPlans = starting;
         try { await RunQueueAsync(slot.HasValue, flows: flows, scheduledSlot: slot); }
         catch (Exception ex) { _logHub.LogError("system", ex.Message, Loc.Get("Sched_Title")); }
         finally
         {
+            if (_startingPlans == starting) _startingPlans = null;
             // History saving may have yielded to the next plan. Never clear its live results.
             if (plan == _planGeneration && !QueueVm.IsQueueRunning) QueueVm.ScheduledRunLabel = null;
         }
@@ -2814,35 +2828,40 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 ReleasePreRunKeepAwake();
 
             var batch = GroupSchedulePlanner.FindDue(s, now);
-            if (batch is null) return Task.CompletedTask;
-            var dueText = $"{batch.Names} · {batch.Slot:MM-dd HH:mm}";
-            var day = DailyResetSchedule.GetLogicalDate(timestamp, AppState.DailyResetHour);
-            var completed = CompletedProjects(timestamp);
+            // An automatic queue can take more plans once preparation ends. Always consume a stop.
+            var stopping = stopped || QueueVm.IsStopping;
+            if (batch is null || (_startingPlans is not null && !stopping)) return Task.CompletedTask;
             var known = ScriptsVm.Scripts.Select(x => x.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var flows = batch.BuildFlows(completed.Contains, known.Contains);
-            // A removed project with an old success is unavailable, not a new daily success.
-            var skippedCompleted = flows.Count == 0 && batch.BuildFlows(_ => false, known.Contains).Count > 0;
             var availability = batch.Availability(now,
-                stopped || QueueVm.IsStopping || QueueVm.IsSingleRunActive || (_appendPlans is null && QueueVm.IsQueueRunning),
+                stopping || QueueVm.IsSingleRunActive || (_appendPlans is null && QueueVm.IsQueueRunning),
                 _appendPlans is null ? ScriptsVm.Scripts.Select(x => x.RunState) : []);
-            if (flows.Count > 0 && availability == ScheduledAvailability.CheckingUpdate) return Task.CompletedTask;
-            batch.MarkFired();
-            if (flows.Count == 0 || availability == ScheduledAvailability.Busy)
-            {
-                var decision = flows.Count > 0 ? ScheduleDecision.Busy :
-                    skippedCompleted ? ScheduleDecision.SucceededToday : ScheduleDecision.NoProjects;
-                _runHistoryStore.ObserveSchedule(AppState, (batch.Slot, decision));
-                _logHub.LogScheduleDecision(batch.Slot, decision);
-                return SaveScheduleAsync();
-            }
+            HashSet<string>? today = null;
+            IReadOnlySet<string> CompletedAt(DateTime slot) => slot.AddMinutes(1) > now
+                ? today ??= CompletedProjects(timestamp)
+                : GroupSchedulePlanner.SuccessfulProjects(_history.Concat(_pendingQueueHistory), timestamp,
+                    AppState, ProjectResetHour, new DateTimeOffset(slot));
+            var decisions = batch.Decide(availability, CompletedAt, known.Contains,
+                id => (today ??= CompletedProjects(timestamp)).Contains(id));
+            if (decisions.Count == 0) return Task.CompletedTask;
 
+            batch.MarkFired();
+            foreach (var decision in decisions)
+            {
+                _runHistoryStore.ObserveSchedule(AppState, (decision.Slot, decision.Decision));
+                _logHub.LogScheduleDecision(decision.Slot, decision.Decision, decision.Slot.AddMinutes(1) <= now);
+            }
+            var requested = decisions.Where(d => d.Decision == ScheduleDecision.Requested).ToList();
+            if (requested.Count == 0) return SaveScheduleAsync();
+
+            var day = DailyResetSchedule.GetLogicalDate(timestamp, AppState.DailyResetHour);
             AppState.LastAutoQueueRunLogicalDate = QueueAutoRunScheduler.FormatLogicalDate(day);
             var save = SaveScheduleAsync();
-            _logHub.LogScheduleDecision(batch.Slot, ScheduleDecision.Requested);
             ReleasePreRunKeepAwake();
-            _runHistoryStore.ObserveSchedule(AppState, (batch.Slot, ScheduleDecision.Requested));
-            if (_appendPlans is { } append) append(flows, batch.Slot, dueText);
-            else _ = StartPlansAsync(flows, batch.Slot, dueText);
+            var flows = requested.SelectMany(d => d.Flows).ToList();
+            var latest = requested[^1].Slot;
+            var dueText = string.Join(" / ", requested.Select(d => d.Label));
+            if (_appendPlans is { } append) append(flows, latest, dueText);
+            else _ = StartPlansAsync(flows, latest, dueText);
             return save;
         }
         catch (Exception ex)

@@ -60,6 +60,9 @@ public static class QueueAutoRunScheduler
         var exited = ShouldSkipAutoStart(state.LastCompletedQueueLogicalDate,
             state.LastExitedAfterQueueLogicalDate, now, state.DailyResetHour);
         var logicalDay = DailyResetSchedule.GetLogicalDate(now, state.DailyResetHour);
+        // A delayed wake is a valid launch only for a missed slot that can still be caught up.
+        if (GroupSchedulePlanner.FindDue(settings, local) is { IsCatchUp: true } due &&
+            (!exited || DateOnly.FromDateTime(due.Slot) > logicalDay)) return false;
         return !settings.ActiveTimes().Any(time =>
             ScheduledRunPlanner.Occurrences(time, minute.AddTicks(-1), through).Any(slot =>
                 ScheduledBatch.IsDue(time, slot) && (!exited || DateOnly.FromDateTime(slot) > logicalDay)));

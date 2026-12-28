@@ -26,7 +26,7 @@
 | 明日方舟：终末地 | [OK-EndField](https://github.com/AliceJump/ok-end-field) | 明日方舟：终末地 | [MaaEnd](https://maaend.com/) |
 | 异环 | [OK-NTE](https://github.com/BnanZ0/ok-nte) | 二重螺旋 | [OK-DNA](https://github.com/BnanZ0/ok-duet-night-abyss) |
 | 少女前线2：追放 | [OK-GF2](https://github.com/ok-oldking/ok-gf2) | 蓝色星原：旅谣 | [OK-AP](https://github.com/longer-sausage/ok-ap) |
-| 碧蓝航线 | [AzurPilot](https://github.com/wess09/AzurPilot) | | |
+| 碧蓝航线 | [AzurPilot](https://github.com/wess09/AzurPilot) | 无限暖暖 | [MaaNikki](https://maanikki.cn/) |
 | 棕色尘埃2 | [OK-BD2](https://github.com/GodRaymond233/ok-bd2) | 卡厄思梦境 | [OK-KES](https://github.com/baoxin1100/ok-kes) |
 | 星痕共鸣 | [OK-Star-Resonance](https://github.com/Sanheiii/ok-star-resonance) | 阴阳师 | [OK-Onmyoji](https://github.com/YunLiuZ/ok-Onmyoji) |
 | 无限暖暖 | [奇想盒](https://nikkigallery.vip/whimbox/) | 战双帕弥什 | [MAA_Punish](https://github.com/overflow65537/MAA_Punish) |

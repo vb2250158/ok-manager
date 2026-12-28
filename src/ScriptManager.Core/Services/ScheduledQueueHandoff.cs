@@ -1,7 +1,8 @@
 namespace ScriptManager.Core.Services;
 
 /// <summary>On the UI dispatcher, defer polling after an automatic queue stops accepting
-/// overlapping plans. Never retain a batch to replay after its minute has passed.</summary>
+/// overlapping plans. Never retain a batch: the next check decides whether a time that passed
+/// meanwhile is still due.</summary>
 public sealed class ScheduledQueueHandoff(Func<bool, Task> evaluate)
 {
     public bool IsClosing { get; private set; }

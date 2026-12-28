@@ -2,7 +2,7 @@ using ScriptManager.Core.Models;
 
 namespace ScriptManager.Core.Services;
 
-public enum ScheduleDecision { Busy, NoProjects, SucceededToday, Requested }
+public enum ScheduleDecision { Busy, NoProjects, SucceededToday, Requested, SucceededForPlan }
 
 public sealed partial class RunHistoryStoreService
 {

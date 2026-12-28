@@ -4,10 +4,17 @@ namespace ScriptManager.Core.Services;
 
 public enum ScheduledAvailability { Ready, CheckingUpdate, Busy }
 
-/// <summary>Plans triggered in the same local minute share a queue and cancellation token.</summary>
+public sealed record ScheduledDispatch(DateTime Slot, string Label, ScheduleDecision Decision,
+    IReadOnlyList<PlanFlow> Flows);
+
+/// <summary>
+/// Plans started together share a queue and cancellation token. <paramref name="Slot"/> is the latest of
+/// their times. Plans that catch up a missed time can each have an earlier one, see <see cref="SlotOf"/>.
+/// </summary>
 public sealed record ScheduledBatch(DateTime Slot, IReadOnlyList<ScheduleGroup> Groups)
 {
-    public string Names => string.Join(" · ", Groups.Select(g => g.Name).Distinct());
+    /// <summary>The planned time of each plan, where it can differ from <see cref="Slot"/>.</summary>
+    public IReadOnlyDictionary<ScheduleGroup, DateTime>? Slots { get; init; }
 
     public ScheduledAvailability Availability(DateTime now, bool queueBusy, IEnumerable<ScriptRunState> scripts)
     {
@@ -19,8 +26,9 @@ public sealed record ScheduledBatch(DateTime Slot, IReadOnlyList<ScheduleGroup> 
             else if (state is not (ScriptRunState.Idle or ScriptRunState.Error)) return ScheduledAvailability.Busy;
         }
         if (!checking) return ScheduledAvailability.Ready;
-        // Only a metadata check may yield to another poll in this same minute.
-        return now + GroupSchedulePlanner.PollInterval < Slot.AddMinutes(1)
+        // A catch-up has its first chance to poll in the current minute, not the missed one.
+        var minute = IsCatchUp ? now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMinute)) : Slot;
+        return now + GroupSchedulePlanner.PollInterval < minute.AddMinutes(1)
             ? ScheduledAvailability.CheckingUpdate : ScheduledAvailability.Busy;
     }
 
@@ -28,18 +36,79 @@ public sealed record ScheduledBatch(DateTime Slot, IReadOnlyList<ScheduleGroup> 
         time.ActiveTimeOfDay == slot.TimeOfDay && time.Days.Contains(slot.DayOfWeek) &&
         time.LastFiredSlot != ScheduledRunPlanner.FormatSlot(slot);
 
-    public IReadOnlyList<PlanFlow> BuildFlows(Func<string, bool> completedToday, Func<string, bool> available)
+    /// <summary>True when at least one plan starts later than its planned minute.</summary>
+    public bool IsCatchUp { get; init; }
+
+    public DateTime SlotOf(ScheduleGroup plan) =>
+        Slots is not null && Slots.TryGetValue(plan, out var slot) ? slot : Slot;
+
+    public string Names => string.Join(" · ", Groups.Select(g => g.Name).Distinct());
+
+    /// <summary>Plan names with their planned times, for the log and the queue bar.</summary>
+    public string Label => string.Join(" / ", Groups.GroupBy(SlotOf).OrderBy(g => g.Key)
+        .Select(g => $"{string.Join(" · ", g.Select(p => p.Name).Distinct())} · {g.Key:MM-dd HH:mm}"));
+
+    /// <summary>
+    /// Preserve each original time on the dispatch, even when several plans resume together.
+    /// An empty result leaves the batch unconsumed for the next update check.
+    /// </summary>
+    public IReadOnlyList<ScheduledDispatch> Decide(ScheduledAvailability availability,
+        Func<DateTime, IReadOnlySet<string>> successful, Func<string, bool> known,
+        Func<string, bool>? successfulToday = null)
+    {
+        var decisions = new List<ScheduledDispatch>();
+        foreach (var group in Groups.GroupBy(SlotOf).OrderBy(g => g.Key))
+        {
+            var due = new ScheduledBatch(group.Key, group.ToList()) { Slots = Slots };
+            var selected = due.BuildFlows(successful(due.Slot).Contains, known);
+            // A removed project with an old success is unavailable, not a new daily success.
+            if (selected.Count == 0)
+            {
+                var eligible = due.BuildFlows(_ => false, known);
+                var skipped = eligible.Count == 0 ? ScheduleDecision.NoProjects :
+                    successfulToday is not null && eligible.SelectMany(flow => flow.Projects).Any(p => !successfulToday(p.Id))
+                        ? ScheduleDecision.SucceededForPlan : ScheduleDecision.SucceededToday;
+                decisions.Add(new(due.Slot, due.Label, skipped, []));
+            }
+            else if (availability == ScheduledAvailability.CheckingUpdate) return [];
+            else if (availability == ScheduledAvailability.Busy)
+                decisions.Add(new(due.Slot, due.Label, ScheduleDecision.Busy, []));
+            else decisions.Add(new(due.Slot, due.Label, ScheduleDecision.Requested, selected));
+        }
+        return decisions;
+    }
+
+    /// <summary>
+    /// What counts as already done. A run caught up after the daily reset belongs to the day it runs on,
+    /// and also skips what succeeded on the day it was planned for, as it would have done on time.
+    /// </summary>
+    public Func<string, DateTime, bool> DoneBy(Func<DateOnly, IReadOnlySet<string>> successful, DateTimeOffset now, int resetHour)
+    {
+        DateOnly Day(DateTimeOffset time) => DailyResetSchedule.GetLogicalDate(time, resetHour);
+        var today = Day(now);
+        var done = Groups.Select(plan => Day(new DateTimeOffset(SlotOf(plan)))).Append(today).Distinct()
+            .ToDictionary(day => day, successful);
+        return (id, slot) => done[today].Contains(id) || done[Day(new DateTimeOffset(slot))].Contains(id);
+    }
+
+    public IReadOnlyList<PlanFlow> BuildFlows(Func<string, bool> completedToday, Func<string, bool> available) =>
+        BuildFlows((id, _) => completedToday(id), available);
+
+    /// <param name="completed">Whether a project already succeeded, given the planned time of its plan.</param>
+    public IReadOnlyList<PlanFlow> BuildFlows(Func<string, DateTime, bool> completed, Func<string, bool> available)
     {
         var flows = new List<PlanFlow>();
-        var claimed = new HashSet<PlannedProject>();
+        // Identical tasks merge only when they were planned for the same minute.
+        var claimed = new HashSet<(DateTime Slot, PlannedProject Task)>();
         // For identical timeline tasks, an unconditional run must win over a conditional one.
         foreach (var plan in Groups.OrderBy(g => g.SkipCompleted))
         {
+            var slot = SlotOf(plan);
             var rows = new List<IReadOnlyList<PlannedProject>>();
             IEnumerable<PlanTasks> steps = plan.Mode switch
             {
                 PlanMode.Sequence => plan.Steps,
-                PlanMode.Timeline => plan.ActiveTimes().Where(t => IsDue(t, Slot))
+                PlanMode.Timeline => plan.ActiveTimes().Where(t => IsDue(t, slot))
                     .Select(t => t.Tasks),
                 _ => plan.ProjectIds.Select(id => new PlanTasks { Projects = { [id] = null } })
             };
@@ -49,18 +118,19 @@ public sealed record ScheduledBatch(DateTime Slot, IReadOnlyList<ScheduleGroup> 
                 var row = new List<PlannedProject>();
                 foreach (var (id, option) in step.Projects)
                 {
-                    if (!available(id) || (plan.SkipCompleted && completedToday(id))) continue;
+                    if (!available(id) || (plan.SkipCompleted && completed(id, slot))) continue;
                     if (plan.Mode == PlanMode.Timeline)
                     {
                         var task = new PlannedProject(id, option);
-                        if (claimed.Add(task)) simultaneous.Add(task);
+                        if (claimed.Add((slot, task))) simultaneous.Add(task);
                     }
                     else row.Add(new(id, option));
                 }
                 if (row.Count > 0) rows.Add(row);
             }
             if (simultaneous.Count > 0) rows.Add(simultaneous);
-            if (rows.Count > 0) flows.Add(new(plan.Name, rows, plan.SkipCompleted));
+            if (rows.Count > 0) flows.Add(new(plan.Name, rows, plan.SkipCompleted)
+                { ScheduledSlot = Slots is null ? null : slot });
         }
         return flows;
     }
@@ -71,8 +141,12 @@ public sealed record ScheduledBatch(DateTime Slot, IReadOnlyList<ScheduleGroup> 
 
     public void MarkFired()
     {
-        foreach (var time in Groups.SelectMany(g => g.ActiveTimes()).Where(t => IsDue(t, Slot)))
-            time.LastFiredSlot = ScheduledRunPlanner.FormatSlot(Slot);
+        foreach (var plan in Groups)
+        {
+            var slot = SlotOf(plan);
+            foreach (var time in plan.ActiveTimes().Where(t => IsDue(t, slot)))
+                time.LastFiredSlot = ScheduledRunPlanner.FormatSlot(slot);
+        }
     }
 }
 
@@ -80,12 +154,55 @@ public static class GroupSchedulePlanner
 {
     public static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(15);
 
+    /// <summary>On the first start with catching up, settle all earlier times. True when state changed.</summary>
+    public static bool InitializeCatchUp(SchedulingSettings settings, DateTime now)
+    {
+        if (ScheduledRunPlanner.TryParseSlot(settings.CatchUpSince) is not null) return false;
+        settings.CatchUpSince = ScheduledRunPlanner.FormatSlot(now);
+        return true;
+    }
+
+    /// <summary>
+    /// The plans due in the current minute, together with those whose latest time was missed (after launch
+    /// or resume) by no more than <see cref="SchedulingSettings.CatchUpLimit"/>.
+    /// </summary>
     public static ScheduledBatch? FindDue(SchedulingSettings settings, DateTime now)
     {
-        // Ticks may arrive seconds late. Never replay an earlier minute after launch or resume.
-        var slot = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, now.Kind);
-        var due = settings.Groups.Where(plan => plan.ActiveTimes().Any(t => ScheduledBatch.IsDue(t, slot))).ToList();
-        return due.Count == 0 ? null : new ScheduledBatch(slot, due);
+        // Ticks may arrive seconds late, so everything compares whole minutes.
+        var minute = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, now.Kind);
+        var due = new Dictionary<ScheduleGroup, DateTime>();
+        foreach (var plan in settings.Groups)
+        {
+            var isDueNow = plan.ActiveTimes().Any(t => ScheduledBatch.IsDue(t, minute));
+            if (isDueNow) due[plan] = minute;
+            else if (FindMissed(settings, plan, minute) is { } missed) due[plan] = missed;
+        }
+        return due.Count == 0 ? null : new ScheduledBatch(due.Values.Max(), due.Keys.ToList())
+        {
+            Slots = due,
+            IsCatchUp = due.Values.Any(slot => slot < minute)
+        };
+    }
+
+    /// <summary>
+    /// The latest missed time of a plan. Times up to its last start or edit are settled: a later start
+    /// replaces all earlier missed ones, and a time set to a past minute was never due.
+    /// </summary>
+    private static DateTime? FindMissed(SchedulingSettings settings, ScheduleGroup plan, DateTime minute)
+    {
+        if (!settings.CatchUpMissed || ScheduledRunPlanner.TryParseSlot(settings.CatchUpSince) is not { } settled)
+            return null;
+        foreach (var time in plan.Times)
+        {
+            // Ignore a mark from the future, left behind by a clock that was set wrong.
+            if (ScheduledRunPlanner.TryParseSlot(time.LastFiredSlot) is { } fired && fired > settled && fired <= minute)
+                settled = fired;
+        }
+
+        var earliest = minute - settings.CatchUpLimit;
+        var from = settled >= earliest ? settled : earliest.AddTicks(-1);
+        return plan.ActiveTimes().SelectMany(t => ScheduledRunPlanner.Occurrences(t, from, minute))
+            .Select(slot => (DateTime?)slot).Max();
     }
 
     public static bool IsFinalSlot(SchedulingSettings settings, DateTime slot) =>
@@ -118,7 +235,11 @@ public static class GroupSchedulePlanner
 
     /// <summary>Native once-per-day plans count full queue successes, independently of reward evidence.</summary>
     public static HashSet<string> SuccessfulProjects(IEnumerable<RunHistoryEntry> history, DateTimeOffset now,
-        AppState state, Func<string, int> resetHourFor)
+        AppState state, Func<string, int> resetHourFor) =>
+        SuccessfulProjects(history, now, state, resetHourFor, null);
+
+    public static HashSet<string> SuccessfulProjects(IEnumerable<RunHistoryEntry> history, DateTimeOffset now,
+        AppState state, Func<string, int> resetHourFor, DateTimeOffset? planned)
     {
         var completed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var hours = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -126,7 +247,9 @@ public static class GroupSchedulePlanner
         {
             if (start == default || start > now || string.IsNullOrWhiteSpace(id) || completed.Contains(id)) return;
             if (!hours.TryGetValue(id, out var hour)) hours[id] = hour = resetHourFor(id);
-            if (DailyResetSchedule.GetLogicalDate(start, hour) == DailyResetSchedule.GetLogicalDate(now, hour))
+            var day = DailyResetSchedule.GetLogicalDate(start, hour);
+            if (day == DailyResetSchedule.GetLogicalDate(now, hour) ||
+                planned is { } slot && day == DailyResetSchedule.GetLogicalDate(slot, hour))
                 completed.Add(id);
         }
 

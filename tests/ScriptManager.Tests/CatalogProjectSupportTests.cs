@@ -173,10 +173,90 @@ public sealed class CatalogProjectSupportTests : IDisposable
     }
 
     [Fact]
+    public void MaaNikki_DownloadsWinX64Archive_AndSupportsAutoStartAndChildSession()
+    {
+        var nikki = LoadCatalog().Single(m => m.Id == "maanikki");
+
+        var sources = nikki.GetDownloadSources();
+        Assert.Equal(new[] { DownloadSourceType.MirrorChyan, DownloadSourceType.GitHubRelease }, sources.Select(s => s.Type));
+        Assert.Equal("MaaNikki", sources[0].ResourceId);
+        Assert.Equal("win", sources[0].Os);
+        Assert.Equal("x86_64", sources[0].Arch);
+        Assert.Equal("architect9331/MaaNikki", sources[1].Repo);
+        Assert.True(sources[1].IncludePrereleases);
+
+        var assets = new List<GitHubReleaseService.GitHubAssetDto>
+        {
+            new() { Name = "MaaNikki-v0.10.0-from-v0.9.56.patch.zip" },
+            new() { Name = "MaaNikki-v0.10.0-source.zip" },
+            new() { Name = "MaaNikki-v0.10.0-macos-arm64.zip" },
+            new() { Name = "MaaNikki-v0.10.0-win-x86_64-setup.exe" },
+            new() { Name = "MaaNikki-v0.10.0-win-x86_64.zip" }
+        };
+        Assert.Equal("MaaNikki-v0.10.0-win-x86_64.zip", GitHubReleaseService.SelectBestAsset(assets, sources[1].AssetPattern)!.Name);
+
+        Assert.Equal("MaaNikki.exe", nikki.Executable);
+        Assert.Equal(string.Empty, nikki.Arguments);
+        Assert.Equal("utf-8", nikki.OutputEncoding);
+        var queued = ManifestService.CreateQueueRunManifest(nikki);
+        Assert.Equal("MaaNikki.exe", queued.Executable);
+        Assert.Equal("utf-8", queued.OutputEncoding);
+        Assert.Matches(queued.FailureLogPattern!, "预任务执行失败");
+        Assert.DoesNotMatch(queued.FailureLogPattern!, "本轮队列结束：完成 14 项（含跳过 9 项）");
+        Assert.Equal("--autostart --quit-after-run", queued.Arguments);
+        Assert.Equal("X6Game-Win64-Shipping.exe", nikki.GameWindow?.Process);
+        Assert.True(nikki.RequiresAdmin);
+        Assert.True(nikki.SupportsChildSession);
+        Assert.Equal(ExecutionSessionMode.MainDesktop, nikki.DefaultSessionMode);
+        Assert.True(File.Exists(Path.Combine(_repoRoot, "scripts", nikki.Icon!)));
+    }
+
+    [Fact]
+    public async Task MaaNikki_AutoUpdateReadsInterfaceVersionAndPreservesExistingMxuSettings()
+    {
+        var manifest = LoadCatalog().Single(m => m.Id == "maanikki");
+        manifest.Source = manifest.GetDownloadSources().Single(s => s.Type == DownloadSourceType.GitHubRelease);
+        Assert.True(manifest.Source.AssetReleaseLookback > 0);
+        var dir = _paths.ResolveInstallDirectory(manifest);
+        Directory.CreateDirectory(Path.Combine(dir, "config"));
+        var config = Path.Combine(dir, "config", "mxu-MaaNikki.json");
+        const string saved = """{"instances":[{"name":"Daily"}]}""";
+        File.WriteAllText(config, saved);
+        File.WriteAllText(_paths.ResolveExecutablePath(manifest), "previous");
+        File.WriteAllText(Path.Combine(dir, "interface.json"), """{"name":"MaaNikki","version":"0.9.56"}""");
+
+        var state = new InstalledScriptState
+        {
+            AutoUpdateBeforeQueue = true,
+            InstalledVersion = ReleaseResolverService.TryReadInstallFileVersion(dir)
+        };
+        Assert.Equal("0.9.56", state.InstalledVersion);
+        var card = new ScriptManager.App.ViewModels.ScriptItemViewModel(manifest, state, _paths)
+        {
+            LatestRelease = new ReleaseInfo { TagName = "v0.10.0", Version = "0.10.0" }
+        };
+        Assert.True(card.IsInstalled && card.CanDownload && card.AutoUpdateBeforeQueue && card.HasUpdate);
+
+        var payload = Directory.CreateDirectory(Path.Combine(_tempRoot, "payload")).FullName;
+        File.WriteAllText(Path.Combine(payload, "interface.json"), """{"name":"MaaNikki","version":"0.10.0"}""");
+        File.WriteAllText(Path.Combine(payload, "MaaNikki.exe"), "updated");
+        var zip = Path.Combine(_tempRoot, "MaaNikki-v0.10.0-win-x86_64.zip");
+        System.IO.Compression.ZipFile.CreateFromDirectory(payload, zip);
+        using var logs = new LogHubService(_paths);
+        using var installer = new InstallerService(_paths, logs);
+        await installer.InstallLocalPackageAsync(manifest, zip, dir);
+        card.InstalledVersion = ReleaseResolverService.TryReadInstallFileVersion(dir);
+        Assert.Equal("0.10.0", card.InstalledVersion);
+        Assert.False(card.HasUpdate);
+        Assert.Equal("updated", File.ReadAllText(_paths.ResolveExecutablePath(manifest)));
+        Assert.Equal(saved, File.ReadAllText(config));
+    }
+
+    [Fact]
     public void MxuProjects_CanRunASavedInstance()
     {
         var catalog = LoadCatalog();
-        foreach (var id in new[] { "maafgo", "maaend", "m9a", "maapetit", "mra", "maa-auto-naruto" })
+        foreach (var id in new[] { "maafgo", "maaend", "m9a", "maapetit", "maanikki", "mra", "maa-auto-naruto" })
             Assert.True(MaaInstanceService.SupportsInstances(catalog.Single(m => m.Id == id)), id);
     }
 

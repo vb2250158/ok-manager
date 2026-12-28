@@ -129,6 +129,26 @@ public sealed class SchedulingSettings
         LastFiredSlot = null;
     }
 
+    public const int DefaultCatchUpHours = 12;
+    public const int MaxCatchUpHours = 24;
+
+    /// <summary>Start a run missed while the app was closed or the PC was off or asleep.</summary>
+    public bool CatchUpMissed { get; set; } = true;
+
+    /// <summary>How many hours after its time a missed run may still start.</summary>
+    public int CatchUpHours { get; set; } = DefaultCatchUpHours;
+
+    /// <summary>
+    /// Times up to this local minute are never caught up. Set on the first start with this feature and
+    /// whenever its settings change. Null means that nothing may be caught up yet.
+    /// </summary>
+    public string? CatchUpSince { get; set; }
+
+    [JsonIgnore]
+    public TimeSpan CatchUpLimit => CatchUpMissed
+        ? TimeSpan.FromHours(Math.Clamp(CatchUpHours, 1, MaxCatchUpHours))
+        : TimeSpan.Zero;
+
     // Legacy flat schedule, migrated with its queue membership when the app loads.
     public List<ScheduledRunTime> Times { get; set; } = new();
 
@@ -173,6 +193,9 @@ public sealed class SchedulingSettings
     {
         Groups = Groups?.Select(g => g.Clone()).ToList() ?? [],
         Times = Times?.Select(t => t.Clone()).ToList() ?? new(),
+        CatchUpMissed = CatchUpMissed,
+        CatchUpHours = CatchUpHours,
+        CatchUpSince = CatchUpSince,
         RemoveSuccessfulQueueEntries = RemoveSuccessfulQueueEntries,
         ParallelExecution = ParallelExecution,
         ParallelEnvironments = ParallelEnvironments,
