@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using ScriptManager.Core.Localization;
+using ScriptManager.Core.Models;
 using ScriptManager.Core.Services;
 using static ScriptManager.Core.Services.OfficialLauncher;
 
@@ -14,6 +16,203 @@ public sealed class OfficialLauncherSilverTests
         var profile = new OfficialLauncherProfile(Path.GetFullPath("fixture/Launcher.exe"),
             Path.GetFullPath("fixture/SilverPalaceClient-Win64-Shipping.exe"), ui);
         return new(profile, new(12, 34, 56, ui), 2520, 1354, 258, 42);
+    }
+
+    [Fact]
+    public void LauncherCleanupRequiresBothSwitchesAndSurvivesTheRealSessionBinding()
+    {
+        var temp = Directory.CreateTempSubdirectory("silver-binding-");
+        try
+        {
+            var root = temp.FullName;
+            var bindings = Directory.CreateDirectory(Path.Combine(root, "custom", "official-launchers")).FullName;
+            var attach = Directory.CreateDirectory(Path.Combine(root, "custom", "attach-only")).FullName;
+            File.WriteAllText(Path.Combine(attach, "ok-spa.py"), "");
+            var manifest = new ScriptManifest
+            {
+                Id = "ok-spa", IsOkScript = true, Executable = "python.exe",
+                Source = new() { Type = DownloadSourceType.GitCheckout }
+            }.ForOfficialClient();
+            var profile = Trace().Profile with { CloseStartedClient = true };
+            var options = AgentMessage.JsonOptions;
+            var legacy = JsonSerializer.Serialize(new
+            {
+                profile.LauncherPath, profile.ClientPath, profile.UiLauncherPath, profile.CloseStartedClient
+            }, options);
+            foreach (var json in new[] { legacy, JsonSerializer.Serialize(profile with { CloseOwnedLauncher = true }, options) })
+            {
+                File.WriteAllText(Path.Combine(bindings, "ok-spa.json"), json);
+                var launch = new AppPaths(root).ResolveSessionLaunch(manifest, "-t 1");
+                Assert.Null(launch.Error);
+                var binding = Assert.IsType<OfficialLauncherProfile>(launch.OfficialLauncher);
+                Assert.Equal(json != legacy, SilverSession.Enabled(manifest.Id, binding, mainDesktop: true));
+                Assert.False(SilverSession.Enabled("ok-ap", binding, mainDesktop: true));
+                Assert.False(SilverSession.Enabled(manifest.Id, binding with { CloseStartedClient = false }, mainDesktop: true));
+                var line = new AgentMessage { ScriptId = manifest.Id, OfficialLauncher = binding }.SerializeLine();
+                var remote = Assert.IsType<OfficialLauncherProfile>(AgentMessage.DeserializeLine(line)?.OfficialLauncher);
+                Assert.Equal(binding, remote);
+                Assert.False(SilverSession.Enabled(manifest.Id, remote, mainDesktop: false));
+            }
+        }
+        finally { temp.Delete(true); }
+    }
+
+    [Fact]
+    public void AnotherRunCanRecognizeADelayedExitWithoutLockingOutAnUnrelatedTrayLauncher()
+    {
+        var b = Trace();
+        var sent = new SilverExit(b.Window, 1000);
+        var next = new SilverProgress { Closing = sent.ForRun(b.Profile, 56_000) };
+        var closing = Assert.IsType<Observation>(next.AwaitClose(host => host != b.Window));
+        Assert.Equal(Step.Wait, closing.Step);
+        Assert.Null(closing.Invoke);
+        next.Observed(closing);
+        Assert.Contains("仍在退出", next.Timeout(0, AppLanguage.ZhHans));
+        Assert.Null(next.AwaitClose(host => host == b.Window));
+        Assert.Null(sent.ForRun(b.Profile, 91_000));
+        Assert.Null(sent.ForRun(b.Profile with { UiLauncherPath = "different" }, 2_000));
+        Assert.Null(new SilverProgress().AwaitClose(_ => false));
+    }
+
+    [Theory]
+    [InlineData("暂停下载", false)]
+    [InlineData("更新游戏", false)]
+    [InlineData("立即更新", false)]
+    [InlineData("", true)]
+    public void AnUpdateBesideStartAlsoForbidsReleasingTheLauncher(string label, bool progress) =>
+        Assert.True(SilverBusy(label, progress));
+
+    [Fact]
+    public async Task AWaitingLauncherNeverConsumesAnotherAttemptWithinTheOriginalDeadline()
+    {
+        var b = Trace();
+        var progress = new SilverProgress();
+        var ticks = 0;
+        using var stop = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WaitForClientAsync(() => SilverWaiting(b.Window),
+            _ => { if (++ticks == 180) stop.Cancel(); return Task.CompletedTask; }, _ => { }, stop.Token,
+            press: (_, _) => throw new InvalidOperationException("unexpected click"), silver: progress));
+        Assert.Equal(180, ticks);
+        Assert.Equal(SilverStage.Waiting, progress.Stage);
+    }
+
+    [Fact]
+    public async Task WaitingHostIsNeverRestartedWhenItOnlyHidesOrIsStillClosing()
+    {
+        var b = Trace();
+        var progress = new SilverProgress();
+        var wait = SilverWaiting(b.Window);
+        progress.Observed(wait);
+        Assert.Contains("等待中", progress.Timeout(0, AppLanguage.ZhHans));
+        Assert.Contains("未点击", progress.Timeout(0, AppLanguage.ZhHans));
+
+        int ticks = 0, opened = 0, clicked = 0, updated = 0;
+        var client = new Window(123, 456, 789, b.Profile.ClientPath);
+        var result = await WaitForClientAsync(() =>
+        {
+            if (ticks < 15) return wait;
+            // No visible window during a delayed exit. The original process stays alive for 55 s.
+            if (opened == 0)
+            {
+                var hold = progress.AwaitExit(ticks < 70, host => host == b.Window && ticks >= 71);
+                if (hold != null) return hold;
+                Assert.True(ticks >= 71);
+                return new(Step.Launch, () => opened++);
+            }
+            if (ticks == 72) return new(Step.Update, () => updated++);
+            if (ticks < 75) return new(Step.Wait) { SilverWait = SilverStage.Update };
+            if (clicked > 0) throw new InvalidOperationException("stale UIA provider");
+            return new(Step.Start, Silver: b with { Window = b.Window with { Created = 100 } });
+        }, _ => { Assert.True(++ticks < 80); return Task.CompletedTask; }, _ => { }, default,
+        press: (_, _) => { clicked++; return true; }, afterStart: () =>
+            WaitForSilverClient(ticks < 77 ? null : client), silver: progress);
+        Assert.Equal(client, result);
+        Assert.Equal((1, 1, 1, 78), (opened, updated, clicked, ticks));
+    }
+
+    [Theory]
+    [InlineData(12, 10, 15, 12, 14, true)]
+    [InlineData(0, 0, 0, 12, 14, false)]
+    [InlineData(12, 10, 15, 13, 14, false)]
+    [InlineData(12, 10, 15, 12, 9, false)]
+    [InlineData(12, 10, 15, 12, 16, false)]
+    public void OnlyANewDirectChildBornWhileOurRootWasAliveCanBeReleased(int root, long created,
+        long exited, int parent, long host, bool owned) =>
+        Assert.Equal(owned, SilverSession.IsChild(root, created, exited, parent, host));
+
+    [Theory]
+    [InlineData("SilverPalaceClient-Win64-Shipping.exe", false, true)]
+    [InlineData("SilverPalaceLauncherCN.exe", false, true)]
+    [InlineData("StarRail.exe", false, true)]
+    [InlineData("Update.exe", true, true)]
+    [InlineData("SilverPalaceMonitorCN.exe", true, false)]
+    [InlineData("viewer.exe", false, false)]
+    public void AnotherGameLauncherOrUpdateKeepsTheSessionOpen(string image, bool child, bool conflict) =>
+        Assert.Equal(conflict, SilverSession.ConflictingProcess(image, child));
+
+    [Theory]
+    [InlineData("ready", true)]
+    [InlineData("update", false)]
+    [InlineData("waiting", false)]
+    [InlineData("dialog", false)]
+    [InlineData("tray", false)]
+    [InlineData("changed", false)]
+    [InlineData("newInput", false)]
+    [InlineData("cancel", false)]
+    [InlineData("cancelAfterCheck", false)]
+    [InlineData("notOwned", false)]
+    public async Task ReleaseRequiresTwoStableReadyFramesAndOneFinalQuietCheck(string scenario, bool posted)
+    {
+        var b = Trace();
+        var session = new SilverSession(b.Profile, b.Window);
+        var reads = 0;
+        var requests = 0;
+        using var stop = new CancellationTokenSource();
+        Observation Inspect()
+        {
+            if (++reads == 1) return new(Step.Start, Silver: b);
+            if (scenario == "cancel") stop.Cancel();
+            return scenario switch
+            {
+                "update" => new(Step.Update, () => throw new InvalidOperationException("unwanted update")),
+                "waiting" => SilverWaiting(b.Window),
+                "dialog" => new(Step.Wait) { SilverWait = SilverStage.Dialog },
+                "tray" => new(Step.Wait),
+                "changed" => new(Step.Start, Silver: b with { X = b.X + 1 }),
+                "notOwned" => new(Step.Start, Silver: b with { Window = b.Window with { Created = 999 } }),
+                _ => new(Step.Start, Silver: b)
+            };
+        }
+        var result = await session.TryReleaseAsync(Inspect, _ => Task.CompletedTask,
+            () => { if (scenario == "cancelAfterCheck") stop.Cancel(); return scenario != "newInput"; },
+            () => { requests++; return true; }, stop.Token);
+        Assert.Equal(posted, result);
+        Assert.Equal(posted ? 1 : 0, requests);
+    }
+
+    [Fact]
+    public async Task AProviderReturningAfterTheDeadlineCannotSendALateClose()
+    {
+        var b = Trace();
+        var session = new SilverSession(b.Profile, b.Window);
+        using var stop = new CancellationTokenSource();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var returned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var gate = new ManualResetEventSlim();
+        var posts = 0;
+        var release = session.TryReleaseAsync(() =>
+        {
+            started.TrySetResult();
+            gate.Wait(TimeSpan.FromSeconds(3));
+            returned.TrySetResult();
+            return new(Step.Start, Silver: b);
+        }, _ => Task.CompletedTask, () => true, () => { posts++; return true; }, stop.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        stop.Cancel();
+        try { Assert.False(await release.WaitAsync(TimeSpan.FromSeconds(2))); }
+        finally { gate.Set(); }
+        await returned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, posts);
     }
 
     [Fact]

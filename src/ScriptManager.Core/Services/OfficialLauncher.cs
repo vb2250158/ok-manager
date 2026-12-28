@@ -13,7 +13,10 @@ public sealed record OfficialLauncherProfile(
     string? HelperPath = null, string[]? HelperArguments = null, string? HelperWorkingDirectory = null,
     bool CloseStartedClient = false, string? UiLauncherSha256 = null, string? StartupUpdateProbeSha256 = null,
     bool MatchHoyoButtonPair = false, string? WeGameEntrySha256 = null, bool HandoffForeground = false,
-    EndfieldPage? EndfieldPage = null, WeGameVisual? WeGameVisual = null);
+    EndfieldPage? EndfieldPage = null, WeGameVisual? WeGameVisual = null)
+{
+    public bool CloseOwnedLauncher { get; init; }
+}
 
 public static partial class OfficialLauncher
 {

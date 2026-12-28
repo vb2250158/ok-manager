@@ -24,8 +24,12 @@ public static partial class OfficialLauncher
         ProcessStartInfo helper, CancellationToken cancellationToken) =>
         PrepareHelperAsync(id, profile, helper, cancellationToken, null);
 
-    public static async Task<CloseRequest?> PrepareHelperAsync(string id, OfficialLauncherProfile? profile,
-        ProcessStartInfo helper, CancellationToken cancellationToken, Action<string>? report)
+    public static Task<CloseRequest?> PrepareHelperAsync(string id, OfficialLauncherProfile? profile,
+        ProcessStartInfo helper, CancellationToken cancellationToken, Action<string>? report) =>
+        PrepareHelperAsync(id, profile, helper, cancellationToken, report, mainDesktop: false);
+
+    internal static async Task<CloseRequest?> PrepareHelperAsync(string id, OfficialLauncherProfile? profile,
+        ProcessStartInfo helper, CancellationToken cancellationToken, Action<string>? report, bool mainDesktop)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IsClient(helper.FileName)) throw new InvalidOperationException("助手路径指向游戏本体。");
@@ -45,7 +49,13 @@ public static partial class OfficialLauncher
         var waitToken = startup?.Token ?? token;
         var reason = "等待官方启动器或游戏窗口";
         var startedHere = false;
-        var silver = id.Equals("ok-spa", StringComparison.OrdinalIgnoreCase) ? new SilverProgress() : null;
+        var isSilver = id.Equals("ok-spa", StringComparison.OrdinalIgnoreCase);
+        using var silverRoot = SilverSession.Enabled(id, profile, mainDesktop) ? new Process() : null;
+        var silver = isSilver ? new SilverProgress
+        {
+            Root = silverRoot,
+            Closing = Volatile.Read(ref _silverExit)?.ForRun(profile, Environment.TickCount64)
+        } : null;
         var endfield = profile.EndfieldPage == null ? null : new EndfieldRecovery(message =>
         {
             CheckLaunchDeadline(waitToken, deadline, Environment.TickCount64);
@@ -73,6 +83,7 @@ public static partial class OfficialLauncher
                 ct => Task.Delay(1000, ct), message => Volatile.Write(ref reason, message), waitToken,
                 () => Volatile.Write(ref startedHere, true), starting: host => origin = new(host, DateTime.UtcNow.ToFileTimeUtc()),
                 afterStart: shortcut != null ? () => shortcut.Describe(WaitForWeGameClient(profile, origin)) :
+                    isSilver ? () => WaitForSilverClient(FindBoundClient(profile, out _)) :
                     profile.EndfieldPage == null ? null : () => WaitForEndfield(profile),
                 afterLaunch: profile.WeGameVisual is { } page ? () => InspectWeGameVisual(profile, page, shortcut!, waitToken, deadline) : null,
                 silver: silver),
@@ -86,10 +97,10 @@ public static partial class OfficialLauncher
             endfield?.ClientReady();
             CheckLaunchDeadline(token, deadline, Environment.TickCount64);
             foreach (var (key, value) in ClientEnvironment(id, window)) helper.Environment[key] = value;
-            return startedHere && profile.CloseStartedClient && IsNewClient(id, origin, window)
-                ? new CloseRequest(window, SupportsFailureRelease(id) && HasLaunchOrigin(origin!, window),
-                    profile.WeGameVisual != null)
-                : null;
+            if (!startedHere || !profile.CloseStartedClient || !IsNewClient(id, origin, window)) return null;
+            var verified = SupportsFailureRelease(id) && HasLaunchOrigin(origin!, window);
+            return new CloseRequest(window, verified, profile.WeGameVisual != null,
+                verified ? SilverSession.Capture(silverRoot, profile, origin!.Host) : null);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -191,12 +202,15 @@ public static partial class OfficialLauncher
         if (running || client != null) endfield?.ClientSeen();
         if (client != null) return new(Step.Ready, Client: client, Reason: "复核游戏窗口");
         if (running) return new(Step.Wait, Reason: "等待已运行的游戏窗口就绪") { SilverWait = SilverStage.Existing };
+        if (silver?.AwaitClose(OriginalProcessExited) is { } closing) return closing;
         if (profile.WeGameEntrySha256 != null)
             return InspectWeGame(profile, token, deadline, shortcut);
         var launcher = FindWindow(profile.LauncherPath, null, out var rootRunning);
         var uiRunning = false;
         if (profile.UiLauncherPath is { } ui)
             launcher = FindWindow(ui, null, out uiRunning) ?? launcher;
+        if (launcher == null && silver?.AwaitExit(rootRunning || uiRunning, OriginalProcessExited) is { } pending)
+            return pending;
         if (endfield != null)
         {
             var hung = launcher != null && IsHungAppWindow(launcher.Handle);
@@ -236,6 +250,13 @@ public static partial class OfficialLauncher
         foreach (var argument in profile.Arguments ?? []) start.ArgumentList.Add(argument);
         void OpenRoot()
         {
+            if (silver?.Root is { } root && !rootRunning && !uiRunning)
+            {
+                root.StartInfo = start;
+                token.ThrowIfCancellationRequested();
+                if (!root.Start()) throw new InvalidOperationException("官方启动器未启动。");
+                return;
+            }
             using var process = Process.Start(start) ?? throw new InvalidOperationException("官方启动器未启动。");
         }
         if (profile.EndfieldPage is not { } target) return new(Step.Launch, OpenRoot);
@@ -324,7 +345,7 @@ public static partial class OfficialLauncher
                 "msedgewebview2.exe"), StringComparison.OrdinalIgnoreCase);
     }
 
-    private static Observation InspectControls(OfficialLauncherProfile profile, Window window)
+    private static Observation InspectControls(OfficialLauncherProfile profile, Window window, bool releaseOnly = false)
     {
         KuroPage? kuro = null;
         if (profile.UiLauncherPath is { } ui && Path.GetFileName(ui).Equals("launcher_main.exe", StringComparison.OrdinalIgnoreCase))
@@ -351,12 +372,14 @@ public static partial class OfficialLauncher
         var silver = Path.GetFileName(profile.ClientPath).Equals(Games["ok-spa"].Client, StringComparison.OrdinalIgnoreCase);
         SilverButton? silverButton = null;
         var silverUpdateVisible = false;
+        var silverWaiting = false;
         var nte = RequiresNtePair(profile) ? new List<AutomationElement>() : null;
         List<System.Windows.Rect>? nteExtras = null;
         var nteConflict = false;
-        foreach (AutomationElement element in root.FindAll(TreeScope.Descendants, Condition.TrueCondition))
+        var controls = releaseOnly ? SilverReleaseFrame(root) : root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+        foreach (AutomationElement element in controls)
         {
-            var control = element.Current;
+            var control = releaseOnly ? element.Cached : element.Current;
             if (nte != null)
             {
                 if (control.Name.Trim() == profile.StartButton) nte.Add(element);
@@ -370,6 +393,8 @@ public static partial class OfficialLauncher
             }
             if (control.IsOffscreen) continue;
             var name = control.Name.Trim();
+            if (releaseOnly && SilverBusy(name, control.ControlType == ControlType.ProgressBar))
+                return new(Step.Wait) { SilverWait = SilverStage.Update };
             if (control.IsPassword || name is "扫码登录" or "手机号登录" or "短信验证码" or "密码登录" or
                 "输入验证码" or "立即登录" or "重新登录")
                 login = true;
@@ -400,6 +425,9 @@ public static partial class OfficialLauncher
                 }
             }
             if (silver && name == profile.UpdateButton) silverUpdateVisible = true;
+            if (silver && name is "等待中" or "等待" && control.ProcessId == window.Pid && control.IsEnabled &&
+                control.ClassName == "qctrl_components::QctrlLabel" && root.Current.ClassName == "SilverPlaceLauncher")
+                silverWaiting = true;
             if (kuro != null && (control.ControlType != ControlType.Button ||
                 !kuro.Observe(name, control.ClassName, control.ProcessId,
                     control.IsEnabled && (name == profile.StartButton || name == profile.UpdateButton)))) continue;
@@ -437,6 +465,7 @@ public static partial class OfficialLauncher
         }
         if (kuro != null && !login && !kuro.Ready(GameGpuPreferenceService.QueryImagePath))
             return new(Step.Select, Reason: "等待库洛启动器选中鸣潮");
+        if (silverWaiting && !login && !silverUpdateVisible) return SilverWaiting(window);
         if (silverButton != null && !login)
             return silverUpdateVisible
                 ? new(Step.Wait, Reason: "等待白银之城启动器完成更新") { SilverWait = SilverStage.Update }
@@ -475,13 +504,16 @@ public static partial class OfficialLauncher
         private Window? _window;
         private readonly bool _verifiedOrigin;
         private readonly bool _weGameVisual;
+        private readonly SilverSession? _silver;
         private volatile ReleaseProof? _proof;
         private ReleaseProof? _accepted;
-        internal CloseRequest(Window window, bool verifiedOrigin = false, bool weGameVisual = false)
+        internal CloseRequest(Window window, bool verifiedOrigin = false, bool weGameVisual = false,
+            SilverSession? silver = null)
         {
             _window = window;
             _verifiedOrigin = verifiedOrigin;
             _weGameVisual = weGameVisual;
+            _silver = verifiedOrigin ? silver : null;
         }
         private volatile bool _idle;
         public bool Idle => _idle;
@@ -511,7 +543,9 @@ public static partial class OfficialLauncher
                 var current = FindWindow(expected.Image, null, out _);
                 return _weGameVisual ? ResolveWeGameClient(current) : current;
             }
-            return await CloseWindowAsync(expected, SameClient,
+            var exited = false;
+            var input = proof == null ? _silver?.Begin(expected) : null;
+            var message = await CloseWindowAsync(expected, SameClient,
                 () => IsWindowEnabled(expected.Handle) && GetLastActivePopup(expected.Handle) == expected.Handle &&
                     GetWindowThreadProcessId(expected.Handle, out var owner) != 0 && owner == expected.Pid &&
                     (!_weGameVisual || (GetForegroundWindow() == expected.Handle && InputTick() == last &&
@@ -522,7 +556,10 @@ public static partial class OfficialLauncher
                             GetForegroundWindow() == expected.Handle && !IsIconic(expected.Handle))) &&
                     !token.IsCancellationRequested &&
                     PostMessageW(expected.Handle, 0x0010 /* WM_CLOSE */, 0, 0),
-                ct => Task.Delay(200, ct), token, () => OriginalProcessExited(expected)).ConfigureAwait(false);
+                ct => Task.Delay(200, ct), token, () => exited = OriginalProcessExited(expected)).ConfigureAwait(false);
+            if (exited && input is { } stamp && _silver != null)
+                message += await _silver.FinishAsync(stamp, token).ConfigureAwait(false);
+            return message;
         }
     }
 

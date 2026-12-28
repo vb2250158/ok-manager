@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Windows.Automation;
 using ScriptManager.Core.Localization;
 
 namespace ScriptManager.Core.Services;
@@ -8,13 +9,32 @@ namespace ScriptManager.Core.Services;
 public static partial class OfficialLauncher
 {
     // The deadline can fire while UIA is blocked, or between mouse down and mouse up.
-    // Keep only the launcher's handle and the stage. Never log window text.
-    internal enum SilverStage { Inspecting, Button, Dialog, Update, Existing, Verifying, Idle, Pressing, Client }
+    // Never log window text.
+    internal enum SilverStage { Inspecting, Button, Waiting, Closing, Dialog, Update, Existing, Verifying, Idle, Pressing, Client }
+
+    // Remember only our own successful WM_CLOSE. A later normal tray launch must not be
+    // locked out by a launcher that chose to keep its process alive instead of exiting.
+    private static SilverExit? _silverExit;
+    internal sealed record SilverExit(Window Host, long Requested)
+    {
+        internal Window? ForRun(OfficialLauncherProfile profile, long now) =>
+            now - Requested is >= 0 and < 90_000 &&
+            Host.Image.Equals(profile.UiLauncherPath, StringComparison.OrdinalIgnoreCase) ? Host : null;
+    }
+
+    internal static Observation SilverWaiting(Window host) =>
+        new(Step.Wait, Reason: "等待白银之城启动器就绪", LauncherOwner: host) { SilverWait = SilverStage.Waiting };
+
+    internal static Observation WaitForSilverClient(Window? client) =>
+        new(client == null ? Step.Wait : Step.Ready, Client: client, Reason: Loc.Get("SP_Client"));
 
     internal sealed class SilverProgress
     {
         internal volatile nint Launcher;
         internal volatile SilverStage Stage;
+        internal Process? Root { get; init; }
+        internal Window? Closing { private get; init; }
+        private Window? _waiting;
 
         internal void Inspecting()
         {
@@ -22,13 +42,25 @@ public static partial class OfficialLauncher
             Stage = SilverStage.Inspecting;
         }
 
-        internal void Observed(Observation current) => Stage = current.Step switch
+        internal void Observed(Observation current)
         {
-            Step.Ready => SilverStage.Existing,
-            Step.Update => SilverStage.Update,
-            Step.Start => SilverStage.Verifying,
-            _ => current.SilverWait
-        };
+            Stage = current.Step switch
+            {
+                Step.Ready => SilverStage.Existing,
+                Step.Update => SilverStage.Update,
+                Step.Start => SilverStage.Verifying,
+                _ => current.SilverWait
+            };
+            if (Stage == SilverStage.Waiting) _waiting = current.LauncherOwner;
+        }
+
+        // WM_CLOSE can leave a live Qt process behind for a while. Hiding is not an exit.
+        internal Observation? AwaitExit(bool running, Func<Window, bool> exited) =>
+            _waiting is { } host && (running || !exited(host)) ? SilverWaiting(host) : null;
+
+        internal Observation? AwaitClose(Func<Window, bool> exited) =>
+            Closing is { } host && !exited(host)
+                ? new(Step.Wait, Reason: "等待上次启动器退出") { SilverWait = SilverStage.Closing } : null;
 
         internal string Timeout(nint foreground, AppLanguage language)
         {
@@ -38,6 +70,125 @@ public static partial class OfficialLauncher
                 foreground != 0 && foreground != launcher;
             return string.Format(Loc.Get("SP_TimeoutFmt", language), Loc.Get($"SP_{stage}", language),
                 different ? Loc.Get("SP_OtherWindow", language) : "");
+        }
+    }
+
+    // Use a separate property cache for each frame. One COM round trip per property
+    // across the entire Qt tree can consume the release budget before the second check.
+    private static AutomationElementCollection SilverReleaseFrame(AutomationElement root)
+    {
+        var cache = new CacheRequest();
+        foreach (var property in new[] { AutomationElement.NameProperty, AutomationElement.ControlTypeProperty,
+            AutomationElement.ClassNameProperty, AutomationElement.ProcessIdProperty, AutomationElement.IsEnabledProperty,
+            AutomationElement.IsOffscreenProperty, AutomationElement.IsPasswordProperty, AutomationElement.BoundingRectangleProperty })
+            cache.Add(property);
+        using (cache.Activate()) return root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+    }
+
+    internal static bool SilverBusy(string name, bool progress) => progress || name is
+        "更新" or "立即更新" or "开始更新" or "更新游戏" or "预下载" or "下载" or "暂停下载" or "继续下载" or
+        "恢复下载" or "正在下载" or "正在更新" or "暂停更新" or "继续更新" or "等待下载" or "检查更新中";
+
+    // Release only the launcher's own session. A reused window has no root handle here.
+    internal sealed record SilverSession(OfficialLauncherProfile Profile, Window Host)
+    {
+        internal static bool Enabled(string id, OfficialLauncherProfile profile, bool mainDesktop) =>
+            mainDesktop && id.Equals("ok-spa", StringComparison.OrdinalIgnoreCase) && profile.CloseStartedClient &&
+            profile.CloseOwnedLauncher;
+
+        internal static bool IsChild(int root, long created, long exited, int parent, long host) =>
+            root > 0 && parent == root && created > 0 && created <= host && host <= exited;
+
+        internal static SilverSession? Capture(Process? root, OfficialLauncherProfile profile, Window host)
+        {
+            if (root == null || root.StartInfo.FileName != profile.LauncherPath)
+                return null;
+            try
+            {
+                // The bootstrapper usually exits before the game opens. Its original handle
+                // still gives us the lifetime against which to check a potentially reused PID.
+                var parent = ProcessAncestry.SnapshotParentIds().GetValueOrDefault(host.Pid);
+                return IsChild(root.Id, root.StartTime.ToFileTimeUtc(),
+                    root.HasExited ? root.ExitTime.ToFileTimeUtc() : long.MaxValue, parent, host.Created)
+                    ? new(profile, host) : null;
+            }
+            catch (Exception) { return null; }
+        }
+
+        internal uint? Begin(Window client)
+        {
+            if (GetForegroundWindow() != client.Handle || IsIconic(client.Handle) ||
+                !VisualKeysReleased(GetAsyncKeyState, true)) return null;
+            try { return InputTick(); }
+            catch (InvalidOperationException) { return null; }
+        }
+
+        private bool Quiet(uint input)
+        {
+            var foreground = GetForegroundWindow();
+            return (foreground == Host.Handle || GetWindowThreadProcessId(foreground, out var pid) != 0 &&
+                pid == Environment.ProcessId) && IsOriginalOwner(Host) && IsWindowVisible(Host.Handle) &&
+                !IsIconic(Host.Handle) && IsWindowEnabled(Host.Handle) && GetLastActivePopup(Host.Handle) == Host.Handle &&
+                !IsHungAppWindow(Host.Handle) && VisualKeysReleased(GetAsyncKeyState, true) && InputTick() == input;
+        }
+
+        internal static bool ConflictingProcess(string image, bool child) =>
+            child && !image.Equals("SilverPalaceMonitorCN.exe", StringComparison.OrdinalIgnoreCase) ||
+            image.Equals("SilverPalaceLauncherCN.exe", StringComparison.OrdinalIgnoreCase) ||
+            image.Equals("Wuthering Waves.exe", StringComparison.OrdinalIgnoreCase) ||
+            Games.Values.Any(game => image.Equals(game.Client, StringComparison.OrdinalIgnoreCase));
+
+        private bool OtherActivity()
+        {
+            using var self = Process.GetCurrentProcess();
+            var parents = ProcessAncestry.SnapshotParentIds();
+            if (!parents.ContainsKey(Host.Pid)) return true;
+            var processes = Process.GetProcesses();
+            try
+            {
+                foreach (var process in processes)
+                {
+                    if (process.Id == Host.Pid) continue;
+                    var image = process.ProcessName + ".exe";
+                    var root = image.Equals("Launcher.exe", StringComparison.OrdinalIgnoreCase);
+                    if (!root && !ConflictingProcess(image, parents.GetValueOrDefault(process.Id) == Host.Pid)) continue;
+                    if (process.SessionId != self.SessionId) continue;
+                    if (!root || GameGpuPreferenceService.QueryImagePath(process.Id) is not { } path ||
+                        path.Equals(Profile.LauncherPath, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+                return false;
+            }
+            finally { foreach (var process in processes) process.Dispose(); }
+        }
+
+        internal async Task<string> FinishAsync(uint input, CancellationToken token)
+        {
+            // A late UIA read can only produce an observation, never a delayed close.
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(1000);
+            var sent = await TryReleaseAsync(() => Quiet(input) && !OtherActivity()
+                    ? InspectControls(Profile, Host, releaseOnly: true) : new(Step.Wait),
+                ct => Task.Delay(180, ct),
+                () => MatchesLauncherDigest(Host.Image, Profile.UiLauncherSha256) && !OtherActivity(),
+                () => Quiet(input) && !limit.IsCancellationRequested &&
+                    PostMessageW(Host.Handle, 0x0010 /* WM_CLOSE */, 0, 0), limit.Token).ConfigureAwait(false);
+            if (sent) Volatile.Write(ref _silverExit, new(Host, Environment.TickCount64));
+            return Loc.Get(sent ? "SP_CloseRequested" : "SP_Kept");
+        }
+
+        internal async Task<bool> TryReleaseAsync(Func<Observation> inspect, Func<CancellationToken, Task> delay,
+            Func<bool> quiet, Func<bool> request, CancellationToken token)
+        {
+            try
+            {
+                var first = await Task.Run(inspect, token).WaitAsync(token).ConfigureAwait(false);
+                if (first.Silver is not { } button || button.Window != Host || button.Profile != Profile) return false;
+                await delay(token).ConfigureAwait(false);
+                var ready = await Task.Run(() => inspect().Silver == button && !token.IsCancellationRequested && quiet(),
+                    token).WaitAsync(token).ConfigureAwait(false);
+                return ready && !token.IsCancellationRequested && request();
+            }
+            catch (Exception) { return false; }
         }
     }
 
