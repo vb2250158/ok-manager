@@ -47,14 +47,17 @@ public static class QueueAutoRunScheduler
     {
         if (state.QueueStartMode != QueueAutoRunMode.Scheduled) return true;
         var settings = state.Scheduling;
-        if (settings.Times.Count > 0)
-        {
-            // A wake can arrive before the editor has migrated an older flat schedule.
-            settings = settings.Clone();
-            settings.MigrateLegacyTimes(state.AddedProjectIds.Where(id =>
-                state.Scripts.GetValueOrDefault(id)?.QueueTask is not null), string.Empty);
-        }
         var local = now.LocalDateTime;
+        if (settings.Times.Count > 0 || (!settings.AdvancedMode && settings.SimpleTime is null))
+        {
+            // A wake can arrive before the editor has migrated the previous version.
+            // Project the same settings without changing state or reviving hidden plans.
+            settings = settings.Clone();
+            var queue = state.QueuedTasks();
+            settings.InitializeSimpleTime(queue, local);
+            settings.MigrateLegacyTimes(queue.Keys, string.Empty);
+        }
+        if (!settings.AdvancedMode && state.QueuedTasks().Count == 0) return true;
         var minute = local.AddTicks(-(local.Ticks % TimeSpan.TicksPerMinute));
         var through = minute.AddMinutes(Math.Clamp(settings.WakeLeadMinutes, 0, 60));
         var exited = ShouldSkipAutoStart(state.LastCompletedQueueLogicalDate,
@@ -63,9 +66,10 @@ public static class QueueAutoRunScheduler
         // A delayed wake is a valid launch only for a missed slot that can still be caught up.
         if (GroupSchedulePlanner.FindDue(settings, local) is { IsCatchUp: true } due &&
             (!exited || DateOnly.FromDateTime(due.Slot) > logicalDay)) return false;
-        return !settings.ActiveTimes().Any(time =>
+        return !settings.ActivePlans().Any(plan => plan.ActiveTimes().Any(time =>
             ScheduledRunPlanner.Occurrences(time, minute.AddTicks(-1), through).Any(slot =>
-                ScheduledBatch.IsDue(time, slot) && (!exited || DateOnly.FromDateTime(slot) > logicalDay)));
+                GroupSchedulePlanner.IsDue(settings, plan, time, slot) &&
+                (!exited || DateOnly.FromDateTime(slot) > logicalDay))));
     }
 
     public static bool ShouldTrigger(

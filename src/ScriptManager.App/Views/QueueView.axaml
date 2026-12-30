@@ -41,8 +41,14 @@
                     </Button>
                     <Button x:Name="RunPlanButton" Classes="queue-start" HorizontalAlignment="Stretch"
                             Click="OnRunPlanClick"
-                            IsVisible="{Binding !IsQueueRunning}" IsEnabled="{Binding !IsSingleRunActive}"
+                            IsEnabled="{Binding !IsSingleRunActive}"
                             AutomationProperties.Name="{Binding [Queue_RunPlan], Source={x:Static loc:Loc.Instance}}">
+                        <Button.IsVisible>
+                            <MultiBinding Converter="{x:Static BoolConverters.And}">
+                                <Binding Path="Scheduling.AdvancedMode" FallbackValue="False" />
+                                <Binding Path="!IsQueueRunning" />
+                            </MultiBinding>
+                        </Button.IsVisible>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <TextBlock Text="{Binding [Queue_RunPlan], Source={x:Static loc:Loc.Instance}}" VerticalAlignment="Center" />
                             <TextBlock Text="▾" FontSize="12" VerticalAlignment="Center" />

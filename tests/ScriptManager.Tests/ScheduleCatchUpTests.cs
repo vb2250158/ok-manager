@@ -17,7 +17,7 @@ public class ScheduleCatchUpTests
 
     private static SchedulingSettings Settings(params ScheduleGroup[] plans) => new()
     {
-        CatchUpSince = Slot(Day.AddDays(-7)), Groups = [.. plans]
+        AdvancedMode = true, CatchUpSince = Slot(Day.AddDays(-7)), Groups = [.. plans]
     };
 
     private static DateTime? Due(SchedulingSettings settings, DateTime now) =>

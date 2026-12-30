@@ -36,7 +36,7 @@ public class TaskPlanTests
     {
         var plan = Timeline();
         plan.Times[2].Tasks.Projects["AP"] = "daily";
-        var settings = new SchedulingSettings { Groups = [plan] };
+        var settings = new SchedulingSettings { AdvancedMode = true, Groups = [plan] };
         Assert.Null(GroupSchedulePlanner.FindDue(settings, Day.AddHours(9)));
         Assert.Null(GroupSchedulePlanner.FindDue(settings, Day.AddHours(9).AddMinutes(2)));
         var now = Day.AddHours(11).AddSeconds(31);
@@ -61,7 +61,7 @@ public class TaskPlanTests
         plan.Times.Add(At("22:00"));
         var other = Sequence();
         other.Enabled = false;
-        var settings = new SchedulingSettings { Groups = [plan, other] };
+        var settings = new SchedulingSettings { AdvancedMode = true, Groups = [plan, other] };
         Assert.Equal(5, ScheduledRunPlanner.BuildWakeTriggers(settings.ActiveTimes(), 2).Count);
         Assert.Null(GroupSchedulePlanner.FindDue(settings, Day.AddHours(8)));
         Assert.Null(GroupSchedulePlanner.FindDue(settings, Day.AddHours(22)));
@@ -119,7 +119,7 @@ public class TaskPlanTests
         var plan = Timeline();
         plan.SkipCompleted = skipCompleted;
         plan.Times = [At("08:00", "AP"), At("08:01", "AP")];
-        var settings = new SchedulingSettings { Groups = [plan] };
+        var settings = new SchedulingSettings { AdvancedMode = true, Groups = [plan] };
         var completed = new HashSet<string>();
         var dispatcher = new PlanDispatcher(completed.Contains);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -212,6 +212,23 @@ public sealed class GitRepairTests : IDisposable
     }
 
     [Fact]
+    public async Task PendingRepairSurvivesACopyAndScheduleModeSwitch()
+    {
+        var source = new AppState { Scheduling = new() { SimpleTime = new() { Time = "05:00" } } };
+        source.RememberGitRepair(Pending);
+        var store = new StateStoreService(Paths);
+        await store.SaveAsync(source);
+        var current = new AppState();
+        current.CopyFrom(store.Load());
+        current.Scheduling.SetAdvancedMode(true, new DateTime(2026, 12, 20, 4, 0, 0));
+        await store.SaveAsync(current);
+        var saved = store.Load();
+        Assert.Equal(Pending, Assert.Single(saved.PendingGitRepairs!).Value);
+        Assert.True(saved.Scheduling.AdvancedMode);
+        Assert.Equal("05:00", saved.Scheduling.SimpleTime!.Time);
+    }
+
+    [Fact]
     public void OnlyDigestsAndExpectedStagesCanRequestRepair()
     {
         var record = Pending;
@@ -262,6 +279,54 @@ public sealed class GitRepairTests : IDisposable
         Assert.True(resumed.ForgetGitRepair(Pending));
         await store.SaveAsync(resumed);
         Assert.Null(store.Load().PendingGitRepairs);
+    }
+
+    [Theory]
+    [InlineData("resolved")]
+    [InlineData("different-target")]
+    [InlineData("no-target")]
+    [InlineData("check-failed")]
+    [InlineData("pending-repair")]
+    [InlineData("install-failed")]
+    public async Task UpdateAllSkipsOnlyAnAlreadyInstalledSharedTarget(string scenario)
+    {
+        var view = new ScriptsViewModel(Paths, new ManifestService(Paths), new StateStoreService(Paths),
+            new AppState(), new QueueViewModel(null!), false);
+        var checkout = _dir.CreateSubdirectory("checkout").FullName;
+        var other = _dir.CreateSubdirectory("other").FullName;
+        var target = new ReleaseInfo { Version = "main@v2" };
+        ScriptItemViewModel Add(string id, string folder)
+        {
+            Directory.CreateDirectory(Path.Combine(folder, ".git"));
+            var item = new ScriptItemViewModel(new ScriptManifest
+            {
+                Id = id, Name = id, InstallDirectory = folder,
+                Source = new DownloadSource { Type = DownloadSourceType.GitCheckout }
+            }, null, Paths) { IsInstalled = true, InstalledVersion = "main@v1", LatestRelease = target };
+            view.Scripts.Add(item);
+            return item;
+        }
+
+        Add("a", checkout);
+        var peer = Add("b", Path.Combine(checkout.ToUpperInvariant(), "."));
+        Add("c", other);
+        var calls = new List<string>();
+        view.InstallOrUpdateHandler = item =>
+        {
+            calls.Add(item.Id);
+            if (item.Id != "a") return Task.FromResult(InstallResult.Success);
+
+            // The first completion can change the second card after Update All took its snapshot.
+            item.InstalledVersion = peer.InstalledVersion = target.Version;
+            if (scenario == "different-target") peer.LatestRelease = new ReleaseInfo { Version = "main@v3" };
+            if (scenario == "no-target") peer.LatestRelease = null;
+            if (scenario == "check-failed") peer.RunState = ScriptRunState.Error;
+            if (scenario == "pending-repair") peer.HasGitRepair = true;
+            return Task.FromResult(scenario == "install-failed" ? InstallResult.Failed("save failed") : InstallResult.Success);
+        };
+
+        await view.CheckAllUpdatesCommand.ExecuteAsync(null);
+        Assert.Equal(scenario == "resolved" ? new[] { "a", "c" } : new[] { "a", "b", "c" }, calls);
     }
 
     [Fact]

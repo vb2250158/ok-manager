@@ -304,6 +304,7 @@ public sealed class RunReportProgressTests : IAsyncLifetime
         LastAutoQueueRunLogicalDate = "2026-12-25",
         Scheduling = new()
         {
+            AdvancedMode = true,
             Groups = [new()
             {
                 Name = "private-plan", Mode = PlanMode.Timeline, Times = [new()
@@ -314,6 +315,23 @@ public sealed class RunReportProgressTests : IAsyncLifetime
             }]
         }
     };
+
+    [Fact]
+    public async Task HiddenPlansNeverDescribeTheSimpleQueueInTheIndex()
+    {
+        var state = TimedState();
+        state.Scheduling.AdvancedMode = false;
+        state.Scheduling.SimpleTime = new() { Enabled = false, Time = "" };
+        _store.ObserveSchedule(state);
+        Assert.Contains("无启用时段", await Read());
+        state.Scheduling.SimpleTime = new() { Time = "04:00" };
+        _store.ObserveSchedule(state);
+        Assert.Contains("时段未选项目", await Read());
+        state.AddedProjectIds.Add("live");
+        state.Scripts["live"] = new() { QueueTask = "daily" };
+        _store.ObserveSchedule(state);
+        Assert.Contains("时段已启用", await Read());
+    }
 
     [Fact]
     public async Task TimedModeDoesNotInferDispatchFromClockEditsOrOtherStartupModes()

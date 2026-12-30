@@ -22,6 +22,7 @@ public class ScheduledQueueReplayTests
             Assert.Equal(QueueAutoRunMode.Never, state.QueueStartMode);
             Assert.Empty(state.ActiveSchedule());
             Assert.Null(GroupSchedulePlanner.FindDue(state.Scheduling, Four));
+            state.Scheduling.AdvancedMode = true;
             state.Scheduling.Groups.Add(new ScheduleGroup
             {
                 Mode = PlanMode.Timeline, Times = [At("04:00", "early"), At("05:00", "late")]
@@ -49,6 +50,7 @@ public class ScheduledQueueReplayTests
         var state = new AppState();
         Assert.True(QueueAutoRunScheduler.ShouldSkipWake(state, Four));
         var plan = new ScheduleGroup { Mode = PlanMode.Timeline, Times = [At("04:00", "early")] };
+        state.Scheduling.AdvancedMode = true;
         state.Scheduling.Groups.Add(plan);
         state.QueueAutoRunMode = QueueAutoRunMode.ImmediateOnStart;
         Assert.True(QueueAutoRunScheduler.ShouldSkipWake(state, Four));
@@ -74,6 +76,7 @@ public class ScheduledQueueReplayTests
             LastCompletedQueueLogicalDate = "2026-12-20", LastExitedAfterQueueLogicalDate = "2026-12-20",
             Scheduling = new SchedulingSettings
             {
+                AdvancedMode = true,
                 WakeLeadMinutes = 5, Groups = [new() { Mode = PlanMode.Timeline, Times = [At("04:00", "early")] }]
             }
         };
@@ -101,6 +104,7 @@ public class ScheduledQueueReplayTests
             LastCompletedQueueLogicalDate = "2026-12-20", LastExitedAfterQueueLogicalDate = "2026-12-20",
             Scheduling = new SchedulingSettings
             {
+                AdvancedMode = true,
                 WakeLeadMinutes = 2, Groups = [new() { Mode = PlanMode.Timeline, Times = [slot] }]
             }
         };
@@ -129,6 +133,91 @@ public class ScheduledQueueReplayTests
         Assert.Null(Assert.Single(state.Scheduling.Times).LastFiredSlot);
     }
 
+    [Theory]
+    [InlineData(59, true)]
+    [InlineData(60, false)]
+    [InlineData(61, false)]
+    public void EnablingKeptPlansOnlySelectsFutureSlots(int minutes, bool laterExpected)
+    {
+        var state = new AppState { QueueAutoRunMode = QueueAutoRunMode.Scheduled,
+            AddedProjectIds = ["early"], Scripts = { ["early"] = new() { QueueTask = "daily" } } };
+        var settings = state.Scheduling;
+        foreach (var (id, hour) in new[] { ("early", "04:00"), ("late", "05:00") })
+            settings.Groups.Add(new() { Mode = PlanMode.Sequence, Times = [new() { Time = hour }],
+                Steps = [new() { Projects = { [id] = "daily" } }] });
+        Assert.True(QueueAutoRunScheduler.ShouldSkipWake(state, Four));
+        Assert.Null(settings.SimpleTime);
+        settings.InitializeSimpleTime(state.QueuedTasks(), Four.AddHours(-1));
+        Assert.False(settings.AdvancedMode);
+        Assert.Empty(state.ActiveSchedule());
+        Assert.Null(GroupSchedulePlanner.FindDue(settings, Four));
+        Assert.Equal(2, settings.Groups.Count);
+        var later = Four.AddHours(1);
+        settings.SetAdvancedMode(true, Four.AddMinutes(minutes));
+        var due = GroupSchedulePlanner.FindDue(settings, later.AddMinutes(1));
+        Assert.Equal(laterExpected, due != null);
+        if (due != null)
+        {
+            Assert.Equal(later, due.Slot);
+            Assert.Equal("late", Assert.Single(due.SelectProjects(_ => false)));
+            due.MarkFired();
+        }
+        Assert.Null(GroupSchedulePlanner.FindDue(settings.Clone(), later.AddMinutes(2)));
+        Assert.Equal(["early", "late"], settings.Groups.SelectMany(g => g.Steps).SelectMany(t => t.Projects.Keys));
+        Assert.Equal("early", Assert.Single(state.QueuedTasks()).Key);
+    }
+
+    [Theory]
+    [InlineData(false, ScheduledAvailability.Ready, ScheduleDecision.NoProjects)]
+    [InlineData(true, ScheduledAvailability.Busy, ScheduleDecision.Busy)]
+    [InlineData(true, ScheduledAvailability.Ready, ScheduleDecision.Requested)]
+    public void SimpleRunsUseTheLiveQueueWithoutPlanFiltersOrRepeatedWake(bool queued,
+        ScheduledAvailability availability, ScheduleDecision expected)
+    {
+        var state = new AppState { QueueAutoRunMode = QueueAutoRunMode.Scheduled };
+        state.AddedProjectIds.Add("live");
+        state.Scripts["live"] = new() { QueueTask = queued ? "daily" : null };
+        var settings = state.Scheduling;
+        settings.SimpleTime = new() { Time = "04:00" };
+        settings.Groups.Add(new() { Mode = PlanMode.Timeline, Times = [At("04:00", "hidden")] });
+        Assert.Equal(!queued, QueueAutoRunScheduler.ShouldSkipWake(state, Four));
+        var batch = GroupSchedulePlanner.FindDue(settings, Four)!;
+        Assert.True(batch.UsesQueue);
+        IReadOnlyList<ScheduledDispatch> Decide(ScheduledAvailability status) => batch.Decide(status,
+            _ => throw new InvalidOperationException(), _ => throw new InvalidOperationException(),
+            hasQueuedProjects: state.QueuedTasks().Count != 0);
+        if (queued) Assert.Empty(Decide(ScheduledAvailability.CheckingUpdate));
+        var decision = Assert.Single(Decide(availability));
+        Assert.Equal(expected, decision.Decision);
+        Assert.Equal(Four, decision.Slot);
+        Assert.Empty(decision.Flows);
+        batch.MarkFired();
+        Assert.Null(settings.Groups[0].Times[0].LastFiredSlot);
+        Assert.Null(GroupSchedulePlanner.FindDue(settings.Clone(), Four.AddSeconds(59)));
+        Assert.True(QueueAutoRunScheduler.ShouldSkipWake(state, Four));
+        // An intervening older version could have run a hidden plan instead.
+        settings.SimpleTime.LastFiredSlot = null;
+        settings.Groups[0].Times[0].LastFiredSlot = ScheduledRunPlanner.FormatSlot(Four);
+        Assert.True(QueueAutoRunScheduler.ShouldSkipWake(state, Four));
+        Assert.Null(GroupSchedulePlanner.FindDue(settings, Four));
+    }
+
+    [Theory]
+    [InlineData(720, 2)]
+    [InlineData(721, 1)]
+    [InlineData(780, 1)]
+    [InlineData(781, 0)]
+    public void CatchUpLimitAppliesIndependentlyAtEachOriginalMinute(int delay, int count)
+    {
+        var settings = CatchUpMorning();
+        var now = Four.AddMinutes(delay);
+        var batch = GroupSchedulePlanner.FindDue(settings, now);
+        Assert.Equal(count, batch?.Groups.Count ?? 0);
+        if (count == 1) Assert.Equal("late", Assert.Single(batch!.SelectProjects(_ => false)));
+        batch?.MarkFired();
+        Assert.Null(GroupSchedulePlanner.FindDue(settings.Clone(), now));
+    }
+
     [Fact]
     public void FiringMondayDoesNotOverwriteTuesdayAtTheSameTime()
     {
@@ -138,6 +227,7 @@ public class ScheduledQueueReplayTests
         tuesday.LastFiredSlot = ScheduledRunPlanner.FormatSlot(Four.AddDays(-6));
         var settings = new SchedulingSettings
         {
+            AdvancedMode = true,
             Groups = [new() { Mode = PlanMode.Timeline, Times = [monday, tuesday] }]
         };
         var batch = GroupSchedulePlanner.FindDue(settings, Four)!;
@@ -150,6 +240,7 @@ public class ScheduledQueueReplayTests
     private static SchedulingSettings CatchUpMorning() => new()
     {
         CatchUpSince = ScheduledRunPlanner.FormatSlot(Four.AddDays(-1)),
+        AdvancedMode = true,
         Groups =
         [
             new() { Mode = PlanMode.Timeline, Name = "later", Times = [At("05:00", "late")] },
@@ -307,6 +398,7 @@ public class ScheduledQueueReplayTests
     {
         var settings = new SchedulingSettings
         {
+            AdvancedMode = true,
             Groups = [new() { Mode = PlanMode.Timeline, Times = [At("04:00", "project")] }]
         };
         var batch = GroupSchedulePlanner.FindDue(settings, Four)!;
@@ -315,7 +407,7 @@ public class ScheduledQueueReplayTests
         batch = GroupSchedulePlanner.FindDue(settings.Clone(), next)!;
         Assert.Equal(ScheduledAvailability.Ready, batch.Availability(next, false, [ScriptRunState.Idle]));
         batch.MarkFired();
-        Assert.Null(GroupSchedulePlanner.FindDue(new() { Groups = [batch.Groups[0].Clone()] }, Four.AddSeconds(50)));
+        Assert.Null(GroupSchedulePlanner.FindDue(new() { AdvancedMode = true, Groups = [batch.Groups[0].Clone()] }, Four.AddSeconds(50)));
 
         var busy = GroupSchedulePlanner.FindDue(settings, Four.AddSeconds(45))!;
         Assert.Equal(ScheduledAvailability.Busy,
@@ -387,7 +479,7 @@ public class ScheduledQueueReplayTests
             Steps = ids.Select(id => new PlanTasks { Projects = { [id] = null } }).ToList()
         };
         var state = new AppState { DailyResetHour = 4, QueueAutoRunMode = QueueAutoRunMode.Scheduled,
-            Scheduling = new SchedulingSettings { Groups = [plan] } };
+            Scheduling = new SchedulingSettings { AdvancedMode = true, Groups = [plan] } };
         var entry = new RunHistoryEntry { IsQueueRun = true, StartedAt = Four };
         bool Successful(string id, DateTime now) => GroupSchedulePlanner.SuccessfulProjects(
             [entry], now, state, _ => state.DailyResetHour).Contains(id);
@@ -454,6 +546,7 @@ public class ScheduledQueueReplayTests
         var later = Four.AddHours(1);
         var settings = new SchedulingSettings
         {
+            AdvancedMode = true,
             Groups = [new() { Mode = PlanMode.Timeline, Times = [At("05:00", "ok-nte")] }]
         };
         var now = later.AddSeconds(-2);
@@ -528,6 +621,7 @@ public class ScheduledQueueReplayTests
     {
         var state = new AppState { QueueAutoRunMode = QueueAutoRunMode.Scheduled };
         var settings = state.Scheduling;
+        settings.AdvancedMode = true;
         settings.Groups.Add(new() { Mode = PlanMode.Timeline,
             Times = [At("04:00", "original"), At("05:00", "next"), At("05:02", "independent")] });
         var later = Four.AddHours(1);
@@ -636,6 +730,7 @@ public class ScheduledQueueReplayTests
     public async Task AnIncompleteAttemptCannotBeSkippedDuringAHistoryWrite()
     {
         var state = new AppState { QueueAutoRunMode = QueueAutoRunMode.Scheduled };
+        state.Scheduling.AdvancedMode = true;
         state.Scheduling.Groups.Add(new() { Mode = PlanMode.Timeline, SkipCompleted = true,
             Times = [At("05:00", "partial"), At("05:00", "complete")] });
         var now = Four.AddHours(1);

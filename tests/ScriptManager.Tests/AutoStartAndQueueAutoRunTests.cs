@@ -67,6 +67,42 @@ public sealed class AutoStartAndQueueAutoRunTests
     }
 
     [Fact]
+    public void AppState_KeepsSettingsSavedByANewerVersion()
+    {
+        const string json = """
+            {
+              "QueueAutoRunMode": "scheduled",
+              "NewerSetting": true,
+              "Scheduling": {
+                "Groups": [ { "Name": "Daily", "Mode": "sequence", "Steps": [ { "Projects": { "okww": null } } ],
+                  "Times": [ { "Time": "09:30", "LastFiredSlot": "2026-12-26T09:30" } ] } ],
+                "Times": [],
+                "CatchUpHours": 6,
+                "CatchUpSince": "2026-12-26T12:00",
+                "NewerPlans": [ { "Name": "Weekly" } ]
+              }
+            }
+            """;
+        var loaded = System.Text.Json.JsonSerializer.Deserialize<AppState>(json, ManifestService.JsonOptions)!;
+        var state = new AppState();
+        state.CopyFrom(loaded);
+
+        var saved = System.Text.Json.Nodes.JsonNode.Parse(
+            System.Text.Json.JsonSerializer.Serialize(state, ManifestService.JsonOptions))!;
+
+        Assert.Equal("scheduled", saved["QueueAutoRunMode"]!.GetValue<string>());
+        Assert.True(saved["NewerSetting"]!.GetValue<bool>());
+        Assert.Equal("Weekly", saved["Scheduling"]!["NewerPlans"]![0]!["Name"]!.GetValue<string>());
+        // Known plan settings still load as usual next to unknown ones, including the catch-up rules.
+        Assert.Equal("09:30", saved["Scheduling"]!["Groups"]![0]!["Times"]![0]!["Time"]!.GetValue<string>());
+        Assert.Equal(["NewerPlans"], state.Scheduling.UnknownFields!.Keys);
+        state.Scheduling.AdvancedMode = true;
+        Assert.Equal(new DateTime(2026, 12, 27, 9, 30, 0),
+            GroupSchedulePlanner.FindDue(state.Scheduling, new DateTime(2026, 12, 27, 15, 30, 0))?.Slot);
+        Assert.Null(GroupSchedulePlanner.FindDue(state.Scheduling, new DateTime(2026, 12, 27, 15, 31, 0)));
+    }
+
+    [Fact]
     public void QueueAutoRunScheduler_NeverMode_NeverTriggers()
     {
         var started = new DateTimeOffset(2026, 12, 2, 8, 0, 0, TimeSpan.FromHours(8));

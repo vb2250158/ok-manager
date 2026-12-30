@@ -172,6 +172,158 @@ public sealed class RunVideoExporterTests : IDisposable
         Assert.False(InUse(replay) || InUse(manifest));
     }
 
+    private async Task<(RunHistoryItem Row, List<RunHistoryEntry> History)> PendingReport()
+    {
+        EnableFixture();
+        var (path, id) = Report();
+        var row = new RunHistoryItem
+        {
+            ScriptId = "demo", ScriptName = "Demo", ReportPath = path, ReportId = id,
+            StartedAt = DateTimeOffset.Now.AddMinutes(-1), EndedAt = DateTimeOffset.Now,
+            Status = RunHistoryItemStatus.Succeeded
+        };
+        var history = new RunHistoryStoreService(_paths);
+        await history.AddAsync(new() { StartedAt = row.StartedAt, EndedAt = row.EndedAt, Items = [row] });
+        Assert.NotNull(await history.GetAccountProgressPathAsync());
+        return (row, history.ReadCleanupHistory());
+    }
+
+    [Fact]
+    public async Task AWaitingOwnerExcludesRecoveryAndAnInterruptedJobIsConsumedOnce()
+    {
+        var (row, history) = await PendingReport();
+        var path = row.ReportPath!;
+        var id = row.ReportId!.Value;
+        var calls = 0;
+        Task<bool> Fail(ProcessStartInfo start)
+        {
+            Interlocked.Increment(ref calls);
+            Assert.True(start.CreateNoWindow);
+            Assert.False(start.UseShellExecute);
+            Assert.Contains(id.ToString("D"), start.ArgumentList);
+            return Task.FromResult(false);
+        }
+        Task Resume() => new RunVideoExporter(Fail).ResumePendingAsync(_paths, history, _logs, () => true);
+        await Resume(); // A missing movie alone is never consent to export an older report.
+        using (var active = RunVideoExporter.MarkQueued(_paths, path, id, "demo"))
+        {
+            Assert.NotNull(active);
+            var marker = Path.Combine(Path.GetDirectoryName(path)!, RunVideoExporter.PendingName);
+            Assert.ThrowsAny<IOException>(() => File.Move(marker, marker + ".old"));
+            await Resume();
+            Assert.Equal(0, calls);
+        }
+        await Task.WhenAll(Resume(), Resume());
+        await Resume();
+        Assert.Equal(1, calls);
+        Assert.Contains("编码或文件校验失败", Log);
+        Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(path)!, RunVideoExporter.PendingName)));
+    }
+
+    [Theory]
+    [InlineData(-1, 1)]
+    [InlineData(0, 1)]
+    [InlineData(1, 0)]
+    public async Task ADelayedCleanupDoesNotExtendOneReportsLifetime(int ticks, int expected)
+    {
+        var (row, history) = await PendingReport();
+        var directory = Path.GetDirectoryName(row.ReportPath!)!;
+        var start = RunMonitor.ReadDetachedManifest(directory, row.ScriptId)!.StartedAt;
+        using (var lease = RunVideoExporter.MarkQueued(_paths, row.ReportPath!, row.ReportId!.Value, row.ScriptId))
+            Assert.NotNull(lease);
+        using var busy = File.OpenRead(row.ReportPath!);
+        var calls = 0;
+        var exporter = new RunVideoExporter(_ => { calls++; return Task.FromResult(false); });
+        await exporter.ResumePendingAsync(_paths, history, _logs, () => true, () => start.AddTicks(ticks));
+        Assert.Equal(expected, calls);
+        Assert.Equal(expected == 0, File.Exists(Path.Combine(directory, RunVideoExporter.PendingName)));
+    }
+
+    [Fact]
+    public async Task AnItemCanExpireWhileWaitingForTheEncoder()
+    {
+        var (row, history) = await PendingReport();
+        var directory = Path.GetDirectoryName(row.ReportPath!)!;
+        var cutoff = RunMonitor.ReadDetachedManifest(directory, row.ScriptId)!.StartedAt;
+        using (var lease = RunVideoExporter.MarkQueued(_paths, row.ReportPath!, row.ReportId!.Value, row.ScriptId))
+            Assert.NotNull(lease);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var exporter = new RunVideoExporter(async _ => { calls++; await gate.Task; return false; });
+        var (path, id) = Report();
+        var active = exporter.ScheduleAsync(_paths, path, id, "demo", _logs);
+        var waiting = exporter.ResumePendingAsync(_paths, history, _logs, () => true, () => cutoff);
+        Assert.False(waiting.IsCompleted);
+        cutoff = cutoff.AddTicks(1);
+        gate.SetResult();
+        await Task.WhenAll(active, waiting).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, calls);
+        Assert.True(File.Exists(Path.Combine(directory, RunVideoExporter.PendingName)));
+    }
+
+    [Theory]
+    [InlineData("off")]
+    [InlineData("disabled")]
+    [InlineData("settings")]
+    [InlineData("manifest")]
+    [InlineData("replay")]
+    [InlineData("header")]
+    [InlineData("history")]
+    [InlineData("duration")]
+    [InlineData("undefined-status")]
+    [InlineData("duplicate")]
+    [InlineData("cancelled")]
+    [InlineData("different-id")]
+    [InlineData("different-path")]
+    [InlineData("different-script")]
+    [InlineData("bad-marker")]
+    [InlineData("locked-marker")]
+    [InlineData("missing-image")]
+    [InlineData("replay.mp4")]
+    [InlineData("replay-segment.mp4")]
+    [InlineData("replay-recovered-local.mp4")]
+    [InlineData("replay-parts")]
+    public async Task PendingExportRequiresTheSameUserSettingsAndUniqueOriginalEvidence(string change)
+    {
+        var (original, history) = await PendingReport();
+        var row = history.Single().Items.Single();
+        var path = original.ReportPath!;
+        var directory = Path.GetDirectoryName(path)!;
+        var marker = Path.Combine(directory, RunVideoExporter.PendingName);
+        using (var lease = RunVideoExporter.MarkQueued(_paths, path, original.ReportId!.Value, "demo"))
+            Assert.NotNull(lease);
+        var existing = Path.Combine(directory, change);
+        switch (change)
+        {
+            case "off": File.Delete(Profile); break;
+            case "settings": File.AppendAllText(Profile, " "); break;
+            case "manifest": File.AppendAllText(Path.Combine(directory, "evidence.json"), " "); break;
+            case "replay": File.AppendAllText(Path.Combine(directory, "replay.html"), " "); break;
+            case "header": File.WriteAllText(path, RunReportWriter.ReportMeta(Guid.NewGuid())); break;
+            case "history": row.ExitCode = 3; break;
+            case "duration": row.EndedAt = row.StartedAt; break;
+            case "undefined-status": row.Status = (RunHistoryItemStatus)999; break;
+            case "duplicate": history.Add(new() { Items = [row] }); break;
+            case "cancelled": row.Status = RunHistoryItemStatus.Cancelled; break;
+            case "different-id": row.ReportId = Guid.NewGuid(); break;
+            case "different-path": row.ReportPath = Path.Combine(directory, "frames", "..", "report.html"); break;
+            case "different-script": row.ScriptId = "wrong"; break;
+            case "bad-marker": File.WriteAllText(marker, "private-canary"); break;
+            case "missing-image": File.Delete(Path.Combine(directory, "frames", "00002-game.jpg")); break;
+            case "replay-parts": Directory.CreateDirectory(existing); break;
+            default:
+                if (change.EndsWith(".mp4", StringComparison.Ordinal)) File.WriteAllText(existing, "original");
+                break;
+        }
+        using var held = change == "locked-marker" ? File.Open(marker, FileMode.Open, FileAccess.Read, FileShare.None) : null;
+        var calls = 0;
+        var exporter = new RunVideoExporter(_ => { calls++; return Task.FromResult(true); });
+        await exporter.ResumePendingAsync(_paths, history, _logs, () => change != "disabled");
+        Assert.Equal(0, calls);
+        if (change.EndsWith(".mp4", StringComparison.Ordinal)) Assert.Equal("original", File.ReadAllText(existing));
+        if (File.Exists(_logs.GetLogFilePath("demo"))) Assert.DoesNotContain("private-canary", Log);
+    }
+
     private sealed class Runner : IScriptSessionRunner
     {
         public ExecutionSessionMode SessionMode => ExecutionSessionMode.MainDesktop;

@@ -124,6 +124,118 @@ public sealed class RunReportIndexTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task OnlyRecordedFailureBeforeHandoffCanBeCountedAsNotSubmitted()
+    {
+        RunHistoryItem Failure() => new QueueAttempt(_time, 1).Record(
+            ExecutionTarget.Desktop(ExecutionSessionMode.MainDesktop), new RunHistoryItem
+            {
+                ScriptId = "demo", StartedAt = _time, EndedAt = _time,
+                ClaimReason = DailyAttemptPolicy.DispatchNotRequested,
+                Status = RunHistoryItemStatus.Failed, ExitCode = -1
+            });
+        var old = Failure();
+        old.ClaimReason = null;
+        var lost = Failure();
+        lost.ClaimReason = "dispatch-unverified";
+        var manual = Failure();
+        manual.AttemptId = null;
+        var stopped = Failure();
+        stopped.Status = RunHistoryItemStatus.Cancelled;
+        var conflict = Failure();
+        conflict.ReportId = Guid.NewGuid();
+        var contradictory = Failure();
+        contradictory.AssistantStartedAt = _time;
+        var inconsistent = Row(_time, count: 87);
+        inconsistent.ClaimReason = "dispatch-unverified";
+        var entry = Entry(Failure(), old, lost, manual, stopped, conflict, contradictory, inconsistent);
+        Assert.True(await _store.TrySaveCheckpointAsync(entry));
+        var html = await Read();
+        Assert.Contains("其中 1 条未提交给助手", html);
+        Assert.Equal(1, html.Split(">未提交给助手</span>").Length - 1);
+        Assert.Contains("回执冲突", html);
+        Assert.DoesNotContain("第 87 次", html);
+        Assert.Equal(6, html.Split(">启动未确认</span>").Length - 1);
+        Assert.Contains(">已停止</span>", html);
+        Assert.DoesNotContain("dispatch-", html);
+        await _store.AddAsync(entry);
+        Assert.Contains("其中 1 条未提交给助手", await Read());
+    }
+
+    [Theory]
+    [InlineData("error-before-dispatch", 1)]
+    [InlineData("single-project", 1)]
+    [InlineData("duplicate-pending", 0)]
+    [InlineData("duplicate-receipt", 0)]
+    [InlineData("duplicate-unknown", 0)]
+    [InlineData("missing-target", 0)]
+    [InlineData("invalid-target-count", 0)]
+    [InlineData("multi-target", 1)]
+    [InlineData("duplicate-other-target", 1)]
+    [InlineData("retry", 1)]
+    [InlineData("other-project", 1)]
+    [InlineData("blank-script", 0)]
+    [InlineData("blank-target", 0)]
+    [InlineData("exit-zero", 0)]
+    [InlineData("exit-error", 0)]
+    [InlineData("warning", 0)]
+    [InlineData("future", 0)]
+    public void OnlyUnambiguousTargetsCountAcrossEntries(string scenario, int expected)
+    {
+        var attempt = new QueueAttempt(_time, scenario is "multi-target" or "duplicate-other-target" ? 2 : 1);
+        RunHistoryItem Failure() => attempt.Record(ExecutionTarget.Desktop(ExecutionSessionMode.MainDesktop),
+            new RunHistoryItem
+            {
+                ScriptId = "demo", StartedAt = _time, EndedAt = _time, ErrorMessage = "private login failure",
+                ClaimReason = DailyAttemptPolicy.DispatchNotRequested,
+                Status = RunHistoryItemStatus.Failed, ExitCode = -1
+            });
+        var row = Failure();
+        var first = Entry(row);
+        first.IsIncomplete = true;
+        List<RunHistoryEntry> entries = [first];
+        var ack = Row(_time.AddSeconds(10));
+        ack.AttemptId = row.AttemptId;
+        ack.AttemptStartedAt = row.AttemptStartedAt;
+        ack.ExpectedTargetCount = row.ExpectedTargetCount;
+        ack.Status = RunHistoryItemStatus.Succeeded;
+        ack.ExitCode = 0;
+        switch (scenario)
+        {
+            case "single-project": first.IsQueueRun = false; break;
+            case "duplicate-pending": entries.Add(Entry(Failure())); break;
+            case "duplicate-receipt":
+                ack.ScriptId = "DEMO";
+                ack.TargetKey = "DESKTOP:MAINDESKTOP";
+                entries.Add(Entry(ack));
+                break;
+            case "duplicate-unknown": ack.ClaimReason = "dispatch-unverified"; entries.Add(Entry(ack)); break;
+            case "missing-target": ack.TargetKey = null; entries.Add(Entry(ack)); break;
+            case "invalid-target-count":
+            case "multi-target":
+            case "duplicate-other-target":
+                ack.TargetKey = "desktop:ChildSession";
+                entries.Add(Entry(ack));
+                if (scenario == "duplicate-other-target") entries.Add(Entry(ack));
+                break;
+            case "retry": ack.AttemptId = Guid.NewGuid(); entries.Add(Entry(ack)); break;
+            case "other-project": ack.ScriptId = "other"; entries.Add(Entry(ack)); break;
+            case "blank-script": row.ScriptId = " "; break;
+            case "blank-target": row.TargetKey = " "; break;
+            case "exit-zero": row.ExitCode = 0; break;
+            case "exit-error": row.ExitCode = 2; break;
+            case "warning": row.IssueCount = 1; break;
+            case "future": row.EndedAt = DateTimeOffset.Now.AddHours(1); break;
+        }
+        var page = RunReportWriter.BuildHistoryPage(_paths, entries, () => false)!;
+        Assert.Equal(expected, page.Body.Split(">未提交给助手</span>").Length - 1);
+        Assert.Equal(expected, page.Body.Split(">未提交给助手 · ").Length - 1);
+        Assert.Equal(expected, page.Navigation.Split("其中 1 条未提交给助手").Length - 1);
+        if (expected == 0) Assert.DoesNotContain("未提交给助手", page.Navigation);
+        if (scenario == "duplicate-receipt") Assert.Contains("助手正常退出", page.Body);
+        Assert.DoesNotContain("private login failure", page.Body);
+    }
+
+    [Fact]
     public async Task ReceiptDateUnknownRoleAndPreflightStaySeparateAcrossCheckpoints()
     {
         var before = Row(_time);
@@ -146,7 +258,8 @@ public sealed class RunReportIndexTests : IAsyncLifetime
         Assert.Contains("目标账号 2", html);
         Assert.Contains("角色未核实", html);
         Assert.Contains("未确认游戏日", html);
-        Assert.Contains("预检失败", html);
+        Assert.Contains("启动未确认", html);
+        Assert.DoesNotContain("未提交给助手", html);
         Assert.Contains("&lt;img", html);
         foreach (var hidden in new[] { "private-key", "second-key", "do-not-publish", "private error",
                      "secret-task", "desktop:", "<img ", "<script", "http:", "https:", _root.FullName })

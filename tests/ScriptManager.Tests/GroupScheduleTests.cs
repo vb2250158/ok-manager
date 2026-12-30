@@ -14,6 +14,7 @@ public class GroupScheduleTests
 
     private static SchedulingSettings Example() => new()
     {
+        AdvancedMode = true,
         Groups =
         [
             new() { Name = "Daily", ProjectIds = ["A"], Times = [At(8)] },
@@ -38,6 +39,8 @@ public class GroupScheduleTests
             var state = store.Load();
             var vm = new SchedulingViewModel(store, state, new PowerCountdownViewModel());
             Assert.True(vm.DailyRunEnabled);
+            Assert.Empty(state.ActiveSchedule());
+            vm.AdvancedMode = true;
             await store.SaveAsync(state);
             var loaded = store.Load();
             Assert.Equal(2, loaded.ActiveSchedule().Count());
@@ -195,7 +198,7 @@ public class GroupScheduleTests
     [Fact]
     public void LegacyMigrationPreservesAllTimesAndMembership()
     {
-        var settings = new SchedulingSettings { Times = [new() { Time = "06:00" }, new() { Time = "18:30" }],
+        var settings = new SchedulingSettings { AdvancedMode = true, Times = [new() { Time = "06:00" }, new() { Time = "18:30" }],
             LastFiredSlot = ScheduledRunPlanner.FormatSlot(Day.AddHours(6)) };
         settings.MigrateLegacyTimes(["A"], "daily");
         settings.MigrateLegacyTimes([], "other");
@@ -233,6 +236,7 @@ public class GroupScheduleTests
             var state = new AppState();
             var item = new ScriptItemViewModel(new ScriptManifest { Id = "A", Name = "A", Executable = "a.exe" }, null, paths);
             var vm = new SchedulingViewModel(store, state, new PowerCountdownViewModel()) { Projects = () => [item] };
+            vm.AdvancedMode = true;
             vm.AddGroupCommand.Execute(null);
             var group = Assert.Single(vm.Groups);
             group.Times[0].Members.Single().Selected = true;

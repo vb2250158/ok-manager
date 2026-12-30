@@ -35,7 +35,7 @@ public sealed class QueueAttemptTests
             var plan = new ScheduleGroup { Mode = PlanMode.Timeline, SkipCompleted = true };
             foreach (var time in new[] { "08:00", "08:01", "08:02" })
                 plan.Times.Add(new ScheduledRunTime { Time = time, Tasks = new() { Projects = { ["maa"] = null } } });
-            var settings = new SchedulingSettings { Groups = [plan] };
+            var settings = new SchedulingSettings { AdvancedMode = true, Groups = [plan] };
             var entry = new RunHistoryEntry { IsQueueRun = true, StartedAt = Start };
             var state = new AppState();
             bool Done(string id) => GroupSchedulePlanner.SuccessfulProjects([entry], Day, state).Contains(id);

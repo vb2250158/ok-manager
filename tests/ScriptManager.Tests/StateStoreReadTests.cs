@@ -27,6 +27,7 @@ public sealed class StateStoreReadTests : IDisposable
     [InlineData("{")]
     [InlineData("""{"Scheduling":{"Groups":false}}""")]
     [InlineData("""{"QueueAutoRunMode":"FutureMode"}""")]
+    [InlineData("""{"Scheduling":{"SimpleTime":{"Tasks":null}}}""")]
     [InlineData("""{"Scheduling":{"Times":[null]}}""")]
     [InlineData("""{"Scheduling":{"Times":[{"Time":"04:00"},null]}}""")]
     [InlineData("""{"Scheduling":{"Groups":[null]}}""")]

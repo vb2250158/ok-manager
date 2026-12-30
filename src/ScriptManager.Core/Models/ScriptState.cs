@@ -143,6 +143,15 @@ public sealed class AppState : IJsonOnDeserialized
     public IEnumerable<ScheduledRunTime> ActiveSchedule() =>
         QueueStartMode == QueueAutoRunMode.Scheduled ? Scheduling.ActiveTimes() : [];
 
+    /// <summary>Use the same queue snapshot for the startup editor and the pre-launch wake check.</summary>
+    public Dictionary<string, string> QueuedTasks()
+    {
+        var queue = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var id in AddedProjectIds)
+            if (Scripts.GetValueOrDefault(id)?.QueueTask is { } task) queue.TryAdd(id, task);
+        return queue;
+    }
+
     void IJsonOnDeserialized.OnDeserialized()
     {
         Scheduling ??= new SchedulingSettings();
@@ -151,7 +160,8 @@ public sealed class AppState : IJsonOnDeserialized
         // Missing legacy fields have defaults, but null entries cannot be migrated or run.
         static bool InvalidTimes(List<ScheduledRunTime>? times) =>
             times is null || times.Any(t => t?.Tasks is null);
-        if (InvalidTimes(Scheduling.Times) || Scheduling.Groups is null ||
+        if (InvalidTimes(Scheduling.Times) || Scheduling.SimpleTime is { Tasks: null } ||
+            Scheduling.Groups is null ||
             Scheduling.Groups.Any(g => g is null || g.Steps is null || g.Steps.Any(step => step is null) ||
                 (g.Mode == PlanMode.Legacy && (g.ProjectIds is null || g.ProjectIds.Any(id => id is null))) ||
                 InvalidTimes(g.Times) || InvalidTimes(g.InactiveTimes)))
@@ -283,8 +293,13 @@ public sealed class AppState : IJsonOnDeserialized
     /// <summary>Push channels and when to notify after runs.</summary>
     public NotificationSettings Notification { get; set; } = new();
 
+    /// <summary>Settings saved by a newer version, written back unchanged so running an older build does not lose them.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? UnknownFields { get; set; }
+
     public void CopyFrom(AppState source)
     {
+        UnknownFields = source.UnknownFields is null ? null : new(source.UnknownFields);
         ThemePreference = source.ThemePreference;
         LanguagePreference = string.IsNullOrWhiteSpace(source.LanguagePreference) ? "System" : source.LanguagePreference;
         ChildSessionWidth = source.ChildSessionWidth;

@@ -6,12 +6,12 @@
              x:DataType="vm:SchedulingViewModel">
 
     <UserControl.Resources>
-        <!-- One setting for all plans, shown right below the times in both plan layouts. -->
+        <!-- One setting for the queue and all plans, shown right below the times. -->
         <DataTemplate x:Key="CatchUpOption" x:DataType="vm:SchedulingViewModel">
             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
                 <StackPanel Spacing="2" VerticalAlignment="Center">
                     <TextBlock Text="{Binding [Sched_CatchUpTitle], Source={x:Static loc:Loc.Instance}}" FontWeight="SemiBold" />
-                    <TextBlock Text="{Binding [Sched_CatchUpDesc], Source={x:Static loc:Loc.Instance}}" Classes="muted" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding CatchUpDescription}" Classes="muted" TextWrapping="Wrap" />
                 </StackPanel>
                 <ComboBox Grid.Column="1" MinWidth="170" VerticalAlignment="Center" IsEnabled="{Binding CatchUpMissed}"
                           AutomationProperties.Name="{Binding [Sched_CatchUpTitle], Source={x:Static loc:Loc.Instance}}"
@@ -55,7 +55,7 @@
         <StackPanel Spacing="16">
             <StackPanel Spacing="4">
                 <TextBlock Text="{Binding [Sched_Title], Source={x:Static loc:Loc.Instance}}" Classes="page-title" />
-                <TextBlock Text="{Binding [Sched_Subtitle], Source={x:Static loc:Loc.Instance}}" Classes="muted" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding Subtitle}" Classes="muted" TextWrapping="Wrap" />
             </StackPanel>
 
             <!-- Next run -->
@@ -114,7 +114,42 @@
                 </StackPanel>
             </Border>
 
-            <Border Classes="card" Padding="16">
+            <!-- Decides which schedule is shown and run. Whether anything starts by itself is the start rule above. -->
+            <Border Classes="card">
+                <StackPanel Spacing="8">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding [Sched_Advanced], Source={x:Static loc:Loc.Instance}}" Classes="section-title" />
+                            <TextBlock Text="{Binding [Sched_AdvancedDesc], Source={x:Static loc:Loc.Instance}}" Classes="muted" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="1" OnContent="" OffContent="" MinWidth="0" VerticalAlignment="Center"
+                                      AutomationProperties.Name="{Binding [Sched_Advanced], Source={x:Static loc:Loc.Instance}}"
+                                      IsChecked="{Binding AdvancedMode}" />
+                    </Grid>
+                    <TextBlock Text="{Binding KeptPlansText}" Classes="muted" TextWrapping="Wrap" IsVisible="{Binding HasKeptPlans}" />
+                </StackPanel>
+            </Border>
+
+            <!-- Simple mode: one daily time for the queue -->
+            <Border Classes="card" IsVisible="{Binding ShowSimpleSchedule}">
+                <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding [Sched_SimpleTime], Source={x:Static loc:Loc.Instance}}" Classes="section-title" />
+                            <TextBlock Text="{Binding [Sched_SimpleTimeDesc], Source={x:Static loc:Loc.Instance}}" Classes="muted" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Classes="accent" VerticalAlignment="Center" IsVisible="{Binding IsSimpleTimePaused}"
+                                Content="{Binding EnableSimpleTimeText}" Command="{Binding EnableSimpleTimeCommand}" />
+                        <TimePicker Grid.Column="2" SelectedTime="{Binding SimpleTime, Mode=TwoWay}" VerticalAlignment="Center"
+                                    AutomationProperties.Name="{Binding [Sched_SimpleTime], Source={x:Static loc:Loc.Instance}}"
+                                    ClockIdentifier="24HourClock" MinuteIncrement="1" MinWidth="0" Width="150" />
+                    </Grid>
+                    <Separator />
+                    <ContentControl Content="{Binding}" ContentTemplate="{StaticResource CatchUpOption}" HorizontalContentAlignment="Stretch" />
+                </StackPanel>
+            </Border>
+
+            <Border Classes="card" Padding="16" IsVisible="{Binding AdvancedMode}">
                 <StackPanel Spacing="14">
                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
                         <TextBlock Text="{Binding [Sched_Groups], Source={x:Static loc:Loc.Instance}}" Classes="section-title" VerticalAlignment="Center"/>
@@ -262,8 +297,6 @@
                 </StackPanel>
             </Border>
 
-            <Expander Header="{Binding [Plan_Global], Source={x:Static loc:Loc.Instance}}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                <StackPanel Spacing="12">
             <Border Classes="card" IsVisible="{Binding DailyRunEnabled}">
                 <StackPanel Spacing="12">
                     <StackPanel Spacing="12">
@@ -411,8 +444,6 @@
                     </Grid>
                 </StackPanel>
             </Border>
-                </StackPanel>
-            </Expander>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

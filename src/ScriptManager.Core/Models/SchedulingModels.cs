@@ -1,5 +1,8 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Serialization;
+using ScriptManager.Core.Localization;
+using ScriptManager.Core.Services;
 
 namespace ScriptManager.Core.Models;
 
@@ -81,13 +84,25 @@ public sealed class ScheduleGroup
     // Keep the inactive editor intact when switching between a timeline and a sequence.
     public List<ScheduledRunTime> InactiveTimes { get; set; } = [];
 
+    /// <summary>Runs the queue as it is at that moment instead of tasks of its own. Built at run time, never saved.</summary>
+    [JsonIgnore]
+    public bool UsesQueue { get; init; }
+
     public IEnumerable<ScheduledRunTime> ActiveTimes() => Times.Where(t =>
-        Enabled && t.ActiveTimeOfDay.HasValue && (Mode switch
+        Enabled && t.ActiveTimeOfDay.HasValue && (UsesQueue || Mode switch
         {
             PlanMode.Timeline => t.Tasks.Projects.Count > 0,
             PlanMode.Sequence => Steps.Any(step => step.Projects.Count > 0),
             _ => ProjectIds.Count > 0
         }));
+
+    /// <summary>Whether this plan already runs that task of a project at <paramref name="time"/>.</summary>
+    internal bool Covers(ScheduledRunTime time, string id, string? task) => UsesQueue || (Mode switch
+    {
+        PlanMode.Timeline => [time.Tasks],
+        PlanMode.Sequence => Steps,
+        _ => ProjectIds.Select(project => new PlanTasks { Projects = { [project] = null } })
+    }).Any(tasks => tasks.Projects.TryGetValue(id, out var option) && (option is null || option == task));
 
     public void Upgrade()
     {
@@ -105,6 +120,7 @@ public sealed class ScheduleGroup
 
     public ScheduleGroup Clone() => new()
     {
+        UsesQueue = UsesQueue,
         InactiveTimes = InactiveTimes.Select(t => t.Clone()).ToList(),
         Enabled = Enabled, Mode = Mode, Steps = Steps.Select(step => step.Clone()).ToList(),
         Name = Name, SkipCompleted = SkipCompleted,
@@ -117,10 +133,94 @@ public sealed class ScheduleGroup
 /// <summary>Timed queue runs, waking the PC for them, and the power action after a queue.</summary>
 public sealed class SchedulingSettings
 {
+    /// <summary>
+    /// Run <see cref="Groups"/> instead of the queue at <see cref="SimpleTime"/>. Off for everyone until
+    /// they switch it on, whatever plans they already have.
+    /// </summary>
+    public bool AdvancedMode { get; set; }
+
+    /// <summary>
+    /// When simple mode starts the queue. Null before the first start with this setting. An empty
+    /// <see cref="ScheduledRunTime.Time"/> means that the user still has to choose one.
+    /// </summary>
+    public ScheduledRunTime? SimpleTime { get; set; }
+
+    /// <summary>The plans of the advanced mode. Kept, but never run, while it is off.</summary>
     public List<ScheduleGroup> Groups { get; set; } = [];
 
+    /// <summary>What the current mode may start. Everything that runs or wakes the PC goes through here.</summary>
+    public IEnumerable<ScheduleGroup> ActivePlans() =>
+        AdvancedMode ? Groups :
+        SimpleTime is { } time ? [new ScheduleGroup { UsesQueue = true, Name = Loc.Get("Queue_Title"), Times = [time] }] : [];
+
     public IEnumerable<ScheduledRunTime> ActiveTimes() =>
-        Groups.SelectMany(g => g.ActiveTimes());
+        ActivePlans().SelectMany(g => g.ActiveTimes());
+
+    /// <summary>
+    /// On the first start with simple mode, take over the time of the earlier schedule if there is exactly one.
+    /// Call before <see cref="MigrateLegacyTimes"/>. True when state changed.
+    /// </summary>
+    /// <param name="queue">The task of each queued project.</param>
+    public bool InitializeSimpleTime(IReadOnlyDictionary<string, string> queue, DateTime now)
+    {
+        if (SimpleTime is not null) return false;
+        SimpleTime = FindSingleTime(queue);
+        // The queue may differ from what a plan would have run, so never make up for a time before the update.
+        if (!AdvancedMode) CatchUpSince = ScheduledRunPlanner.FormatSlot(now);
+        return true;
+    }
+
+    private ScheduledRunTime FindSingleTime(IReadOnlyDictionary<string, string> queue)
+    {
+        // The flat schedule of older versions always ran the queue.
+        var plans = Groups.Append(new ScheduleGroup { UsesQueue = true, Times = Times }).ToList();
+        var active = plans.SelectMany(plan => plan.ActiveTimes().Select(time => (Plan: plan, Time: time))).ToList();
+        var found = active.Count > 0 ? active : plans.SelectMany(plan => plan.Times
+            .Where(time => time.TryGetTimeOfDay().HasValue && time.Days is { Count: > 0 })
+            .Select(time => (Plan: plan, Time: time))).ToList();
+        if (found.Select(f => (f.Time.TryGetTimeOfDay(), string.Join(',', f.Time.Days.Distinct().Order()))).Distinct().Count() != 1)
+            return new ScheduledRunTime { Enabled = false, Time = string.Empty };
+
+        var single = found[0].Time.Clone();
+        single.Tasks = new();
+        single.LastFiredSlot = found.Select(f => f.Time.LastFiredSlot ?? (f.Plan.UsesQueue ? LastFiredSlot : null))
+            .Max(StringComparer.Ordinal);
+        // Stay on only if the queue holds nothing that was not already planned for this time.
+        single.Enabled = active.Any(a => a.Plan.UsesQueue) || (active.Count > 0 && queue.Count > 0 &&
+            queue.All(item => active.Any(a => a.Plan.Covers(a.Time, item.Key, item.Value))));
+        return single;
+    }
+
+    /// <summary>The user picked a time for the queue.</summary>
+    public void SetSimpleTime(TimeSpan time, DateTime now)
+    {
+        SimpleTime ??= new();
+        SimpleTime.Time = ScheduledRunTime.FormatTime(time);
+        if (SimpleTime.Days is not { Count: > 0 }) SimpleTime.Days = ScheduledRunTime.AllDays();
+        SimpleTime.Enabled = true;
+        // A time already past today must not start at once.
+        SimpleTime.LastFiredSlot = ScheduledRunPlanner.FormatSlot(now);
+    }
+
+    /// <summary>The user switched scheduled runs on. False when they have to choose a time first.</summary>
+    public bool EnableSimpleTime(DateTime now)
+    {
+        var time = SimpleTime?.TryGetTimeOfDay();
+        // Saved plans with several times leave open which one is meant. Everyone else starts with the usual default.
+        if (time is null && Groups.Any(g => g.Times.Count + g.InactiveTimes.Count > 0)) return false;
+        SetSimpleTime(time ?? DefaultSimpleTime, now);
+        return true;
+    }
+
+    /// <summary>The user switched the mode. Times of the other mode that already passed stay settled.</summary>
+    public void SetAdvancedMode(bool value, DateTime now)
+    {
+        AdvancedMode = value;
+        CatchUpSince = ScheduledRunPlanner.FormatSlot(now);
+        foreach (var time in ActiveTimes()) time.LastFiredSlot = CatchUpSince;
+    }
+
+    private static readonly TimeSpan DefaultSimpleTime = new(4, 30, 0);
 
     public void MigrateLegacyTimes(IEnumerable<string> queuedIds, string name)
     {
@@ -191,8 +291,14 @@ public sealed class SchedulingSettings
     /// <summary>The last scheduled slot that fired, "yyyy-MM-ddTHH:mm" local time, so a slot never runs twice.</summary>
     public string? LastFiredSlot { get; set; }
 
+    /// <summary>Schedule settings saved by a newer version, written back unchanged.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? UnknownFields { get; set; }
+
     public SchedulingSettings Clone() => new()
     {
+        AdvancedMode = AdvancedMode,
+        SimpleTime = SimpleTime?.Clone(),
         Groups = Groups?.Select(g => g.Clone()).ToList() ?? [],
         Times = Times?.Select(t => t.Clone()).ToList() ?? new(),
         CatchUpMissed = CatchUpMissed,
@@ -208,7 +314,8 @@ public sealed class SchedulingSettings
         PowerActionCountdownSeconds = PowerActionCountdownSeconds,
         ExitAppOnQueueSuccess = ExitAppOnQueueSuccess,
         KeepAwakeWhileRunning = KeepAwakeWhileRunning,
-        LastFiredSlot = LastFiredSlot
+        LastFiredSlot = LastFiredSlot,
+        UnknownFields = UnknownFields is null ? null : new(UnknownFields)
     };
 
     public bool ShouldStartPowerCountdown(bool isAutomatic, bool wasCancelled, int ranItemCount) =>

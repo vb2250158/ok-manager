@@ -86,16 +86,19 @@ public static partial class RunReportWriter
         using var input = OpenEvidence(Path.Combine(directory, "evidence.json"));
         var evidence = JsonSerializer.Deserialize<RunEvidenceManifest>(input);
         using var replay = new StreamReader(OpenEvidence(Path.Combine(directory, "replay.html")));
-        if (evidence is not { SchemaVersion: 2, Frames: not null } ||
-            evidence.ReportId != id || evidence.ScriptId != item.ScriptId ||
-            evidence.FrameCount != evidence.Frames.Count ||
-            evidence.StartedAt < item.StartedAt || evidence.StartedAt >= evidence.EndedAt ||
-            evidence.EndedAt > evidence.GeneratedAt || evidence.GeneratedAt > item.EndedAt ||
-            evidence.ExitCode != item.ExitCode ||
-            (item.Completed == true && (!evidence.ProcessSucceeded || evidence.TimedOut || evidence.WasCancelled)) ||
+        if (evidence == null || !MatchesHistory(evidence, item, id) ||
             !RunEvidenceWriter.ReplayMatches(evidence, replay.ReadToEnd())) return null;
         return evidence;
     }
+
+    internal static bool MatchesHistory(RunEvidenceManifest evidence, RunHistoryItem item, Guid id) =>
+        evidence is { SchemaVersion: 2, Frames: not null } &&
+        evidence.ReportId == id && evidence.ScriptId == item.ScriptId &&
+        evidence.FrameCount == evidence.Frames.Count &&
+        evidence.StartedAt >= item.StartedAt && evidence.StartedAt < evidence.EndedAt &&
+        evidence.EndedAt <= evidence.GeneratedAt && evidence.GeneratedAt <= item.EndedAt &&
+        evidence.ExitCode == item.ExitCode &&
+        (item.Completed != true || (evidence.ProcessSucceeded && !evidence.TimedOut && !evidence.WasCancelled));
 
     private static bool HasPostClaimFrame(AppPaths paths, RunHistoryItem item, Guid id)
     {

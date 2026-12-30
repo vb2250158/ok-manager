@@ -874,11 +874,23 @@ public partial class ScriptsViewModel : ViewModelBase
             try
             {
                 var toUpdate = Scripts.Where(s => s.CanDownload && s.HasUpdate && !s.IsRunning && !s.IsBusy).ToList();
+                var installedGit = new Dictionary<string, string>(StringComparer.Ordinal);
                 foreach (var script in toUpdate)
                 {
+                    // The snapshot can contain two cards for one checkout. Skip only a
+                    // version that was actually installed by an earlier card in this batch.
+                    var source = script.UsesGit ? GitCheckoutService.SourceId(script.InstallDirectory) : null;
+                    if (source is not null && installedGit.TryGetValue(source, out var installed) &&
+                        script.RunState == ScriptRunState.Idle && script.IsInstalled &&
+                        !script.HasGitRepair && PendingRepair(script) is null &&
+                        script.InstalledVersion == installed && script.LatestRelease?.Version == installed) continue;
                     var result = await InstallOrUpdateHandler(script);
                     if (result.Cancelled)
                         break;
+                    if (source is null) continue;
+                    if (result.Succeeded && script.InstalledVersion is { Length: > 0 } version &&
+                        GitCheckoutService.SourceId(script.InstallDirectory) == source) installedGit[source] = version;
+                    else installedGit.Remove(source);
                 }
             }
             finally

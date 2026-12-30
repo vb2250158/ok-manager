@@ -1,10 +1,11 @@
 using System.Diagnostics;
 using System.Text.Json;
+using ScriptManager.Core.Models;
 
 namespace ScriptManager.Core.Services;
 
 /// <summary>Optional, local post-processing. The report and its verdict never depend on encoding.</summary>
-internal sealed class RunVideoExporter(Func<ProcessStartInfo, Task<bool>>? encode = null)
+internal sealed partial class RunVideoExporter(Func<ProcessStartInfo, Task<bool>>? encode = null)
 {
     internal static readonly RunVideoExporter Shared = new();
     internal const int Capacity = 16;
@@ -13,12 +14,20 @@ internal sealed class RunVideoExporter(Func<ProcessStartInfo, Task<bool>>? encod
 
     private sealed record Settings(string Python, string FFmpeg);
 
-    internal async Task ScheduleAsync(AppPaths paths, string reportPath, Guid reportId, string scriptId, LogHubService logs)
+    internal Task ScheduleAsync(AppPaths paths, string reportPath, Guid reportId, string scriptId, LogHubService logs) =>
+        EnqueueAsync(paths, reportPath, reportId, scriptId, logs, null, null);
+
+    private async Task EnqueueAsync(AppPaths paths, string reportPath, Guid reportId, string scriptId,
+        LogHubService logs, RunHistoryItem? interrupted, Func<bool>? enabled)
     {
         var settingsFile = Path.Combine(paths.BaseDirectory, "custom", "run-video.json");
         if (!File.Exists(settingsFile)) return;
-        void Warn(string reason) => logs.LogWarning(scriptId,
-            $"报告 {reportId:N} 未生成 MP4，{reason}。请查看原报告。", RunMonitor.LogSource);
+        var trusted = interrupted == null;
+        void Warn(string reason)
+        {
+            if (trusted) logs.LogWarning(scriptId,
+                $"报告 {reportId:N} 未生成 MP4，{reason}。请查看原报告。", RunMonitor.LogSource);
+        }
 
         // One encode across both desktop modes. No resident reader or unbounded backlog.
         if (Interlocked.Increment(ref _pending) > Capacity)
@@ -27,12 +36,29 @@ internal sealed class RunVideoExporter(Func<ProcessStartInfo, Task<bool>>? encod
             Warn("导出队列已满，可从原图重试");
             return;
         }
+        using var waiting = interrupted == null ? MarkQueued(paths, reportPath, reportId, scriptId) : null;
         await _encoder.WaitAsync().ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         try
         {
+            if (waiting != null) Consume(waiting);
+            if (interrupted != null && (!LocalRoot(paths) || enabled?.Invoke() != true)) return;
             var directory = DailyClaimVerifier.ReadDirectory(paths, reportPath, scriptId, reportId);
             // Keep the immutable pair stable through encoder exit. report.html remains replaceable.
             using var manifest = directory == null ? null : File.OpenRead(Path.Combine(directory, "evidence.json"));
+            Settings? restored = null;
+            if (interrupted != null)
+            {
+                if (directory == null || manifest == null) return;
+                using var config = File.OpenRead(settingsFile);
+                if (!TakePending(directory, reportPath, reportId, scriptId, config, manifest)) return;
+                trusted = true;
+                // A damaged, partial, recovered or independently created export needs human review.
+                if (Directory.EnumerateFileSystemEntries(directory).Any(p =>
+                    p.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                    Path.GetFileName(p).Equals("replay-parts", StringComparison.OrdinalIgnoreCase))) return;
+                using var reader = new StreamReader(config);
+                restored = JsonSerializer.Deserialize<Settings>(reader.ReadToEnd(), JsonSerializerOptions.Web);
+            }
             var evidence = manifest == null ? null : JsonSerializer.Deserialize<RunEvidenceManifest>(manifest);
             if (directory == null || evidence is not { SchemaVersion: 2, ReplayAvailable: true, FrameCount: >= 2 }
                 || evidence.ReportId != reportId || evidence.ScriptId != scriptId || !MatchesReport(reportPath, reportId))
@@ -41,6 +67,11 @@ internal sealed class RunVideoExporter(Func<ProcessStartInfo, Task<bool>>? encod
                 return;
             }
 
+            if (interrupted != null && (evidence.WasCancelled || !RunReportWriter.MatchesHistory(evidence, interrupted, reportId) ||
+                evidence.MissingFileCount != 0 || evidence.OmittedFrameCount != 0 ||
+                !evidence.Frames.Zip(evidence.Frames.Skip(1)).Any(p => p.Second.Sequence - p.First.Sequence == 1) ||
+                evidence.Frames.Any(f => f.GameFile == null || !RunEvidenceWriter.TryFramePath(
+                    directory, f.Sequence, RunFrameKinds.Game, f.GameFile, out _)))) return;
             using var replay = File.OpenText(Path.Combine(directory, "replay.html"));
             if (!RunEvidenceWriter.ReplayMatches(evidence, replay.ReadToEnd()))
             {
@@ -49,7 +80,8 @@ internal sealed class RunVideoExporter(Func<ProcessStartInfo, Task<bool>>? encod
             }
 
             var tool = Path.Combine(paths.BaseDirectory, "tools", "export-run-video.py");
-            var settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(settingsFile), JsonSerializerOptions.Web);
+            var settings = interrupted != null ? restored :
+                JsonSerializer.Deserialize<Settings>(File.ReadAllText(settingsFile), JsonSerializerOptions.Web);
             if (settings == null || !File.Exists(tool) || !Installed(settings.Python, "python.exe")
                 || !Installed(settings.FFmpeg, "ffmpeg.exe")
                 || !File.Exists(Path.Combine(Path.GetDirectoryName(settings.FFmpeg)!, "ffprobe.exe")))
@@ -74,6 +106,7 @@ internal sealed class RunVideoExporter(Func<ProcessStartInfo, Task<bool>>? encod
                 (long)evidence.Frames[^1].Sequence - evidence.Frames[0].Sequence >= evidence.FrameCount;
             if (split) start.ArgumentList.Add("--managed-parts");
             var name = split ? "replay-parts/parts.json" : evidence.HasGaps ? "replay-segment.mp4" : "replay.mp4";
+            if (enabled != null && !enabled()) return;
             var ok = await (encode ?? RunAsync)(start).ConfigureAwait(false);
             var file = new FileInfo(Path.Combine(directory, name));
             if (!ok || !file.Exists || file.Length == 0 || (file.Attributes & FileAttributes.ReparsePoint) != 0)

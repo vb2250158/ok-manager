@@ -293,7 +293,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 AppState.LastExitedAfterQueueLogicalDate = null;
                 _ = StateStore.SaveAsync(AppState);
             }
-            if (GroupSchedulePlanner.InitializeCatchUp(AppState.Scheduling, DateTime.Now))
+            if (GroupSchedulePlanner.InitializeCatchUp(AppState.Scheduling, DateTime.Now) || SchedulingVm.StateMigrated)
                 _ = StateStore.SaveAsync(AppState);
             ApplyManifestsOnce(manifestResult);
 
@@ -313,11 +313,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         if (_disposed) return;
 
         var paths = Paths;
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
             RunMonitor.DeleteExpiredReports(paths, maxAge: TimeSpan.FromDays(_runHistoryStore.RetentionDays));
-            _runHistoryStore.PruneExpired();
-        }); // also after each run
+            await _runHistoryStore.RestoreAfterStartupAsync(_logHub, () => !_disposed && AppState.RunReportEnabled);
+        });
         _ = SyncWindowsStartupInBackgroundAsync();
         _ = SyncWakeTaskAsync();
         _historyReady = InitializeReportsAndAutoRunAsync();
@@ -812,6 +812,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             using var queueDownloads = dialog is null ? _installerService.ForQueueDownloads() : null;
             var installer = queueDownloads ?? _installerService;
             string installedVersion;
+            string? checkoutId = null;
             if (item.UsesGit)
             {
                 var git = dialog is null
@@ -820,6 +821,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 // Local git clone: an update pulls the code and syncs dependencies; 安装 (no virtual
                 // environment yet) creates it and installs the dependencies.
                 var checkout = item.InstallDirectory;
+                checkoutId = GitCheckoutService.SourceId(checkout);
                 if (repair is not null)
                 {
                     dialog?.SetStage(Loc.Get("Git_RepairChecking"));
@@ -836,6 +838,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     await git.SyncDependenciesAsync(item.Manifest, progress, ct);
                 }
                 installedVersion = await git.GetCurrentVersionAsync(checkout, ct);
+                if (checkoutId is not null && checkoutId != GitCheckoutService.SourceId(checkout))
+                    throw new InvalidOperationException(Loc.Get("Git_CheckoutChanged"));
             }
             else if (_releaseService.FindUpdatableApp(item.Manifest) is { } pyApp)
             {
@@ -902,7 +906,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
             item.InstalledVersion = installedVersion;
             item.RefreshInstallStatus();
-            await SaveRepairedAsync(item, repair);
+            await SaveInstalledStateAsync(item, repair, checkoutId);
 
             item.ProgressPercent = 100;
             item.RunState = ScriptRunState.Idle;
@@ -1252,6 +1256,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         {
             _activeQueueVisitedIds = visited;
             QueueVm.IsQueueRunning = true;
+            if (flows is null && scheduledSlot.HasValue) _startingPlans = null;
         }
         if (AppState.Scheduling.KeepAwakeWhileRunning)
             _queueKeepAwake ??= new KeepAwakeHold("queue");
@@ -1285,6 +1290,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         var liveEntry = new RunHistoryEntry { IsQueueRun = !single, StartedAt = queueStartedAt };
         var scheduledLog = _activeScheduledLog = scheduledSlot.HasValue && Guid.TryParseExact(liveEntry.Id, "N", out var queueId)
             ? new LogHubService.ScheduledRun(_logHub, queueId) : null;
+        if (flows is null && scheduledSlot is { } queueSlot) scheduledLog?.Accepted(queueSlot);
         var runItems = liveEntry.Items;
         string DisconnectStatus() => Loc.Get(ct.IsCancellationRequested
             ? "Main_ChildDisconnectAfterStop"
@@ -1814,7 +1820,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
             Task RunManualAsync(ScriptItemViewModel script) =>
                 ParallelQueue.RunManualProjectAsync(new(script.Id, script.QueueTaskName), visited,
-                    () => RunProjectAsync(script), ProjectFailed, ct);
+                    () => RunProjectAsync(script, batchSlot: scheduledSlot), ProjectFailed, ct);
 
             async Task RunPlansAsync()
             {
@@ -2819,6 +2825,19 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
+    /// <summary>Simple mode: run the queue as Start Queue would, with whatever it holds now.</summary>
+    private async Task StartScheduledQueueAsync(DateTime slot)
+    {
+        var starting = new object();
+        _startingPlans = starting;
+        try { await RunQueueAsync(isAutomatic: true, scheduledSlot: slot); }
+        catch (Exception ex) { _logHub.LogError("system", ex.Message, Loc.Get("Sched_Title")); }
+        finally
+        {
+            if (_startingPlans == starting) _startingPlans = null;
+        }
+    }
+
     private Task EvaluateQueueTriggerAsync()
     {
         var mode = AppState.QueueStartMode;
@@ -2911,16 +2930,19 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             var stopping = stopped || QueueVm.IsStopping;
             if (batch is null || (_startingPlans is not null && !stopping)) return Task.CompletedTask;
             var known = ScriptsVm.Scripts.Select(x => x.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            // A simple run uses the live queue. Only advanced plans can join an existing plan run.
+            var append = batch.UsesQueue ? null : _appendPlans;
             var availability = batch.Availability(now,
-                stopping || QueueVm.IsSingleRunActive || (_appendPlans is null && QueueVm.IsQueueRunning),
-                _appendPlans is null ? ScriptsVm.Scripts.Select(x => x.RunState) : []);
+                stopping || QueueVm.IsSingleRunActive || (append is null && QueueVm.IsQueueRunning),
+                append is null ? ScriptsVm.Scripts.Select(x => x.RunState) : []);
             HashSet<string>? today = null;
             IReadOnlySet<string> CompletedAt(DateTime slot) => slot.AddMinutes(1) > now
                 ? today ??= CompletedProjects(timestamp)
                 : GroupSchedulePlanner.SuccessfulProjects(_history.Concat(_pendingQueueHistory), timestamp,
                     AppState, ProjectResetHour, new DateTimeOffset(slot));
             var decisions = batch.Decide(availability, CompletedAt, known.Contains,
-                id => (today ??= CompletedProjects(timestamp)).Contains(id));
+                id => (today ??= CompletedProjects(timestamp)).Contains(id),
+                hasQueuedProjects: batch.UsesQueue && ScriptsVm.Scripts.Any(x => x.IsInQueue));
             if (decisions.Count == 0) return Task.CompletedTask;
 
             batch.MarkFired();
@@ -2939,7 +2961,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             var flows = requested.SelectMany(d => d.Flows).ToList();
             var latest = requested[^1].Slot;
             var dueText = string.Join(" / ", requested.Select(d => d.Label));
-            if (_appendPlans is { } append) append(flows, latest, dueText);
+            if (batch.UsesQueue) _ = StartScheduledQueueAsync(latest);
+            else if (append is not null) append(flows, latest, dueText);
             else _ = StartPlansAsync(flows, latest, dueText);
             return save;
         }

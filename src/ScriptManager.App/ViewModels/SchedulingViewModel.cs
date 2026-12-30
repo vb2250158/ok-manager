@@ -74,13 +74,65 @@ public partial class SchedulingViewModel : ViewModelBase
 
     public async Task RunFromQueueAsync(ScheduleGroupViewModel plan, TimeSpan? time = null)
     {
-        if (!Groups.Contains(plan) || RunPlan is null || Queue is { IsQueueRunning: true } or { IsSingleRunActive: true }) return;
+        if (!AdvancedMode || !Groups.Contains(plan) || RunPlan is null || Queue is { IsQueueRunning: true } or { IsSingleRunActive: true }) return;
         var run = plan.ManualRun(time);
         await SaveNowAsync();
         await RunPlan(run);
     }
 
     public bool DailyRunEnabled => AutoRunMode == QueueAutoRunMode.Scheduled;
+
+    // ---- Simple and advanced mode ----
+
+    /// <summary>Shows and runs the saved plans instead of the one daily time of the queue.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowSimpleSchedule), nameof(Subtitle), nameof(CatchUpDescription))]
+    private bool _advancedMode;
+
+    /// <summary>The daily start time of the queue. Null while the user still has to choose one.</summary>
+    [ObservableProperty]
+    private TimeSpan? _simpleTime;
+
+    /// <summary>The first load took over an earlier schedule, so the state needs saving.</summary>
+    public bool StateMigrated { get; private set; }
+
+    public bool ShowSimpleSchedule => !AdvancedMode && DailyRunEnabled;
+    public string Subtitle => Loc.Get(AdvancedMode ? "Sched_Subtitle" : "Sched_SimpleSubtitle");
+    public string CatchUpDescription => Loc.Get(AdvancedMode ? "Sched_CatchUpDesc" : "Sched_SimpleCatchUpDesc");
+
+    /// <summary>A time was taken over, but its plan was off or the queue holds something else.</summary>
+    public bool IsSimpleTimePaused => ShowSimpleSchedule && SimpleTime.HasValue && _appState.Scheduling.SimpleTime is { Enabled: false };
+    public string EnableSimpleTimeText => Loc.Format("Sched_SimpleEnable", SimpleTime is { } time ? ScheduledRunTime.FormatTime(time) : "");
+
+    public bool HasKeptPlans => !AdvancedMode && Groups.Count > 0;
+    public string KeptPlansText => Loc.Format("Sched_KeptPlans", Groups.Count);
+
+    async partial void OnAdvancedModeChanged(bool value)
+    {
+        if (_isLoading) return;
+        _commitTimer.Stop();
+        _appState.Scheduling.SetAdvancedMode(value, DateTime.Now);
+        RefreshMembers();
+        await SaveSettingsAsync(scheduleChanged: true);
+    }
+
+    partial void OnSimpleTimeChanged(TimeSpan? value)
+    {
+        if (_isLoading || value == _appState.Scheduling.SimpleTime?.TryGetTimeOfDay()) return;
+        if (value is null) { LoadSimpleTime(); return; }
+        _appState.Scheduling.SetSimpleTime(value.Value, DateTime.Now);
+        ScheduleCommit();
+    }
+
+    private void LoadSimpleTime() => SimpleTime = _appState.Scheduling.SimpleTime?.TryGetTimeOfDay();
+
+    [RelayCommand]
+    private async Task EnableSimpleTimeAsync()
+    {
+        if (!_appState.Scheduling.EnableSimpleTime(DateTime.Now)) return;
+        LoadSimpleTime();
+        await SaveSettingsAsync(scheduleChanged: true);
+    }
 
     private void ScheduleCommit()
     {
@@ -150,7 +202,7 @@ public partial class SchedulingViewModel : ViewModelBase
     private IReadOnlyList<QueueAutoRunOption> _autoRunOptions;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(DailyRunEnabled))]
+    [NotifyPropertyChangedFor(nameof(DailyRunEnabled), nameof(ShowSimpleSchedule))]
     [NotifyPropertyChangedFor(nameof(ShowShutdownWakeWarning))]
     [NotifyPropertyChangedFor(nameof(StartRuleHint))]
     private QueueAutoRunOption _selectedAutoRunOption;
@@ -159,7 +211,7 @@ public partial class SchedulingViewModel : ViewModelBase
     {
         QueueAutoRunMode.Scheduled when ScheduledRunPlanner.NextRun(_appState.ActiveSchedule(), DateTime.Now) is { } next =>
             Loc.Format("Sched_TimesDesc", next.AddMinutes(-SelectedWakeLead.Value).ToString("HH:mm"), next.ToString("HH:mm"), MissedHint),
-        QueueAutoRunMode.Scheduled => Loc.Format("Sched_GroupHelp", MissedHint),
+        QueueAutoRunMode.Scheduled => AdvancedMode ? Loc.Format("Sched_GroupHelp", MissedHint) : MissedHint,
         QueueAutoRunMode.Never => Loc.Get("Sched_NoTimesHint"),
         _ => Loc.Get("Sched_AutoRunDesc")
     };
@@ -168,7 +220,7 @@ public partial class SchedulingViewModel : ViewModelBase
         ? Loc.Format("Sched_MissedCaughtUp", (int)_appState.Scheduling.CatchUpLimit.TotalHours)
         : Loc.Get("Sched_MissedSkipped");
 
-    // ---- Missed times (shown below the times of the selected plan) ----
+    // ---- Missed times (shown below the times of the selected plan or the queue) ----
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(StartRuleHint))]
@@ -420,8 +472,11 @@ public partial class SchedulingViewModel : ViewModelBase
             KeepAwakeWhileRunning = s.KeepAwakeWhileRunning;
 
             _appState.QueueAutoRunMode = mode;
-            s.MigrateLegacyTimes(_appState.AddedProjectIds.Where(id =>
-                _appState.Scripts.GetValueOrDefault(id)?.QueueTask is not null), Loc.Get("Sched_DefaultGroup"));
+            var queue = _appState.QueuedTasks();
+            StateMigrated |= s.InitializeSimpleTime(queue, DateTime.Now);
+            s.MigrateLegacyTimes(queue.Keys, Loc.Get("Sched_DefaultGroup"));
+            AdvancedMode = s.AdvancedMode;
+            LoadSimpleTime();
             Groups.Clear();
             foreach (var model in s.Groups)
                 Groups.Add(new ScheduleGroupViewModel(model, ScheduleCommit));
@@ -463,6 +518,8 @@ public partial class SchedulingViewModel : ViewModelBase
 
         OnPropertyChanged(nameof(WakeTimerStatusText));
         OnPropertyChanged(nameof(PowerActionHint));
+        OnPropertyChanged(nameof(Subtitle));
+        OnPropertyChanged(nameof(CatchUpDescription));
         Countdown.RefreshLocalization();
         RefreshMembers();
     }
@@ -488,6 +545,10 @@ public partial class SchedulingViewModel : ViewModelBase
     public void RefreshOverview()
     {
         OnPropertyChanged(nameof(StartRuleHint));
+        OnPropertyChanged(nameof(IsSimpleTimePaused));
+        OnPropertyChanged(nameof(EnableSimpleTimeText));
+        OnPropertyChanged(nameof(HasKeptPlans));
+        OnPropertyChanged(nameof(KeptPlansText));
         var now = DateTime.Now;
         var settings = _appState.Scheduling;
         var next = DailyRunEnabled ? ScheduledRunPlanner.NextRun(settings.ActiveTimes(), now) : null;
@@ -504,9 +565,12 @@ public partial class SchedulingViewModel : ViewModelBase
             NextRunText = $"{DayLabel(n.Date, now.Date)} {n:HH:mm}";
             NextRunRelativeText = RelativeText(n - now);
 
-            var names = settings.Groups.Where(g => ScheduledRunPlanner.NextRun(g.ActiveTimes(), now) == n)
-                .Select(g => g.Name).Where(name => name.Length > 0);
-            NextRunText += " · " + string.Join(" / ", names);
+            if (AdvancedMode)
+            {
+                var names = settings.Groups.Where(g => ScheduledRunPlanner.NextRun(g.ActiveTimes(), now) == n)
+                    .Select(g => g.Name).Where(name => name.Length > 0);
+                NextRunText += " · " + string.Join(" / ", names);
+            }
             if (!GroupSchedulePlanner.IsFinalSlot(settings, n))
             {
                 action = PostQueuePowerAction.None;
@@ -521,10 +585,10 @@ public partial class SchedulingViewModel : ViewModelBase
         }
         else
         {
-            NextRunText = SelectedAutoRunOption.Label;
+            NextRunText = ShowSimpleSchedule ? Loc.Get("Sched_QueueSummaryManual") : SelectedAutoRunOption.Label;
             NextRunRelativeText = string.Empty;
             NextRunDetailText = afterQueue;
-            summary = AutoRunMode == QueueAutoRunMode.Never
+            summary = AutoRunMode == QueueAutoRunMode.Never || ShowSimpleSchedule
                 ? Loc.Get("Sched_QueueSummaryManual")
                 : Loc.Format("Sched_QueueSummaryAuto", NextRunText);
         }
@@ -533,8 +597,10 @@ public partial class SchedulingViewModel : ViewModelBase
         var anyAutomatic = AutoRunMode != QueueAutoRunMode.Never;
         var queued = QueuedCountProvider?.Invoke() ?? 1;
         OverviewWarning = DailyRunEnabled && next is null
-            ? Loc.Get("Plan_NoActive")
-            : anyAutomatic && next is null && queued == 0
+            ? Loc.Get(AdvancedMode ? "Plan_NoActive"
+                : IsSimpleTimePaused ? "Sched_SimplePaused"
+                : HasKeptPlans ? "Sched_SimpleAmbiguous" : "Sched_SimpleChoose")
+            : anyAutomatic && (next is null || !AdvancedMode) && queued == 0
             ? Loc.Get("Sched_WarnQueueEmpty")
             : next is not null && WakeToRun && WakeTimerState is WakeTimerState.Disabled or WakeTimerState.ImportantOnly
                 ? Loc.Get("Sched_WarnWakeTimersOff")
@@ -607,6 +673,11 @@ public partial class SchedulingViewModel : ViewModelBase
         var wasScheduled = _appState.QueueStartMode == QueueAutoRunMode.Scheduled;
         _commitTimer.Stop();
         _appState.QueueAutoRunMode = value.Mode;
+        if (ShowSimpleSchedule && !wasScheduled)
+        {
+            _appState.Scheduling.EnableSimpleTime(DateTime.Now);
+            LoadSimpleTime();
+        }
         if (DailyRunEnabled && !wasScheduled)
             foreach (var time in _appState.ActiveSchedule())
                 time.LastFiredSlot = ScheduledRunPlanner.FormatSlot(DateTime.Now);

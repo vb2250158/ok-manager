@@ -1715,6 +1715,8 @@ public sealed class RdpChildSessionHost : IDisposable
         }
     }
 
+    private static readonly Color BarMutedForeground = Color.FromArgb(160, 160, 170);
+
     private sealed class NoFocusButton : Button
     {
         public NoFocusButton()
@@ -1723,6 +1725,23 @@ public sealed class RdpChildSessionHost : IDisposable
         }
 
         protected override bool ShowFocusCues => false;
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Enabled)
+            {
+                base.OnPaint(e);
+                return;
+            }
+
+            // WinForms ignores ForeColor for disabled flat buttons and darkens the already dark
+            // preview background to draw their text. Keep real disabled semantics in read-only mode.
+            e.Graphics.Clear(BackColor);
+            ControlPaint.DrawBorder(e.Graphics, ClientRectangle, FlatAppearance.BorderColor, ButtonBorderStyle.Solid);
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, BarMutedForeground,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
+                | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+        }
     }
 
     private sealed class CaptionButton : Control
@@ -2668,7 +2687,7 @@ public sealed class RdpChildSessionHost : IDisposable
         {
             // Segoe MDL2 Assets: E74F Mute, E767 Volume.
             _muteButton.Text = _audioMuted ? "\uE74F" : "\uE767";
-            _muteButton.ForeColor = _audioMuted ? Color.FromArgb(160, 160, 170) : Color.FromArgb(240, 240, 245);
+            _muteButton.ForeColor = _audioMuted ? BarMutedForeground : Color.FromArgb(240, 240, 245);
             _barToolTip.SetToolTip(_muteButton, Loc.Get(_audioMuted ? "Child_PreviewUnmuteTip" : "Child_PreviewMuteTip"));
         }
 

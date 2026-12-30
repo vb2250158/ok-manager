@@ -3,6 +3,15 @@
 Each release has a `## vX.Y.Z (YYYY-MM-DD)` section. The release workflow copies the section of the
 tagged version into the GitHub release notes, and OK-Manager shows it as the update notes.
 
+## v0.1.67 (2026-12-30)
+- The Task plans page has a new **Advanced mode** switch. It is off by default for everyone, including existing users who already had several plans. With it off you only choose one daily start time. At that time, or when catching up, OK-Manager runs the project queue as it is then: its projects, order, tasks and parallel settings.
+- Your earlier plans, times and steps are all kept, but they do not run or wake the PC while advanced mode is off. To keep using them, turn on **Advanced mode** on the Task plans page. It then stays on after a restart, and switching back and forth loses neither set of settings.
+- Please check your start time on the Task plans page after updating. A single active time is kept as is when the queue holds nothing the plan did not. It is paused if the queue is empty or holds other projects or tasks: check the queue, then click **Enable**. If you had several different times, choose one yourself or turn on advanced mode. Times that passed before the update or a switch do not start at once.
+- Wake, startup, queue parallelism and power settings are now shown directly instead of inside a collapsed section.
+- Fixed queue runs dropping MAA's "exit PC client" setting when newer MAA versions save the post-run actions as text. Thanks to @wxhwuxiaohang (#158).
+- Starting with v0.1.67, OK-Manager keeps settings written by a newer version unchanged, so going back between these versions no longer loses them. v0.1.66 and older lack this protection: after going back to them, they run the saved plans as before and discard the advanced mode switch and the daily start time.
+- Fixed unreadable labels on disabled buttons in the Child Session preview while it is read-only.
+
 ## v0.1.66 (2026-12-28)
 - The NIKKE CN helper now rejects unsupported arguments before opening WeGame. Asking for a single task no longer starts the full daily routine.
 - Fork integration keeps each original time on catch-up receipts. Once-per-day plans use the project reset hour and the actual assistant start. A stop or a busy manual session consumes the slot.

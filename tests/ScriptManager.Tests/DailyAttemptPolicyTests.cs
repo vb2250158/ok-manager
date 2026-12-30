@@ -175,6 +175,28 @@ public sealed class DailyAttemptPolicyTests
         Assert.True(DailyAttemptPolicy.ShouldSkip(new(SkipIfDone: true), Scope, [row], [], Now, Confirm));
     }
 
+    [Theory]
+    [InlineData(false, false, false, "dispatch-not-requested")]
+    [InlineData(false, false, true, null)]
+    [InlineData(false, true, false, null)]
+    [InlineData(true, true, false, "dispatch-unverified")]
+    [InlineData(true, false, false, "dispatch-unverified")]
+    public void FailedHandoffDoesNotCountOrImplyAnAssistantStart(bool handedOff, bool preflight,
+        bool cancelled, string? expected)
+    {
+        var row = new QueueAttempt(Now, 1).Record(Target, new RunHistoryItem
+        {
+            ScriptId = Scope.ScriptId, TaskName = Scope.TaskName, StartedAt = Now, EndedAt = Now,
+            Status = cancelled ? RunHistoryItemStatus.Cancelled : RunHistoryItemStatus.Failed, ExitCode = -1
+        });
+        var result = new ScriptRunResult(row.ScriptId, -1, cancelled) { PreflightFailed = preflight };
+        Assert.Null(DailyAttemptPolicy.RecordReceipt(row, handedOff ? Scope : null, result, [], []));
+        Assert.Equal(expected, row.ClaimReason);
+        Assert.Null(row.AssistantStartedAt);
+        Assert.Null(row.RunCount);
+        Assert.False(DailyAttemptPolicy.ShouldSkip(new(1, true), Scope, [row], [], Now, Confirm));
+    }
+
     [Fact]
     public void MissingRejectedAndOutOfRangeReceiptsCannotCreateAttempts()
     {

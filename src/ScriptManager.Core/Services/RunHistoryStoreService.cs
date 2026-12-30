@@ -175,14 +175,22 @@ public sealed partial class RunHistoryStoreService
     /// <summary>
     /// Prunes entries older than <paramref name="maxAge"/> (default 7 days) from <c>history.json</c>.
     /// </summary>
-    public void PruneExpired(DateTimeOffset? now = null, TimeSpan? maxAge = null)
+    public void PruneExpired(DateTimeOffset? now = null, TimeSpan? maxAge = null) =>
+        PruneAndSnapshot(now, maxAge);
+
+    // Use the same durable rows as the startup index. Release the history lock before any encoding.
+    public Task RestoreAfterStartupAsync(LogHubService logs, Func<bool> canResume) =>
+        RunVideoExporter.Shared.ResumePendingAsync(_paths, PruneAndSnapshot(null, null), logs, canResume,
+            () => DateTimeOffset.Now - TimeSpan.FromDays(RetentionDays));
+
+    private List<RunHistoryEntry> PruneAndSnapshot(DateTimeOffset? now, TimeSpan? maxAge)
     {
         var current = now ?? DateTimeOffset.Now;
         var cutoff = current - (maxAge ?? TimeSpan.FromDays(RetentionDays));
 
         // A crash during the first target may have left only a timestamped progress page.
         if (!File.Exists(HistoryFilePath) && !File.Exists(IndexFilePath))
-            return;
+            return [];
 
         _ioLock.Wait();
         try
@@ -191,8 +199,9 @@ public sealed partial class RunHistoryStoreService
             try { entries = ReadCleanupHistory(); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
-                return; // An unreadable history is not an empty history or an empty index.
+                return []; // An unreadable history is not an empty history or an empty index.
             }
+            if (entries.Any(e => e?.Items == null || e.Items.Any(i => i == null))) return [];
             var kept = entries.Where(e => IsRecent(e, cutoff)).OrderByDescending(e => e.StartedAt).ToList();
             if (kept.Count != entries.Count)
             {
@@ -200,6 +209,7 @@ public sealed partial class RunHistoryStoreService
             }
             // Also rebuild on startup after a crash, a locked index or report retention cleanup.
             QueueIndex(kept);
+            return kept;
         }
         finally
         {

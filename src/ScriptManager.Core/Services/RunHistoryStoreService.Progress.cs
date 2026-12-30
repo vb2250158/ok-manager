@@ -20,8 +20,9 @@ public sealed partial class RunHistoryStoreService
             var start = state.QueueStartMode;
             mode = !Enum.IsDefined(start) ? ScheduleMode.Unknown :
                 start != QueueAutoRunMode.Scheduled ? ScheduleMode.Off :
-                state.ActiveSchedule().Any() ? ScheduleMode.Enabled :
-                state.Scheduling.Groups.Any(g => g.Enabled && g.Times.Any(t => t.ActiveTimeOfDay.HasValue))
+                state.ActiveSchedule().Any() && (state.Scheduling.AdvancedMode || state.QueuedTasks().Count > 0)
+                    ? ScheduleMode.Enabled :
+                state.Scheduling.ActivePlans().Any(g => g.Enabled && g.Times.Any(t => t.ActiveTimeOfDay.HasValue))
                     ? ScheduleMode.NoProjects : ScheduleMode.NoTimes;
         }
         catch (Exception) { mode = ScheduleMode.Unknown; }

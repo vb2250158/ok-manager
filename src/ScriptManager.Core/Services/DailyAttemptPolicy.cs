@@ -5,6 +5,9 @@ namespace ScriptManager.Core.Services;
 /// <summary>Filters for one explicit queue run, independent of scheduler success and process exit.</summary>
 public static class DailyAttemptPolicy
 {
+    internal const string DispatchNotRequested = "dispatch-not-requested";
+    internal const string DispatchUnverified = "dispatch-unverified";
+
     public static DailyAttemptScope Resolve(AppPaths paths, string scriptId, string? taskName, string targetKey,
         string? march7thAccountKey, int defaultResetHour, DateTimeOffset now)
     {
@@ -80,12 +83,22 @@ public static class DailyAttemptPolicy
     public static DailyAttemptScope? RecordReceipt(RunHistoryItem item, DailyAttemptScope? requested,
         ScriptRunResult result, IEnumerable<RunHistoryItem> history, IEnumerable<ClearedAttempt>? cleared)
     {
-        if (requested is null || result.PreflightFailed) return null;
-        if (result.AssistantStartedAt is not { } started || started < item.StartedAt || started > item.EndedAt ||
+        // Only OnDispatch supplies a scope. Losing the child connection after sending
+        // a request can also set PreflightFailed, so that flag alone cannot prove non-dispatch.
+        if (requested is null)
+        {
+            if (item.Status == RunHistoryItemStatus.Failed && item.AttemptId != null &&
+                item.ScriptId == result.ScriptId && !result.WasCancelled && !result.PreflightFailed &&
+                result.AssistantStartedAt is null)
+                item.ClaimReason ??= DispatchNotRequested;
+            return null;
+        }
+        if (result.PreflightFailed || result.AssistantStartedAt is not { } started ||
+            started < item.StartedAt || started > item.EndedAt ||
             item.ScriptId != result.ScriptId || item.ScriptId != requested.ScriptId ||
             item.TaskName != requested.TaskName || item.TargetKey != requested.TargetKey)
         {
-            item.ClaimReason = "dispatch-unverified";
+            item.ClaimReason = DispatchUnverified;
             return null;
         }
         item.AssistantStartedAt = started;
