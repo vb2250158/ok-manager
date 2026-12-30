@@ -32,20 +32,24 @@ public static partial class OfficialLauncher
     internal static bool IsNteHost(OfficialLauncherProfile profile, Window host) =>
         Path.GetFullPath(profile.UiLauncherPath!).Equals(host.Image, StringComparison.OrdinalIgnoreCase);
 
+    internal static bool IsNteUpdateLabel(OfficialLauncherProfile profile, string name) =>
+        name == "开始更新" && profile.UpdateButton is "更新" or "开始更新";
+
     internal static bool NteConflict(int type, string name, bool interactive) =>
         type == ControlType.Button.Id ? name != "" :
         type != ControlType.Text.Id || interactive || (name != "更新公告" && System.Text.RegularExpressions.Regex.IsMatch(name,
-            @"更新|维护|下载|安装|修复|登录|验证|协议|同意|授权|购买|支付|确认|确定|取消|开始|启动|进入游戏"));
+            @"更新|维护|下载|安装|修复|登录|验证|协议|同意|授权|购买|支付|确认|确定|取消|开始|启动|进入游戏|等待|暂停|进度|重试|校验|解压|人机"));
 
     internal static NtePair? MatchNtePair(Window host, NteControl button, NteControl text,
         bool rawParent, bool controlParent, bool sameRoot)
     {
         bool Visible(NteControl c) => c.Enabled && !c.Hidden && c.Id.Length > 0 &&
-            c.Pid == host.Pid && (c.Hwnd == 0 || c.Hwnd == host.Handle) && c.Name == "开始游戏" &&
+            c.Pid == host.Pid && (c.Hwnd == 0 || c.Hwnd == host.Handle) && c.Name == button.Name &&
             c.Bounds.Width > 10 && c.Bounds.Height > 10 &&
             c.Bounds.Left >= int.MinValue && c.Bounds.Right <= int.MaxValue &&
             c.Bounds.Top >= int.MinValue && c.Bounds.Bottom <= int.MaxValue;
-        if (!rawParent || !controlParent || !sameRoot || !Visible(button) || !Visible(text) ||
+        if (button.Name is not ("开始游戏" or "开始更新") ||
+            !rawParent || !controlParent || !sameRoot || !Visible(button) || !Visible(text) ||
             button.Id == text.Id || button.Type != ControlType.Button.Id || text.Type != ControlType.Text.Id ||
             !button.Bounds.Contains(text.Bounds)) return null;
         var x = Math.Round(button.Bounds.Left + button.Bounds.Width / 2);
@@ -53,40 +57,59 @@ public static partial class OfficialLauncher
         return text.Bounds.Contains(new Rect(x - 6, y - 6, 12, 12)) ? new(button, text) : null;
     }
 
+    private static NteControl ReadNteControl(AutomationElement element)
+    {
+        var c = element.Current;
+        return new(c.ProcessId, c.NativeWindowHandle, string.Join('.', element.GetRuntimeId()),
+            c.ControlType.Id, c.BoundingRectangle, c.IsEnabled, c.IsOffscreen, c.Name.Trim());
+    }
+
+    internal static bool IsNteUpdateHit(NtePair pair, NteControl? hit) =>
+        pair.Button.Name == "开始更新" && (hit == pair.Button || hit == pair.Text);
+
     private static NtePair? ReadNtePair(AutomationElement root, Window host, AutomationElement button,
         AutomationElement text)
     {
         if (button.Current.ControlType == ControlType.Text) (button, text) = (text, button);
         static bool Parent(TreeWalker view, AutomationElement child, AutomationElement expected) =>
             view.GetParent(child) is { } actual && Automation.Compare(actual, expected);
-        static NteControl Read(AutomationElement e)
-        {
-            var c = e.Current;
-            return new(c.ProcessId, c.NativeWindowHandle, string.Join('.', e.GetRuntimeId()),
-                c.ControlType.Id, c.BoundingRectangle, c.IsEnabled, c.IsOffscreen, c.Name.Trim());
-        }
-        return MatchNtePair(host, Read(button), Read(text),
+        return MatchNtePair(host, ReadNteControl(button), ReadNteControl(text),
             Parent(TreeWalker.RawViewWalker, text, button),
             Parent(TreeWalker.ControlViewWalker, text, button),
             Parent(TreeWalker.ControlViewWalker, button, root));
     }
 
-    // The action is recorded only after the verified click returns. Selecting a pair is not a click.
-    internal static string NteTimeout(OfficialLauncherProfile profile, bool started, AppLanguage language)
+    internal sealed class NteProgress
     {
-        var key = started ? "NTE_Client" : !IsDigest(profile.UiLauncherSha256) ? "NTE_Version" : "NTE_Changed";
+        internal volatile bool UpdateSent;
+    }
+
+    // The action is recorded only after the verified click returns. Selecting a pair is not a click.
+    internal static string NteTimeout(OfficialLauncherProfile profile, bool started, AppLanguage language,
+        bool updateSent = false)
+    {
+        var key = started ? "NTE_Client" : !IsDigest(profile.UiLauncherSha256) ? "NTE_Version" :
+            updateSent ? "NTE_UpdateSent" : "NTE_Changed";
         return string.Format(Loc.Get("NTE_TimeoutFmt", language), Loc.Get(key, language));
     }
 
-    // This Qt pair advertises Invoke twice. Invoking the outer button can just raise the launcher.
+    // Start still requires both Invoke patterns. Updates rely on the verified pair and a
+    // fresh UIA hit at its center. Neither action uses a generic Invoke as a fallback.
     internal static Observation ChooseNteAction(Window host, int candidates, int starts, int updates,
-        bool conflict, Func<NtePair?> read, List<Rect>? extras = null) =>
-        !conflict && candidates == 2 && starts == 2 && updates == 0 && read() is { } pair &&
-        extras?.Any(r => r.IsEmpty || r.IntersectsWith(pair.Button.Bounds)) != true
-            ? new Observation(Step.Start, Reason: Loc.Get("NTE_Changed"), LauncherOwner: host) { Nte = pair }
-            : new(Step.Wait, Reason: Loc.Get("NTE_Changed"));
+        bool conflict, Func<NtePair?> read, List<Rect>? extras = null)
+    {
+        var changed = Loc.Get("NTE_Changed");
+        if (conflict || candidates != 2 || updates != 0 || starts is not (0 or 2) || read() is not { } pair ||
+            extras?.Any(r => r.IsEmpty || r.IntersectsWith(pair.Button.Bounds)) == true)
+            return new(Step.Wait, Reason: changed);
+        if (starts == 2 && pair.Button.Name == "开始游戏")
+            return new(Step.Start, Reason: changed, LauncherOwner: host) { Nte = pair };
+        if (starts == 0 && pair.Button.Name == "开始更新")
+            return new(Step.Update, Reason: "等待官方更新完成", LauncherOwner: host) { Nte = pair };
+        return new(Step.Wait, Reason: changed);
+    }
 
-    private static Observation PlanNteStart(OfficialLauncherProfile profile, Window host, Observation state,
+    private static Observation PlanNteAction(OfficialLauncherProfile profile, Window host, Observation state,
         CancellationToken token, long? deadline)
     {
         var button = state.Nte!.Target(profile, host);
@@ -152,12 +175,18 @@ public static partial class OfficialLauncher
                 CheckLaunchDeadline(token, deadline, Environment.TickCount64);
                 if (Environment.TickCount64 - readAt >= 2000) throw new InvalidOperationException(changed);
             }
+            bool Hit()
+            {
+                if (state.Step != Step.Update) return true;
+                var point = new System.Windows.Point(button.Center.X, button.Center.Y);
+                return AutomationElement.FromPoint(point) is { } hit && IsNteUpdateHit(state.Nte, ReadNteControl(hit));
+            }
             SilverButton? Read()
             {
                 // Hash before the final UIA read, so slow disk I/O cannot age the verified button.
                 if (moved) Pin();
                 readAt = Environment.TickCount64;
-                if (!Visible() || InspectControls(profile, host).Nte != state.Nte) return null;
+                if (!Visible() || InspectControls(profile, host).Nte != state.Nte || !Hit()) return null;
                 Check();
                 return Visible() ? button : null;
             }
@@ -176,7 +205,7 @@ public static partial class OfficialLauncher
             }, () => GetCursorPos(out var p) ? (p.X, p.Y) : (-1, -1), () =>
             {
                 Check();
-                if (!Visible() || !GetCursorPos(out var p) || (p.X, p.Y) != button.Center || !Quiet() || !Foreground())
+                if (!Visible() || !Hit() || !GetCursorPos(out var p) || (p.X, p.Y) != button.Center || !Quiet() || !Foreground())
                     throw new InvalidOperationException(changed);
                 VerifyFresh();
                 mouse_event(2, 0, 0, 0, 0);

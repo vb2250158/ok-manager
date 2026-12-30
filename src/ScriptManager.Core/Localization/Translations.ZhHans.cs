@@ -721,7 +721,8 @@ internal static partial class Translations
         ["Main_ChildConnecting"] = "正在连接本地回环 RDP 子会话并启动代理...",
         ["Main_ChildConnected"] = "子会话已连接，运行代理已就绪。",
         ["NTE_Client"] = "已点击「开始游戏」，但未等到异环游戏窗口。",
-        ["NTE_Changed"] = "未能确认异环的「开始游戏」按钮可安全点击。",
+        ["NTE_Changed"] = "未能确认异环启动器按钮可安全点击。",
+        ["NTE_UpdateSent"] = "已点击「开始更新」，尚未确认异环可以启动。请核对更新进度。",
         ["NTE_Version"] = "异环启动器文件指纹不符，请核对官方版本并更新绑定。",
         ["NTE_TimeoutFmt"] = "{0}本次启动超时，已跳过此项。",
         ["SP_TimeoutFmt"] = "白银之城启动超时，已跳过此项。{0}{1}",

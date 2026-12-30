@@ -51,6 +51,7 @@ public static partial class OfficialLauncher
         var waitToken = startup?.Token ?? token;
         var reason = "等待官方启动器或游戏窗口";
         var startedHere = false;
+        var nte = RequiresNtePair(profile) ? new NteProgress() : null;
         var isSilver = id.Equals("ok-spa", StringComparison.OrdinalIgnoreCase);
         using var silverRoot = SilverSession.Enabled(id, profile, mainDesktop) ? new Process() : null;
         var silver = isSilver ? new SilverProgress
@@ -110,7 +111,7 @@ public static partial class OfficialLauncher
                     isSilver ? () => WaitForSilverClient(FindBoundClient(profile, out _)) :
                     profile.EndfieldPage == null ? null : () => WaitForEndfield(profile),
                 afterLaunch: profile.WeGameVisual is { } page ? () => InspectWeGameVisual(profile, page, shortcut!, waitToken, deadline) : null,
-                silver: silver),
+                silver: silver, nte: nte),
                 waitToken).ConfigureAwait(false);
             if (startedHere && startup != null)
             {
@@ -130,8 +131,9 @@ public static partial class OfficialLauncher
         {
             if (silver != null)
                 throw new TimeoutException(silver.Timeout(GetForegroundWindow(), Localization.Loc.CurrentLanguage));
-            if (RequiresNtePair(profile))
-                throw new TimeoutException(NteTimeout(profile, Volatile.Read(ref startedHere), Localization.Loc.CurrentLanguage));
+            if (nte != null)
+                throw new TimeoutException(NteTimeout(profile, Volatile.Read(ref startedHere),
+                    Localization.Loc.CurrentLanguage, nte.UpdateSent));
             if (profile.WeGameVisual != null)
                 throw new TimeoutException(Localization.Loc.Format("WG_TimeoutFmt", Volatile.Read(ref reason)));
             if (profile.EndfieldPage != null)
@@ -146,7 +148,8 @@ public static partial class OfficialLauncher
     internal static async Task<Window> WaitForClientAsync(Func<Observation> inspect,
         Func<CancellationToken, Task> delay, Action<string> status, CancellationToken token, Action? started = null,
         Func<SilverButton, CancellationToken, bool>? press = null, Action<Window>? starting = null,
-        Func<Observation>? afterStart = null, Func<Observation>? afterLaunch = null, SilverProgress? silver = null)
+        Func<Observation>? afterStart = null, Func<Observation>? afterLaunch = null, SilverProgress? silver = null,
+        NteProgress? nte = null)
     {
         var sent = new HashSet<Step>();
         Window? previous = null;
@@ -168,6 +171,9 @@ public static partial class OfficialLauncher
                 current = new(Step.Wait, Reason: "等待官方启动器完成自更新") { SilverWait = SilverStage.Update };
             }
             token.ThrowIfCancellationRequested();
+            // The updater can briefly hide its window while the original launcher still exists.
+            if (nte?.UpdateSent == true && current.Step == Step.Launch)
+                current = new(Step.Wait, Reason: Localization.Loc.Get("NTE_UpdateSent"));
             status(current.Reason);
             silver?.Observed(current);
             // Discard a splash window, a client that exited, or an HWND recycled between observations.
@@ -209,6 +215,8 @@ public static partial class OfficialLauncher
                 if (current.Step == Step.Start && current.LauncherOwner is { } host) starting?.Invoke(host);
                 token.ThrowIfCancellationRequested();
                 current.Invoke();
+                if (current.Step == Step.Update && current.Nte != null)
+                    (nte ??= new NteProgress()).UpdateSent = true;
                 token.ThrowIfCancellationRequested();
                 if (current.Step == Step.Start) started?.Invoke();
             }
@@ -253,7 +261,7 @@ public static partial class OfficialLauncher
             {
                 var state = InspectControls(profile, launcher);
                 if (state.Nte != null)
-                    return PlanNteStart(profile, launcher, state, token, deadline);
+                    return PlanNteAction(profile, launcher, state, token, deadline);
                 // A real HYP shortcut can select a game in a window already showing another game.
                 // Recheck the selected page before touching any start/update button.
                 if (state.Step != Step.Select || state.Invoke != null || profile.Arguments is not { Length: > 0 })
@@ -405,19 +413,24 @@ public static partial class OfficialLauncher
         foreach (AutomationElement element in controls)
         {
             var control = releaseOnly ? element.Cached : element.Current;
+            // A nested NTE update is a single physical action. Never also queue an Invoke on
+            // either member, even if the launcher advertises only one (or no) Invoke pattern.
+            var offscreen = control.IsOffscreen;
+            if (offscreen && nte == null) continue;
+            var name = control.Name.Trim();
+            var nteUpdate = nte != null && IsNteUpdateLabel(profile, name);
             if (nte != null)
             {
-                if (control.Name.Trim() == profile.StartButton) nte.Add(element);
-                else if (!control.IsOffscreen)
+                if (nteUpdate || name == profile.StartButton) nte.Add(element);
+                else if (!offscreen)
                 {
                     nteConflict |= control.ProcessId != window.Pid ||
-                        NteConflict(control.ControlType.Id, control.Name.Trim(), control.ControlType == ControlType.Text &&
+                        NteConflict(control.ControlType.Id, name, control.ControlType == ControlType.Text &&
                             (control.IsKeyboardFocusable || element.TryGetCurrentPattern(InvokePattern.Pattern, out _)));
                     (nteExtras ??= []).Add(control.BoundingRectangle);
                 }
             }
-            if (control.IsOffscreen) continue;
-            var name = control.Name.Trim();
+            if (offscreen) continue;
             if (releaseOnly && SilverBusy(name, control.ControlType == ControlType.ProgressBar))
                 return new(Step.Wait) { SilverWait = SilverStage.Update };
             if (control.IsPassword || name is "扫码登录" or "手机号登录" or "短信验证码" or "密码登录" or
@@ -461,7 +474,7 @@ public static partial class OfficialLauncher
             if (kuro != null && (control.ControlType != ControlType.Button ||
                 !kuro.Observe(name, control.ClassName, control.ProcessId,
                     control.IsEnabled && (name == profile.StartButton || name == profile.UpdateButton)))) continue;
-            if (!control.IsEnabled || (name != profile.StartButton && name != profile.UpdateButton)) continue;
+            if (nteUpdate || !control.IsEnabled || (name != profile.StartButton && name != profile.UpdateButton)) continue;
             if (silver && name == profile.StartButton)
             {
                 // The Qt text provider reports Invoke success even when the launcher does nothing.

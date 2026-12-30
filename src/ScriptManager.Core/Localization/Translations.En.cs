@@ -721,7 +721,8 @@ internal static partial class Translations
         ["Main_ChildConnecting"] = "Connecting loopback RDP child session and starting agent...",
         ["Main_ChildConnected"] = "Child session connected; agent is ready.",
         ["NTE_Client"] = "Clicked Start Game, but the NTE game window did not appear.",
-        ["NTE_Changed"] = "Could not verify that the NTE Start Game button was safe to click.",
+        ["NTE_Changed"] = "Could not verify that the NTE launcher button was safe to click.",
+        ["NTE_UpdateSent"] = "Clicked Update. Check the update progress before starting NTE.",
         ["NTE_Version"] = "The NTE launcher fingerprint does not match. Verify the official version and update the binding.",
         ["NTE_TimeoutFmt"] = "{0} Launch timed out. Skipped this task.",
         ["SP_TimeoutFmt"] = "Silver Palace timed out. Skipped this task. {0}{1}",
