@@ -376,6 +376,89 @@ public sealed class MaaAndTargetTests : IDisposable
         Assert.Equal(expected, newConfig["Gui"]!["PostActions"]!.GetValue<int>());
     }
 
+    [Theory]
+    [InlineData(ExecutionSessionMode.MainDesktop, "ExitArknights, ExitSelf, SkipOnError, ExitPCClient", 1032)]
+    [InlineData(ExecutionSessionMode.ChildSession, "ExitPCClient", 1032)]
+    [InlineData(ExecutionSessionMode.MainDesktop, "ExitArknights, ExitSelf, SkipOnError", 8)]
+    [InlineData(ExecutionSessionMode.ChildSession, "None", 8)]
+    public async Task MaaRunAdapter_PcPreservesStringFlagExitClientInGuiNewJson(
+        ExecutionSessionMode mode, string saved, int expectedQueued)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(_tempDir, "config")).FullName;
+        var newPath = Path.Combine(dir, "gui.new.json");
+        await File.WriteAllTextAsync(newPath, $$"""
+        { "Current": "Default", "Configurations": { "Default": { "Gui": { "PostActions": {{System.Text.Json.JsonSerializer.Serialize(saved)}} } } } }
+        """);
+
+        var adapter = new MaaRunAdapter(() => null);
+        using (await adapter.PrepareAsync(new ScriptManifest { Id = "maa", Name = "MAA", Executable = "MAA.exe" },
+            _tempDir, ExecutionTarget.Desktop(mode), null, isQueueRun: true))
+        {
+            var running = JsonNode.Parse(await File.ReadAllTextAsync(newPath))!["Configurations"]!["Default"]!["Gui"]!;
+            Assert.Equal(expectedQueued, running["PostActions"]!.GetValue<int>());
+
+            // Simulate MAA v6 saving PostActions back as flag names on exit without changing ExitPCClient.
+            var runtimeSaved = expectedQueued == 1032 ? "ExitSelf, ExitPCClient" : "ExitSelf";
+            await File.WriteAllTextAsync(newPath, $$"""
+            { "Current": "Default", "Configurations": { "Default": { "Gui": { "PostActions": {{System.Text.Json.JsonSerializer.Serialize(runtimeSaved)}} } } } }
+            """);
+        }
+
+        var restored = JsonNode.Parse(await File.ReadAllTextAsync(newPath))!["Configurations"]!["Default"]!["Gui"]!;
+        Assert.Equal(saved, restored["PostActions"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData(ExecutionSessionMode.MainDesktop, "ExitArknights, ExitSelf, SkipOnError", "ExitSelf, ExitPCClient", "ExitArknights, ExitSelf, SkipOnError, ExitPCClient")]
+    [InlineData(ExecutionSessionMode.MainDesktop, "None", "ExitSelf, ExitPCClient", "ExitPCClient")]
+    [InlineData(ExecutionSessionMode.ChildSession, "ExitArknights, ExitSelf, SkipOnError, ExitPCClient", "ExitSelf", "ExitArknights, ExitSelf, SkipOnError")]
+    [InlineData(ExecutionSessionMode.ChildSession, "ExitPCClient", "ExitSelf", "None")]
+    public async Task MaaRunAdapter_PcKeepsStringFlagExitClientEditsWhenRestoringOtherActions(
+        ExecutionSessionMode mode, string saved, string edited, string expected)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(_tempDir, "config")).FullName;
+        var newPath = Path.Combine(dir, "gui.new.json");
+        async Task WriteActions(string actions) => await File.WriteAllTextAsync(newPath, $$"""
+        { "Current": "Default", "Configurations": { "Default": { "Gui": { "PostActions": {{System.Text.Json.JsonSerializer.Serialize(actions)}} } } } }
+        """);
+
+        await WriteActions(saved);
+        var adapter = new MaaRunAdapter(() => null);
+        using (await adapter.PrepareAsync(new ScriptManifest { Id = "maa", Name = "MAA", Executable = "MAA.exe" },
+            _tempDir, ExecutionTarget.Desktop(mode), null, isQueueRun: true))
+        {
+            await WriteActions(edited);
+        }
+
+        var restored = JsonNode.Parse(await File.ReadAllTextAsync(newPath))!["Configurations"]!["Default"]!["Gui"]!;
+        Assert.Equal(expected, restored["PostActions"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData(ExecutionSessionMode.MainDesktop, 64, "ExitSelf, ExitPCClient", 1088)]
+    [InlineData(ExecutionSessionMode.ChildSession, 1088, "ExitSelf", 64)]
+    public async Task MaaRunAdapter_PcKeepsNumericSavedWhenMaaWritesStringFlagsOnExit(
+        ExecutionSessionMode mode, int saved, string edited, int expected)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(_tempDir, "config")).FullName;
+        var newPath = Path.Combine(dir, "gui.new.json");
+        await File.WriteAllTextAsync(newPath, $$"""
+        { "Current": "Default", "Configurations": { "Default": { "Gui": { "PostActions": {{saved}} } } } }
+        """);
+
+        var adapter = new MaaRunAdapter(() => null);
+        using (await adapter.PrepareAsync(new ScriptManifest { Id = "maa", Name = "MAA", Executable = "MAA.exe" },
+            _tempDir, ExecutionTarget.Desktop(mode), null, isQueueRun: true))
+        {
+            await File.WriteAllTextAsync(newPath, $$"""
+            { "Current": "Default", "Configurations": { "Default": { "Gui": { "PostActions": {{System.Text.Json.JsonSerializer.Serialize(edited)}} } } } }
+            """);
+        }
+
+        var restored = JsonNode.Parse(await File.ReadAllTextAsync(newPath))!["Configurations"]!["Default"]!["Gui"]!;
+        Assert.Equal(expected, restored["PostActions"]!.GetValue<int>());
+    }
+
     [Fact]
     public async Task MaaRunAdapter_FillsMissingPcClientPathAndKeepsIt()
     {

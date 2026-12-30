@@ -24,6 +24,8 @@ public sealed class MaaRunAdapter : IScriptRunAdapter
     // MAA PostActionSetting.PostActions flags.
     private const int PostActionExitSoftware = 1 << 3;
     private const int PostActionExitPcClient = 1 << 10;
+    private const string PostActionExitPcClientName = "ExitPCClient";
+    private const string PostActionNoneName = "None";
 
     /// <summary>MAA's <c>ConnectConfig.PC</c>: bind the PC client window instead of connecting over ADB.</summary>
     internal const string PcConnectConfigName = "PC";
@@ -240,7 +242,7 @@ public sealed class MaaRunAdapter : IScriptRunAdapter
 
         // Only carry over ExitPCClient. Other saved actions can shut down or suspend the PC.
         int QueuePostActions(JsonNode? saved) => PostActionExitSoftware |
-            (pcMode ? (ReadActions(saved) ?? 0) & PostActionExitPcClient : 0);
+            (pcMode && TryReadExitPcClient(saved, out var exitPc) && exitPc ? PostActionExitPcClient : 0);
 
         const string legacyActionsKey = "MainFunction.PostActions";
 
@@ -312,17 +314,87 @@ public sealed class MaaRunAdapter : IScriptRunAdapter
         return activeConfigName;
     }
 
-    private static int? ReadActions(JsonNode? value) =>
+    private static int? ReadNumericActions(JsonNode? value) =>
         value is JsonValue && int.TryParse(value.ToString(), out var flags) && flags >= 0 ? flags : null;
+
+    // MAA v6 serializes gui.new.json PostActions as comma-separated flag names (e.g. "ExitSelf, ExitPCClient"),
+    // while older configs and gui.json use an integer bitmask. Accept both forms.
+    private static bool TryReadExitPcClient(JsonNode? value, out bool hasExitPcClient)
+    {
+        if (ReadNumericActions(value) is int flags)
+        {
+            hasExitPcClient = (flags & PostActionExitPcClient) != 0;
+            return true;
+        }
+
+        if (TryReadFlagNames(value, out var names))
+        {
+            hasExitPcClient = names.Any(n => string.Equals(n, PostActionExitPcClientName, StringComparison.OrdinalIgnoreCase));
+            return true;
+        }
+
+        hasExitPcClient = false;
+        return false;
+    }
+
+    private static bool TryReadFlagNames(JsonNode? value, out List<string> names)
+    {
+        names = new List<string>();
+        if (value is not JsonValue jsonValue || !jsonValue.TryGetValue<string>(out var text) || string.IsNullOrWhiteSpace(text))
+            return false;
+
+        foreach (var part in text.Split(','))
+        {
+            var token = part.Trim();
+            if (token.Length == 0 || !IsEnumIdentifier(token))
+            {
+                names.Clear();
+                return false;
+            }
+            names.Add(token);
+        }
+
+        return names.Count > 0;
+    }
+
+    private static bool IsEnumIdentifier(string token)
+    {
+        if (!char.IsLetter(token[0]) && token[0] != '_')
+            return false;
+        for (var i = 1; i < token.Length; i++)
+        {
+            if (!char.IsLetterOrDigit(token[i]) && token[i] != '_')
+                return false;
+        }
+        return true;
+    }
 
     // ExitPCClient belongs to the user even while the queue controls the other bits.
     private static JsonNode? RestoreActions(JsonNode? saved, JsonNode? current, bool asString)
     {
-        if (ReadActions(current) is not int now)
+        if (!TryReadExitPcClient(current, out var nowHasExitPc))
             return saved;
 
-        var original = ReadActions(saved) ?? 0;
-        var restored = (original & ~PostActionExitPcClient) | (now & PostActionExitPcClient);
+        if (TryReadFlagNames(saved, out var savedNames))
+        {
+            var hadExitPc = savedNames.Any(n => string.Equals(n, PostActionExitPcClientName, StringComparison.OrdinalIgnoreCase));
+            if (hadExitPc == nowHasExitPc)
+                return saved;
+
+            var merged = savedNames
+                .Where(n => !string.Equals(n, PostActionNoneName, StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(n, PostActionExitPcClientName, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (nowHasExitPc)
+                merged.Add(PostActionExitPcClientName);
+
+            return JsonValue.Create(merged.Count == 0 ? PostActionNoneName : string.Join(", ", merged));
+        }
+
+        var original = ReadNumericActions(saved) ?? 0;
+        var restored = nowHasExitPc
+            ? original | PostActionExitPcClient
+            : original & ~PostActionExitPcClient;
         if (original == restored)
             return saved;
 
