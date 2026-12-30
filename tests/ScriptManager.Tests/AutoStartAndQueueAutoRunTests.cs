@@ -41,6 +41,31 @@ public sealed class AutoStartAndQueueAutoRunTests
         Assert.Equal(PostQueuePowerAction.Shutdown, dst.Scheduling.PowerAction);
     }
 
+    [Theory]
+    [InlineData(PlanMode.Timeline)]
+    [InlineData(PlanMode.Sequence)]
+    public void AppState_CopyFrom_KeepsModernPlansWithNullLegacyIds(PlanMode mode)
+    {
+        var plan = new ScheduleGroup
+        {
+            Mode = mode,
+            ProjectIds = null!,
+            Times = [new ScheduledRunTime { Time = "04:00", Tasks = new() { Projects = { ["morning"] = null } } }],
+            Steps = [new PlanTasks { Projects = { ["daily"] = "saved" } }]
+        };
+        var source = new AppState { Scheduling = new() { Groups = [plan] } };
+        var copy = new AppState();
+
+        copy.CopyFrom(source);
+
+        var group = Assert.Single(copy.Scheduling.Groups);
+        Assert.Equal(mode, group.Mode);
+        Assert.Empty(group.ProjectIds);
+        Assert.Null(plan.ProjectIds);
+        Assert.True(Assert.Single(group.Times).Tasks.Projects.ContainsKey("morning"));
+        Assert.Equal("saved", Assert.Single(group.Steps).Projects["daily"]);
+    }
+
     [Fact]
     public void QueueAutoRunScheduler_NeverMode_NeverTriggers()
     {

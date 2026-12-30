@@ -30,6 +30,8 @@ public sealed class StateStoreReadTests : IDisposable
     [InlineData("""{"Scheduling":{"Times":[null]}}""")]
     [InlineData("""{"Scheduling":{"Times":[{"Time":"04:00"},null]}}""")]
     [InlineData("""{"Scheduling":{"Groups":[null]}}""")]
+    [InlineData("""{"Scheduling":{"Groups":[{"ProjectIds":null}]}}""")]
+    [InlineData("""{"Scheduling":{"Groups":[{"ProjectIds":["sample",null]}]}}""")]
     [InlineData("""{"Scheduling":{"Groups":[{"Times":[null]}]}}""")]
     [InlineData("""{"Scheduling":{"Groups":[{"InactiveTimes":[null]}]}}""")]
     [InlineData("""{"Scheduling":{"Groups":[{"Steps":[null]}]}}""")]
@@ -54,7 +56,7 @@ public sealed class StateStoreReadTests : IDisposable
     public async Task LockedStateCannotBeOverwrittenByWindowAfterPreload()
     {
         const string original = """
-            {"Scheduling":{"Times":[{"Time":"04:00"},{"Time":"05:00"}]}}
+            {"AddedProjectIds":["sample"],"Scheduling":{"Times":[{"Time":"04:00"},{"Time":"05:00"}]}}
             """;
         File.WriteAllText(FileName, original);
         var preload = new StateStoreService(Paths);
@@ -67,7 +69,9 @@ public sealed class StateStoreReadTests : IDisposable
         Assert.True(GroupSchedulePlanner.InitializeCatchUp(state.Scheduling, DateTime.Today));
         var window = new StateStoreService(Paths);
         await window.SaveAsync(state);
-        Assert.Equal(["04:00", "05:00"], window.Load().Scheduling.Times.Select(t => t.Time));
+        var saved = window.Load();
+        Assert.Equal(["sample"], saved.AddedProjectIds);
+        Assert.Equal(["04:00", "05:00"], saved.Scheduling.Times.Select(t => t.Time));
     }
 
     [Theory]

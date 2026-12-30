@@ -34,6 +34,22 @@ public enum CloseWindowAction
     Exit
 }
 
+/// <summary>No arguments, remote URL, branch name or executable input. Only the managed updater sets this.</summary>
+public sealed record GitRepair(string Source, string Previous, string Applied,
+    bool Submodules, bool Dependencies, bool EnvironmentTouched)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ModuleUpdateStarted { get; init; }
+
+    [JsonIgnore]
+    public bool Valid => Digest(Source) && Digest(Previous) && Digest(Applied) &&
+                         !string.Equals(Previous, Applied, StringComparison.OrdinalIgnoreCase) &&
+                         (Submodules || Dependencies) && (!EnvironmentTouched || Dependencies) &&
+                         (!ModuleUpdateStarted || Submodules);
+
+    private static bool Digest(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
+}
+
 public sealed class InstalledScriptState
 {
     public string ScriptId { get; set; } = string.Empty;
@@ -137,6 +153,7 @@ public sealed class AppState : IJsonOnDeserialized
             times is null || times.Any(t => t?.Tasks is null);
         if (InvalidTimes(Scheduling.Times) || Scheduling.Groups is null ||
             Scheduling.Groups.Any(g => g is null || g.Steps is null || g.Steps.Any(step => step is null) ||
+                (g.Mode == PlanMode.Legacy && (g.ProjectIds is null || g.ProjectIds.Any(id => id is null))) ||
                 InvalidTimes(g.Times) || InvalidTimes(g.InactiveTimes)))
             throw new JsonException("Invalid schedule entry.");
 
@@ -206,6 +223,33 @@ public sealed class AppState : IJsonOnDeserialized
     /// <summary>OK-Manager version of the previous start, to announce an update once. Null on first run.</summary>
     public string? LastRunVersion { get; set; }
     public Dictionary<string, InstalledScriptState> Scripts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    // Cards can share, move or stop referring to a checkout. Its repair history belongs
+    // to that checkout alone, including while the last card is removed and re-added.
+    private readonly Dictionary<string, GitRepair> _gitRepairs = new(StringComparer.Ordinal);
+
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, GitRepair>? PendingGitRepairs
+    {
+        get => _gitRepairs.Count == 0 ? null : _gitRepairs;
+        private set
+        {
+            _gitRepairs.Clear();
+            if (value is null) return;
+            foreach (var (key, repair) in value)
+                if (repair is { Valid: true } && key == repair.Source)
+                    _gitRepairs[key] = repair;
+        }
+    }
+
+    public void RememberGitRepair(GitRepair repair)
+    {
+        if (repair.Valid) _gitRepairs[repair.Source] = repair;
+    }
+
+    public bool ForgetGitRepair(GitRepair repaired) =>
+        _gitRepairs.TryGetValue(repaired.Source, out var current) && current == repaired &&
+        _gitRepairs.Remove(repaired.Source);
 
     /// <summary>Ids of the catalog projects the user has added, in display order. Empty on first run.</summary>
     public List<string> AddedProjectIds { get; set; } = new();
@@ -277,6 +321,7 @@ public sealed class AppState : IJsonOnDeserialized
         AutoHideEmulatorWindow = source.AutoHideEmulatorWindow;
         Notification = source.Notification?.Clone() ?? new NotificationSettings();
 
+        PendingGitRepairs = source.PendingGitRepairs;
         Scripts.Clear();
         foreach (var kv in source.Scripts)
             Scripts[kv.Key] = kv.Value;

@@ -8,6 +8,23 @@ public sealed record ProcessResult(int ExitCode, string StdOut, string StdErr)
     public string CombinedOutput => string.IsNullOrWhiteSpace(StdErr) ? StdOut : StdOut + Environment.NewLine + StdErr;
 }
 
+/// <summary>Optional process isolation for unattended checkout updates.</summary>
+public interface IQueueInstallProcess
+{
+    IQueueInstallProcess ForInstallation(int? timeoutMinutes);
+    IQueueInstallProcess ForExternalTimeout();
+    Task<ProcessResult> RunAsync(ProcessStartInfo start, Action<string>? onLine, CancellationToken stop);
+}
+
+public sealed class QueueInstallStalledException(int? limitMinutes = null)
+    : TimeoutException(limitMinutes is { } limit
+        ? Localization.Loc.Format("Git_InstallTimeout", limit)
+        : Localization.Loc.Format("Git_InstallStalled", InstallerService.QueueNetworkTimeout.TotalMinutes));
+
+/// <summary>Do not write to the checkout until termination of its update processes is confirmed.</summary>
+public sealed class QueueInstallExitUnconfirmedException(Exception cause)
+    : Exception(Localization.Loc.Get("Git_InstallExitUnconfirmed"), cause);
+
 /// <summary>Runs a console tool (git, python, pip) hidden, capturing UTF-8 output, killable on cancel.</summary>
 public static class ProcessRunner
 {
@@ -17,8 +34,9 @@ public static class ProcessRunner
         string workingDirectory,
         Action<string>? onLine = null,
         IReadOnlyDictionary<string, string>? environment = null,
-        CancellationToken cancellationToken = default) =>
-        RunFilteredAsync(fileName, arguments, workingDirectory, null, onLine, environment, cancellationToken);
+        CancellationToken cancellationToken = default,
+        IQueueInstallProcess? queueInstall = null) =>
+        RunFilteredAsync(fileName, arguments, workingDirectory, null, onLine, environment, cancellationToken, queueInstall);
 
     // An optional protocol line may be consumed only from the child's own stdout, never stderr.
     internal static async Task<ProcessResult> RunFilteredAsync(
@@ -28,7 +46,8 @@ public static class ProcessRunner
         Func<string, bool>? consumeStdout,
         Action<string>? onLine = null,
         IReadOnlyDictionary<string, string>? environment = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IQueueInstallProcess? queueInstall = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -52,6 +71,9 @@ public static class ProcessRunner
             foreach (var (key, value) in environment)
                 psi.Environment[key] = value;
         }
+
+        if (queueInstall is not null)
+            return await queueInstall.RunAsync(psi, onLine, cancellationToken).ConfigureAwait(false);
 
         using var process = new Process { StartInfo = psi };
         var stdout = new StringBuilder();

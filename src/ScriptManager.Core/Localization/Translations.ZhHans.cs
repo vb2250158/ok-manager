@@ -660,6 +660,21 @@ internal static partial class Translations
         ["Main_ProjectReady"] = "「{0}」已就绪（{1}）。",
         ["Main_InstallCancelled"] = "已取消安装。",
         ["Main_InstallCancelledStatus"] = "{0}: 已取消安装。",
+        ["Git_PreviousCommit"] = "当前 Git 提交与更新前一致（{0}）。",
+        ["Git_InstallStalled"] = "更新进程连续 {0} 分钟没有读写或计算进展，已停止。",
+        ["Git_InstallTimeout"] = "队列前自动安装已达到本项目的 {0} 分钟时限，已停止。",
+        ["Git_InstallExitUnconfirmed"] = "未能确认更新进程已退出。请先核对进程和本地仓库。",
+        ["Git_RecoveryUnconfirmed"] = "未能确认 Git 已恢复。请核对当前分支和提交后再运行。",
+        ["Git_CheckDependencies"] = "虚拟环境可能已变化，请检查依赖后再运行。",
+        ["Git_RepairPending"] = "上次更新未完成",
+        ["Git_RepairButton"] = "修复",
+        ["Git_RepairTip"] = "核对当前版本，补齐上次未完成的子模块或依赖。",
+        ["Git_RepairBusy"] = "该 Git 目录正在使用，请等项目结束后再修复。",
+        ["Git_RepairInputs"] = "安装配置或依赖文件已更改，请先核对本地改动。",
+        ["Git_RepairModules"] = "有子模块尚未就绪，请检查其配置、版本与本地改动。",
+        ["Git_RepairChecking"] = "正在检查上次未完成的更新",
+        ["Git_RepairNotSaved"] = "未能保存更新中断记录。请检查配置文件是否可写。",
+        ["Git_CheckoutChanged"] = "Git 分支、提交或文件状态与预期不符。",
         ["Main_InstallFailedFmt"] = "安装失败: {0}",
         ["Main_InstallFailedStatus"] = "{0}: 安装失败。",
         ["Main_RunningInMode"] = "正在{0}中运行...",

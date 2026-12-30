@@ -11,6 +11,7 @@ public sealed record InstallResult(bool Succeeded, bool Cancelled, string? Error
     public static readonly InstallResult Success = new(true, false, null);
     public static readonly InstallResult WasCancelled = new(false, true, null);
     public static InstallResult Failed(string error) => new(false, false, error);
+    public bool SkipQueueRun { get; init; }
 }
 
 /// <summary>State of the modal download/install window.</summary>

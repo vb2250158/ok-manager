@@ -660,6 +660,21 @@ internal static partial class Translations
         ["Main_ProjectReady"] = "「{0}」已就緒（{1}）。",
         ["Main_InstallCancelled"] = "已取消安裝。",
         ["Main_InstallCancelledStatus"] = "{0}: 已取消安裝。",
+        ["Git_PreviousCommit"] = "目前的 Git 提交與更新前相同（{0}）。",
+        ["Git_InstallStalled"] = "更新程序連續 {0} 分鐘沒有讀寫或運算進度，已停止。",
+        ["Git_InstallTimeout"] = "佇列前自動安裝已達此專案的 {0} 分鐘時限，已停止。",
+        ["Git_InstallExitUnconfirmed"] = "未能確認更新程序已結束。請先核對程序與本機儲存庫。",
+        ["Git_RecoveryUnconfirmed"] = "未能確認 Git 已還原。請核對目前的分支和提交後再執行。",
+        ["Git_CheckDependencies"] = "虛擬環境可能已變更，請檢查相依性後再執行。",
+        ["Git_RepairPending"] = "上次更新未完成",
+        ["Git_RepairButton"] = "修復",
+        ["Git_RepairTip"] = "核對目前版本，補齊上次未完成的子模組或相依套件。",
+        ["Git_RepairBusy"] = "此 Git 目錄正在使用，請等專案結束後再修復。",
+        ["Git_RepairInputs"] = "安裝設定或相依套件檔案已變更，請先核對本機變更。",
+        ["Git_RepairModules"] = "有子模組尚未就緒，請檢查其設定、版本與本機變更。",
+        ["Git_RepairChecking"] = "正在檢查上次未完成的更新",
+        ["Git_RepairNotSaved"] = "無法儲存更新中斷記錄。請檢查設定檔是否可寫。",
+        ["Git_CheckoutChanged"] = "Git 分支、提交或檔案狀態與預期不符。",
         ["Main_InstallFailedFmt"] = "安裝失敗: {0}",
         ["Main_InstallFailedStatus"] = "{0}: 安裝失敗。",
         ["Main_RunningInMode"] = "正在{0}中執行...",

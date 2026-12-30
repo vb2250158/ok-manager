@@ -389,8 +389,20 @@ public partial class ScriptsViewModel : ViewModelBase
         return AttachItem(new ScriptItemViewModel(manifest, savedState, _paths, _isChildSessionSupportedBySystem, _childSessionMaxResolution));
     }
 
+    internal GitRepair? PendingRepair(ScriptItemViewModel item) =>
+        item.UsesGit && _appState.PendingGitRepairs is { } repairs &&
+        GitCheckoutService.SourceId(item.Manifest.InstallDirectory) is { } source &&
+        repairs.TryGetValue(source, out var repair) ? repair : null;
+
+    internal void RefreshGitRepairs()
+    {
+        foreach (var script in Scripts.Where(s => s.UsesGit))
+            script.HasGitRepair = PendingRepair(script) is not null;
+    }
+
     private ScriptItemViewModel AttachItem(ScriptItemViewModel item)
     {
+        item.HasGitRepair = PendingRepair(item) is not null;
         item.RefreshEmulatorsHandler = RefreshEmulatorsAsync;
         item.SyncEmulatorInstances(_knownEmulators);
         item.TargetSelectionChanged += async () => await SaveScriptStateAsync(item);
@@ -763,6 +775,25 @@ public partial class ScriptsViewModel : ViewModelBase
 
     public Func<string, string, Task<RemovalChoice>>? ChooseRemovalHandler { get; set; }
 
+    private async Task RemoveAndSaveAsync(string id)
+    {
+        var added = _appState.AddedProjectIds;
+        var ignored = _appState.IgnoredDiscoveryIds;
+        bool SameId(string value) => string.Equals(value, id, StringComparison.OrdinalIgnoreCase);
+        var position = added.FindIndex(SameId);
+        var wasIgnored = ignored.Exists(SameId);
+        _appState.Scripts.TryGetValue(id, out var owner);
+        _appState.RemoveCatalogProject(id);
+        try { await _stateStore.SaveAsync(_appState); }
+        catch
+        {
+            if (owner is not null) _appState.Scripts.TryAdd(id, owner);
+            if (position >= 0 && !added.Exists(SameId)) added.Insert(Math.Min(position, added.Count), id);
+            if (!wasIgnored) ignored.RemoveAll(SameId);
+            throw;
+        }
+    }
+
     [RelayCommand]
     private async Task UninstallProjectAsync(ScriptItemViewModel? item)
     {
@@ -804,8 +835,7 @@ public partial class ScriptsViewModel : ViewModelBase
                 await UninstallService.DeleteDirectoryAsync(Path.Combine(_paths.DownloadsDirectory, item.Id));
             }
 
-            _appState.RemoveCatalogProject(item.Id);
-            await _stateStore.SaveAsync(_appState);
+            await RemoveAndSaveAsync(item.Id);
         }
         catch (Exception ex)
         {

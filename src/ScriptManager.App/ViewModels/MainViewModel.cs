@@ -21,6 +21,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private readonly MirrorChyanService _mirrorChyanService;
     private readonly ReleaseResolverService _releaseService;
     private readonly GitCheckoutService _gitCheckoutService;
+    private readonly IQueueInstallProcess _gitInstallProcess = new QueueInstallProcess();
     private readonly PyAppifyUpdateService _pyAppifyService;
     private readonly InstallerService _installerService;
     private readonly MainDesktopScriptRunner _mainRunner;
@@ -699,10 +700,16 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
     private Task CheckUpdateAsync(ScriptItemViewModel item) => CheckUpdateAsync(item, CancellationToken.None);
 
-    private async Task<bool> CheckUpdateAsync(ScriptItemViewModel item, CancellationToken ct)
+    private async Task<bool> CheckUpdateAsync(ScriptItemViewModel item, CancellationToken ct, bool queue = false)
     {
         // A custom script is the user's own file: there is nothing to check.
         if (item.IsCustom) return false;
+        if (item.UsesGit) item.HasGitRepair = PendingRepair(item) is not null;
+        if (item.HasGitRepair)
+        {
+            if (!item.IsRunning && !item.IsBusy) item.StatusMessage = Loc.Get("Git_RepairPending");
+            return false;
+        }
 
         item.RunState = ScriptRunState.CheckingUpdate;
         item.StatusMessage = Loc.Get("Main_CheckingLatest");
@@ -721,7 +728,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             }
 
             ct.ThrowIfCancellationRequested();
-            var release = await _releaseService.CheckLatestReleaseAsync(item.Manifest, ct);
+            var release = queue && item.UsesGit
+                ? await _gitCheckoutService.ForQueueUpdates(_gitInstallProcess.ForExternalTimeout())
+                    .CheckLatestAsync(item.Manifest, ct)
+                : await _releaseService.CheckLatestReleaseAsync(item.Manifest, ct);
             ct.ThrowIfCancellationRequested();
             item.LatestRelease = release;
             item.RefreshInstallStatus();
@@ -741,9 +751,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         catch (Exception ex)
         {
             item.RunState = ScriptRunState.Error;
-            item.StatusMessage = Loc.Format("Settings_CheckUpdateFailed", ex.Message);
-            _logHub.LogError(item.Id, $"检查更新失败: {ex.Message}", "更新检查");
+            var detail = item.UsesGit ? GitCheckoutService.SafeDiagnostic(ex.Message, item.InstallDirectory) : ex.Message;
+            item.StatusMessage = Loc.Format("Settings_CheckUpdateFailed", detail);
+            _logHub.LogError(item.Id, $"检查更新失败: {detail}", "更新检查");
             StatusBarText = Loc.Format("Main_CheckUpdateFailedStatus", item.Name);
+            if (ex is QueueInstallExitUnconfirmedException && queue) throw;
         }
         return false;
     }
@@ -759,6 +771,15 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
     private async Task<InstallResult> InstallOrUpdateAsync(ScriptItemViewModel item)
     {
+        var repair = PendingRepair(item);
+        if (item.HasGitRepair && repair is null)
+        {
+            ScriptsVm.RefreshGitRepairs();
+            return InstallResult.Failed(StatusBarText = Loc.Get("Git_CheckoutChanged"));
+        }
+        if (repair is not null && RepairBusy(repair))
+            return InstallResult.Failed(StatusBarText = Loc.Get("Git_RepairBusy"));
+
         using var cts = new CancellationTokenSource();
         var dialog = new InstallDialogViewModel(item.Manifest, cts, _mirrorChyanService.HasCdk);
         var dialogClosed = ShowInstallDialogHandler?.Invoke(dialog) ?? Task.CompletedTask;
@@ -771,6 +792,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         Task dialogClosed,
         CancellationToken ct)
     {
+        var repair = PendingRepair(item);
         item.RunState = ScriptRunState.Installing;
         item.ProgressPercent = 0;
         item.StatusMessage = Loc.Get("Install_FetchingVersion");
@@ -792,20 +814,28 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             string installedVersion;
             if (item.UsesGit)
             {
+                var git = dialog is null
+                    ? _gitCheckoutService.ForQueueUpdates(_gitInstallProcess.ForInstallation(item.QueueTimeoutMinutes))
+                    : _gitCheckoutService;
                 // Local git clone: an update pulls the code and syncs dependencies; 安装 (no virtual
                 // environment yet) creates it and installs the dependencies.
                 var checkout = item.InstallDirectory;
-                if (item.IsInstalled && item.HasUpdate && item.LatestRelease is { } target)
+                if (repair is not null)
+                {
+                    dialog?.SetStage(Loc.Get("Git_RepairChecking"));
+                    await git.RepairAsync(item.Manifest, repair, dialog is not null, progress, ct);
+                }
+                else if (item.IsInstalled && item.HasUpdate && item.LatestRelease is { } target)
                 {
                     dialog?.SetStage(Loc.Format("Main_UpdatingTo", target.TagName));
-                    await _gitCheckoutService.UpdateAsync(item.Manifest, target, progress, ct);
+                    await git.UpdateAsync(item.Manifest, target, progress, ct);
                 }
                 else
                 {
                     dialog?.SetStage(Loc.Get("Main_InstallingDeps"));
-                    await _gitCheckoutService.SyncDependenciesAsync(item.Manifest, progress, ct);
+                    await git.SyncDependenciesAsync(item.Manifest, progress, ct);
                 }
-                installedVersion = await _gitCheckoutService.GetCurrentVersionAsync(checkout, ct);
+                installedVersion = await git.GetCurrentVersionAsync(checkout, ct);
             }
             else if (_releaseService.FindUpdatableApp(item.Manifest) is { } pyApp)
             {
@@ -872,7 +902,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
             item.InstalledVersion = installedVersion;
             item.RefreshInstallStatus();
-            await ScriptsVm.SaveScriptStateAsync(item);
+            await SaveRepairedAsync(item, repair);
 
             item.ProgressPercent = 100;
             item.RunState = ScriptRunState.Idle;
@@ -883,7 +913,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             await dialogClosed;
             return InstallResult.Success;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (ct.IsCancellationRequested && ex.InnerException is not GitCheckoutRecoveryException)
         {
             item.RefreshInstallStatus();
             item.ProgressPercent = 0;
@@ -898,7 +928,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         }
         catch (Exception ex)
         {
-            var safeMessage = MirrorChyanService.SanitizeLogMessage(ex.Message);
+            var recovery = ex as GitCheckoutRecoveryException ?? ex.InnerException as GitCheckoutRecoveryException;
+            if (recovery?.Repair is { } pending)
+                await RememberRepairAsync(item, pending);
+            var safeMessage = item.UsesGit ? GitCheckoutService.SafeDiagnostic(ex.Message, item.InstallDirectory)
+                                           : MirrorChyanService.SanitizeLogMessage(ex.Message);
             item.RunState = ScriptRunState.Error;
             item.StatusMessage = Loc.Format("Main_InstallFailedFmt", safeMessage);
             _logHub.LogError(item.Id, $"安装失败: {safeMessage}", "安装器");
@@ -907,11 +941,27 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             // Keep the window open showing the error until the user closes it (interactive runs only).
             dialog?.Fail(safeMessage);
             await dialogClosed;
-            return InstallResult.Failed(safeMessage);
+            return InstallResult.Failed(safeMessage) with
+            {
+                Cancelled = ct.IsCancellationRequested && ex is OperationCanceledException or QueueInstallExitUnconfirmedException,
+                SkipQueueRun = repair is not null || recovery is not null ||
+                    ex is QueueInstallStalledException or QueueInstallExitUnconfirmedException
+            };
         }
     }
 
-    private async Task RunPreQueueAutoUpdatesAsync(IReadOnlyList<ScriptItemViewModel> initialQueued, CancellationToken ct)
+    private string? GitUpdateError(ScriptItemViewModel item, Dictionary<string, string> blockedUpdates,
+        bool explicitRun = false)
+    {
+        if (!item.UsesGit) return null;
+        var key = GitCheckoutService.DirectoryKey(item.Manifest.InstallDirectory);
+        if (key is null) return Loc.Get("Git_CheckoutChanged");
+        if (blockedUpdates.TryGetValue(key, out var error)) return error;
+        return !explicitRun && PendingRepair(item) is not null ? Loc.Get("Git_RepairPending") : null;
+    }
+
+    private async Task RunPreQueueAutoUpdatesAsync(IReadOnlyList<ScriptItemViewModel> initialQueued,
+        Dictionary<string, string> blockedUpdates, HashSet<string> repaired, CancellationToken ct)
     {
         var targets = initialQueued
             .Where(s => s.CanDownload && s.AutoUpdateBeforeQueue && !s.IsRunning && !s.IsBusy)
@@ -926,12 +976,29 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 if (ct.IsCancellationRequested)
                     break;
 
+                var checkout = script.UsesGit ? GitCheckoutService.DirectoryKey(script.Manifest.InstallDirectory) : null;
+                if (script.UsesGit && (checkout is null || blockedUpdates.ContainsKey(checkout) || repaired.Contains(checkout))) continue;
+                if (checkout is not null && PendingRepair(script) is { } pending)
+                {
+                    if (RepairBusy(pending)) continue;
+                    QueueVm.QueueStatusText = Loc.Get("Git_RepairChecking");
+                    var setup = await InstallOrUpdateCoreAsync(script, dialog: null, Task.CompletedTask, ct);
+                    if (setup.Succeeded) repaired.Add(checkout);
+                    else blockedUpdates[checkout] = setup.Error ?? Loc.Get("Git_RepairPending");
+                    continue;
+                }
                 QueueVm.QueueStatusText = Loc.Format("Main_QueueCheckingUpdate", script.Name);
                 // A previous check can leave HasUpdate set. Only a successful check in this queue may install.
                 using (var check = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
                     check.CancelAfter(InstallerService.QueueNetworkTimeout);
-                    var fresh = await CheckUpdateAsync(script, check.Token);
+                    bool fresh;
+                    try { fresh = await CheckUpdateAsync(script, check.Token, queue: true); }
+                    catch (QueueInstallExitUnconfirmedException) when (checkout is not null)
+                    {
+                        blockedUpdates[checkout] = script.StatusMessage;
+                        continue;
+                    }
                     if (ct.IsCancellationRequested) break;
                     if (!fresh || check.IsCancellationRequested)
                     {
@@ -946,7 +1013,13 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 {
                     QueueVm.QueueStatusText = Loc.Format("Main_QueueUpdating", script.Name);
                     var result = await InstallOrUpdateCoreAsync(script, dialog: null, Task.CompletedTask, ct);
-                    if (!result.Succeeded && !result.Cancelled)
+                    if (result.SkipQueueRun && checkout is not null)
+                    {
+                        blockedUpdates[checkout] =
+                            Loc.Format("Main_InstallFailedFmt", result.Error ?? "");
+                        _logHub.LogError(script.Id, $"队列前自动更新失败（{result.Error}），跳过该项目本次运行。", "队列");
+                    }
+                    else if (!result.Succeeded && !result.Cancelled)
                     {
                         _logHub.LogWarning(script.Id, $"队列前自动更新失败（{result.Error}），继续使用当前版本运行。", "队列");
                         if (script.IsInstalled)
@@ -1259,15 +1332,18 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 _logHub.LogWarning(script.Id, script.EmulatorSelectionHint, "队列");
             }
 
-            if (flows is null) await RunPreQueueAutoUpdatesAsync(initialQueued, ct);
+            // Scoped to this queue, including overlapping plan slots. A future run checks again.
+            var blockedUpdates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var repaired = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (flows is null) await RunPreQueueAutoUpdatesAsync(initialQueued, blockedUpdates, repaired, ct);
             if (!single)
                 QueueVm.QueueStatusText = Loc.Format("Main_QueueRunningCount", initialQueued.Count);
 
             IReadOnlyList<ScriptItemViewModel> PendingInCardOrder() =>
                 ScriptsVm.Scripts.Where(s => (scheduledIds?.Contains(s.Id) ?? s.IsInQueue) && !visited.Contains(s.Id)).ToList();
 
-            static QueueEnvironment Environments(ScriptItemViewModel script) =>
-                script.CanStart && script.HasValidTask
+            QueueEnvironment Environments(ScriptItemViewModel script) =>
+                GitUpdateError(script, blockedUpdates) is null && script.CanStart && script.HasValidTask
                     ? ParallelQueue.RequiredEnvironments(script.ResolveExecutionTargets())
                     : QueueEnvironment.None;
 
@@ -1321,7 +1397,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 DateTime? batchSlot = null)
             {
                 var marchTask = script.March7thTaskId is null ? null : option ?? script.March7thTaskId;
-                if (script.CanStart && marchTask is not null)
+                var updateError = GitUpdateError(script, blockedUpdates, explicitRun: single && !script.AutoUpdateBeforeQueue);
+                if (updateError is null && script.CanStart && marchTask is not null)
                 {
                     try
                     {
@@ -1343,10 +1420,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 var invalidTask = choice is null || choice.MissingValue is not null
                     ? Loc.Format("Scripts_MissingTask", option ?? choice?.MissingValue ?? "")
                     : script.AccountErrorFor(marchTask);
-                if (!script.CanStart)
+                if (updateError is not null || !script.CanStart)
                 {
                     SetQueueStatus(script, QueueItemStatus.Failed);
-                    script.StatusMessage = script.IsInstalled ? Loc.Get("Main_QueueSkipBusy") : Loc.Get("Main_QueueSkipNotInstalled");
+                    script.StatusMessage = updateError ?? (script.IsInstalled ? Loc.Get("Main_QueueSkipBusy") : Loc.Get("Main_QueueSkipNotInstalled"));
                     failed = true;
                     var now = DateTimeOffset.Now;
                     AppendResult(new RunHistoryItem
@@ -1785,12 +1862,14 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                             async p =>
                             {
                                 var item = projects[p.Id];
-                                await RunPreQueueAutoUpdatesAsync([item], ct);
+                                await RunPreQueueAutoUpdatesAsync([item], blockedUpdates, repaired, ct);
                                 if (ct.IsCancellationRequested) return;
                                 visited.Add(item.Id);
                                 try { await RunProjectAsync(item, p.Option, devices[p.Id], desktops[p.Id], batchSlot); }
                                 finally { ShowParallelProgress(); }
-                            }, ct, p => desktops[p.Id]);
+                            }, ct, p => desktops[p.Id], p => projects[p.Id] is { UsesGit: true } script
+                                ? new GitQueueAccess(script.Manifest.InstallDirectory, script.AutoUpdateBeforeQueue)
+                                : null);
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
                     catch (Exception ex)

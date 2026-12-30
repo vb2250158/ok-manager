@@ -14,7 +14,7 @@ public sealed class Win32ProcessJobFactory : IProcessJobFactory
 /// Wraps a Windows Job Object configured with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
 /// so closing or terminating the job cleanly terminates the entire process tree.
 /// </summary>
-public sealed class JobObject : IProcessJob
+public sealed partial class JobObject : IProcessJob
 {
     private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
     private const int JobObjectExtendedLimitInformation = 9;

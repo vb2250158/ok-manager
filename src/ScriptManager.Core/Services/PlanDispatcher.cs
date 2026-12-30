@@ -1,7 +1,10 @@
 using System.Collections.Concurrent;
+using ScriptManager.Core.Localization;
 using ScriptManager.Core.Models;
 
 namespace ScriptManager.Core.Services;
+
+public readonly record struct GitQueueAccess(string Directory, bool MayUpdate);
 
 public sealed record PlannedProject(string Id, string? Option);
 
@@ -17,17 +20,74 @@ public sealed class PlanDispatcher(Func<string, bool>? completedToday = null,
     Action<PlannedProject, Exception>? projectFailed = null, Action? stepFinished = null)
 {
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Readers> _readers = new(StringComparer.OrdinalIgnoreCase);
     private int _notifying;
+
+    // A queued updater closes the gate to new readers, but never interrupts active ones.
+    private sealed class Readers
+    {
+        private readonly object _sync = new();
+        private int _count;
+        private TaskCompletionSource? _idle;
+
+        public Task Idle { get { lock (_sync) return _idle?.Task ?? Task.CompletedTask; } }
+
+        public void Enter()
+        {
+            lock (_sync)
+                if (_count++ == 0) _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        public void Leave()
+        {
+            lock (_sync)
+                if (--_count == 0) _idle!.TrySetResult();
+        }
+    }
+
+    private async Task<Action> ReserveCheckoutAsync(string key, bool mayUpdate, CancellationToken token)
+    {
+        var gate = _locks.GetOrAdd("checkout:" + key, static _ => new SemaphoreSlim(1, 1));
+        var readers = _readers.GetOrAdd(key, static _ => new Readers());
+        await gate.WaitAsync(token);
+        try
+        {
+            if (mayUpdate)
+            {
+                await readers.Idle.WaitAsync(token);
+                return () => gate.Release();
+            }
+            readers.Enter();
+        }
+        catch
+        {
+            gate.Release();
+            throw;
+        }
+        gate.Release();
+        return readers.Leave;
+    }
 
     public Task RunAsync(IEnumerable<PlanFlow> flows, Func<PlannedProject, IEnumerable<string>> emulatorKeys,
         Func<PlannedProject, Task> execute, CancellationToken token,
-        Func<PlannedProject, ExecutionSessionMode?>? desktopSession = null)
+        Func<PlannedProject, ExecutionSessionMode?>? desktopSession = null,
+        Func<PlannedProject, GitQueueAccess?>? checkout = null)
     {
         async Task RunProject(PlannedProject project, bool skipCompleted)
         {
             var held = new List<SemaphoreSlim>();
+            Action? releaseCheckout = null;
             try
             {
+                // Wait for the checkout before claiming a device that other installations can still use.
+                var source = checkout?.Invoke(project);
+                string? directory = null;
+                if (source is { } access)
+                {
+                    directory = GitCheckoutService.DirectoryKey(access.Directory)
+                        ?? throw new InvalidOperationException(Loc.Get("Git_CheckoutChanged"));
+                    releaseCheckout = await ReserveCheckoutAsync(directory, access.MayUpdate, token);
+                }
                 // Reserve in a stable order even for projects targeting multiple devices.
                 var resources = emulatorKeys(project).Select(key => "emulator:" + key).Append("project:" + project.Id);
                 // Official launcher UI and foreground input are shared within a Windows session.
@@ -41,6 +101,11 @@ public sealed class PlanDispatcher(Func<string, bool>? completedToday = null,
                 }
                 // Another slot can succeed while this one waits for its project or device.
                 if (token.IsCancellationRequested || (skipCompleted && completedToday?.Invoke(project.Id) == true)) return;
+                // A card may be edited, or its junction retargeted, while waiting for a device.
+                var current = checkout?.Invoke(project);
+                if (source != current || (current is { } active && !StringComparer.OrdinalIgnoreCase.Equals(
+                    directory, GitCheckoutService.DirectoryKey(active.Directory))))
+                    throw new InvalidOperationException(Loc.Get("Git_CheckoutChanged"));
                 await execute(project);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -50,6 +115,7 @@ public sealed class PlanDispatcher(Func<string, bool>? completedToday = null,
             finally
             {
                 foreach (var gate in held) gate.Release();
+                releaseCheckout?.Invoke();
             }
         }
 

@@ -11,7 +11,8 @@ public static class GitCli
         string workingDirectory,
         IEnumerable<string> args,
         CancellationToken ct = default,
-        Action<string>? onLine = null)
+        Action<string>? onLine = null,
+        IQueueInstallProcess? queueInstall = null)
     {
         var full = new List<string> { "-c", "safe.directory=*" };
         var environment = UpdateProxy.Shared.EnvironmentForUpdate();
@@ -21,7 +22,7 @@ public static class GitCli
         full.AddRange(args);
         try
         {
-            return await ProcessRunner.RunAsync("git", full, workingDirectory, onLine, environment, ct).ConfigureAwait(false);
+            return await ProcessRunner.RunAsync("git", full, workingDirectory, onLine, environment, ct, queueInstall).ConfigureAwait(false);
         }
         catch (InvalidOperationException ex) when (ex.InnerException is System.ComponentModel.Win32Exception)
         {
@@ -57,10 +58,11 @@ public static class GitCli
     public static async Task<string> CheckedAsync(
         string workingDirectory,
         IEnumerable<string> args,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IQueueInstallProcess? queueInstall = null)
     {
         var list = args.ToList();
-        var result = await RunAsync(workingDirectory, list, ct).ConfigureAwait(false);
+        var result = await RunAsync(workingDirectory, list, ct, queueInstall: queueInstall).ConfigureAwait(false);
         if (result.ExitCode != 0)
         {
             var verb = list.FirstOrDefault(a => !a.StartsWith('-') && !a.Contains('=')) ?? "";

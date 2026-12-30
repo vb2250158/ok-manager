@@ -107,7 +107,9 @@ public sealed class ScheduleGroup
     {
         InactiveTimes = InactiveTimes.Select(t => t.Clone()).ToList(),
         Enabled = Enabled, Mode = Mode, Steps = Steps.Select(step => step.Clone()).ToList(),
-        Name = Name, ProjectIds = [.. ProjectIds], SkipCompleted = SkipCompleted,
+        Name = Name, SkipCompleted = SkipCompleted,
+        // Only legacy plans use the ID list. A missing list must not erase active steps or times.
+        ProjectIds = Mode is PlanMode.Timeline or PlanMode.Sequence ? [.. ProjectIds ?? []] : [.. ProjectIds],
         Times = Times.Select(t => t.Clone()).ToList()
     };
 }

@@ -660,6 +660,21 @@ internal static partial class Translations
         ["Main_ProjectReady"] = "\"{0}\" is ready ({1}).",
         ["Main_InstallCancelled"] = "Installation cancelled.",
         ["Main_InstallCancelledStatus"] = "{0}: Installation cancelled.",
+        ["Git_PreviousCommit"] = "Git is at the previous commit {0}.",
+        ["Git_InstallStalled"] = "The update stopped after {0} minutes without I/O or computation.",
+        ["Git_InstallTimeout"] = "The automatic install stopped at the project limit of {0} minutes.",
+        ["Git_InstallExitUnconfirmed"] = "Could not confirm that the update processes exited. Check the processes and local checkout first.",
+        ["Git_RecoveryUnconfirmed"] = "Could not confirm Git recovery. Check the current branch and commit before running.",
+        ["Git_CheckDependencies"] = "The virtual environment may have changed. Check dependencies before running.",
+        ["Git_RepairPending"] = "Update incomplete",
+        ["Git_RepairButton"] = "Repair",
+        ["Git_RepairTip"] = "Check the current revision and finish pending submodule or dependency setup.",
+        ["Git_RepairBusy"] = "This Git checkout is in use. Wait for the project to finish before repairing it.",
+        ["Git_RepairInputs"] = "Setup files have changed. Review local changes before retrying.",
+        ["Git_RepairModules"] = "A submodule is not ready. Check its configuration, revision and local changes.",
+        ["Git_RepairChecking"] = "Checking the interrupted update",
+        ["Git_RepairNotSaved"] = "Could not save the interrupted update. Check write access to the settings file.",
+        ["Git_CheckoutChanged"] = "The Git branch, commit or working tree does not match the expected state.",
         ["Main_InstallFailedFmt"] = "Installation failed: {0}",
         ["Main_InstallFailedStatus"] = "{0}: Installation failed.",
         ["Main_RunningInMode"] = "Running in {0}...",

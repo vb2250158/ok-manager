@@ -314,12 +314,13 @@ public partial class ScriptItemViewModel : ViewModelBase
     }
 
     public string CardTitle => CardName.Title;
-    public string CardSubtitle => !IsInstalled && !IsBusy ? StatusBadgeText
+    public string CardSubtitle => HasGitRepair && RunState == ScriptRunState.Idle ? Loc.Get("Git_RepairPending")
+        : !IsInstalled && !IsBusy ? StatusBadgeText
         : IsLoadingMarch7thTasks ? Loc.Get("Scripts_LoadingTasks")
         : StatusMessage == Loc.Get("Common_Ready") ? CardName.Game ?? StatusMessage : StatusMessage;
 
     // Git checkout versions include a branch prefix. Keep the full version and update details in the tooltip.
-    public string CardVersion => IsInstalled && InstalledVersion is { } version
+    public string CardVersion => !HasGitRepair && IsInstalled && InstalledVersion is { } version
         ? version[(version.LastIndexOf('@') + 1)..] : string.Empty;
 
     public Bitmap? Icon => ProjectIcons.Load(Manifest.IconPath);
@@ -329,7 +330,7 @@ public partial class ScriptItemViewModel : ViewModelBase
     public string IconInitial => string.IsNullOrWhiteSpace(Name) ? "?" : char.ToUpperInvariant(Name.Trim()[0]).ToString();
 
     /// <summary>Version shown after the title: the installed one, with the newer release when there is one.</summary>
-    public string TitleVersion => !IsInstalled
+    public string TitleVersion => HasGitRepair || !IsInstalled
         ? string.Empty
         : HasUpdate && LatestRelease is not null
             ? $"{InstalledVersion ?? Loc.Get("Scripts_LocalLabel")} → {LatestRelease.TagName}"
@@ -695,6 +696,7 @@ public partial class ScriptItemViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(CardSubtitle))]
     [NotifyPropertyChangedFor(nameof(IsBusy))]
     [NotifyPropertyChangedFor(nameof(IsRunning))]
+    [NotifyPropertyChangedFor(nameof(ShowInstallButton))]
     [NotifyPropertyChangedFor(nameof(IsCardError))]
     [NotifyPropertyChangedFor(nameof(CanStart))]
     [NotifyPropertyChangedFor(nameof(CanStop))]
@@ -752,11 +754,20 @@ public partial class ScriptItemViewModel : ViewModelBase
         }
     }
 
-    public string InstallButtonText => !IsInstalled
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowInstallButton))]
+    [NotifyPropertyChangedFor(nameof(InstallButtonText))]
+    [NotifyPropertyChangedFor(nameof(InstallButtonTooltip))]
+    [NotifyPropertyChangedFor(nameof(CardSubtitle))]
+    [NotifyPropertyChangedFor(nameof(CardVersion))]
+    [NotifyPropertyChangedFor(nameof(TitleVersion))]
+    private bool _hasGitRepair;
+
+    public string InstallButtonText => HasGitRepair ? Loc.Get("Git_RepairButton") : !IsInstalled
         ? Loc.Get("Scripts_InstallBtn")
         : HasUpdate ? Loc.Get("Scripts_UpdateBtn") : Loc.Get("Scripts_ReinstallBtn");
 
-    public string InstallButtonTooltip => Loc.Format(
+    public string InstallButtonTooltip => HasGitRepair ? Loc.Get("Git_RepairTip") : Loc.Format(
         !IsInstalled ? "Scripts_InstallTip" : HasUpdate ? "Scripts_UpdateTip" : "Scripts_ReinstallTip", Name);
 
     public string StopTooltip => Loc.Format("Scripts_StopTip", Name);
@@ -805,8 +816,7 @@ public partial class ScriptItemViewModel : ViewModelBase
     /// <summary>Show Stop here for an interactive launch or a queue entry.</summary>
     public bool ShowOpenSlotStop => CanStop && !IsSingleRun;
 
-    /// <summary>The install button only when there is something to do: install or update (not reinstall).</summary>
-    public bool ShowInstallButton => CanDownload && (!IsInstalled || HasUpdate);
+    public bool ShowInstallButton => CanDownload && (HasGitRepair ? !IsRunning : !IsInstalled || HasUpdate);
 
     /// <summary>True while the card is being dragged to a new position.</summary>
     [ObservableProperty]
