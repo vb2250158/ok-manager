@@ -15,6 +15,7 @@ public static partial class OfficialLauncher
     {
         internal Window? WeGameBackground { get; init; }
         internal NtePair? Nte { get; init; }
+        internal KuroAnchor? Kuro { get; init; }
         internal Func<bool>? TryOpenEndfield { get; init; }
         internal SilverStage SilverWait { get; init; } = SilverStage.Button;
     }
@@ -40,7 +41,8 @@ public static partial class OfficialLauncher
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         // A busy thread pool can deliver CancelAfter late. Check the same deadline before physical input.
-        long? deadline = profile.WeGameVisual != null || profile.EndfieldPage != null ||
+        var kuro = CanRecoverKuroUpdate(id, profile) ? new KuroUpdate() : null;
+        long? deadline = kuro != null || profile.WeGameVisual != null || profile.EndfieldPage != null ||
             (id == "ok-nte" && profile.UiLauncherSha256 != null)
             ? Environment.TickCount64 + profile.TimeoutSeconds * 1000L : null;
         timeout.CancelAfter(TimeSpan.FromSeconds(profile.TimeoutSeconds));
@@ -80,14 +82,23 @@ public static partial class OfficialLauncher
                 recovery?.Observe(current, profile, origin!, deadline, waitToken);
                 return shortcut!.Describe(current);
             }
+            void CheckKuro()
+            {
+                CheckLaunchDeadline(waitToken, deadline, Environment.TickCount64);
+                startup?.Check();
+            }
             Observation Observe()
             {
+                if (startedHere && kuro?.Anchor is { } anchor)
+                    return kuro.Poll(final => ReadKuro(profile, anchor, final), CheckKuro,
+                        () => origin = new(anchor.Host, DateTime.UtcNow.ToFileTimeUtc()));
                 if (startedHere && ntePair)
                 {
                     var opened = FindBoundClient(profile, out _);
                     return new(opened == null ? Step.Wait : Step.Ready, Client: opened, Reason: Localization.Loc.Get("NTE_Client"));
                 }
                 var observation = InspectWithToken(profile, waitToken, deadline, shortcut, silver, endfield);
+                if (!startedHere) kuro?.Track(observation);
                 ntePair = observation.Nte != null;
                 startup?.Check();
                 return observation;
@@ -375,6 +386,7 @@ public static partial class OfficialLauncher
         if (root == null || root.Current.ProcessId != window.Pid || root.Current.NativeWindowHandle != (int)window.Handle ||
             root.Current.IsOffscreen || !root.Current.IsEnabled)
             return new(Step.Wait);
+        AutomationElement? kuroStart = null;
         var activePage = profile.SelectedGame == null;
         var otherPage = false;
         var tabs = new List<Action>();
@@ -441,6 +453,11 @@ public static partial class OfficialLauncher
             if (silver && name is "等待中" or "等待" && control.ProcessId == window.Pid && control.IsEnabled &&
                 control.ClassName == "qctrl_components::QctrlLabel" && root.Current.ClassName == "SilverPlaceLauncher")
                 silverWaiting = true;
+            // A WebView modal leaves the covered main action enabled. Never invoke it through the dialog.
+            if (kuro != null && (name == "提示" || name.Contains("检查到游戏版本存在更新") ||
+                (name == "更新" && control.ControlType == ControlType.Button &&
+                 !control.ClassName.Split(' ').Contains("main-action-button"))))
+                return new(Step.Wait, Reason: "等待鸣潮启动器对话框关闭");
             if (kuro != null && (control.ControlType != ControlType.Button ||
                 !kuro.Observe(name, control.ClassName, control.ProcessId,
                     control.IsEnabled && (name == profile.StartButton || name == profile.UpdateButton)))) continue;
@@ -473,6 +490,7 @@ public static partial class OfficialLauncher
                     continue;
             }
             if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern)) continue;
+            if (kuro != null && name == profile.StartButton) kuroStart = target;
             if (name == profile.StartButton) hoyo?.Add(target);
             (name == profile.UpdateButton ? updates : starts).Add(((InvokePattern)pattern).Invoke);
         }
@@ -490,7 +508,11 @@ public static partial class OfficialLauncher
             MatchHoyoButtons(profile, window, hoyo.Select(ReadHoyoButton).ToArray()) is { } pair)
             return new(Step.Start, starts[0], Reason: "等待米哈游游戏窗口出现", LauncherOwner: window, Pair: pair);
         var choice = ChooseAction(activePage && !otherPage, login, tabs, updates, starts);
-        return choice.Step == Step.Start ? choice with { LauncherOwner = window } : choice;
+        return choice.Step == Step.Start ? choice with
+        {
+            LauncherOwner = window,
+            Kuro = kuroStart == null ? null : CaptureKuro(profile, window, kuroStart)
+        } : choice;
     }
 
     internal static bool IsApStartGroup(string? className) =>
