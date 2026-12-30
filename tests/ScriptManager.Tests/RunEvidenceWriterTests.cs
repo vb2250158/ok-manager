@@ -56,6 +56,81 @@ public sealed class RunEvidenceWriterTests : IDisposable
     }
 
     [Fact]
+    public void PartialVideoPreviewUsesOriginalSequenceWithFixedRelativeLinks()
+    {
+        using var monitor = Start();
+        foreach (var n in new[] { 3, 4, 5, 7, 8, 9, 10, 12 }) Add(monitor, n);
+        var page = monitor.Finish(new("demo", 2, false));
+        var html = File.ReadAllText(page);
+        const string marker = """<meta name="ok-manager-clip-preview" content="2">""";
+        Assert.Contains(RunReportWriter.ReportMeta(monitor.ReportId) + marker, html);
+        Assert.Contains("缺少第 1–2、6、11 帧", html);
+        Assert.Contains("data-clip=\"replay-parts/part-00003-00005.mp4\"", html);
+        Assert.Contains("data-clip=\"replay-parts/part-00007-00010.mp4\"", html);
+        Assert.Contains("href=\"frames/00012-game.jpg\">第 12 帧原图", html);
+        Assert.DoesNotContain("part-00012", html);
+        Assert.DoesNotContain("href=\"replay-parts/", html);
+        Assert.DoesNotContain("<video src", html);
+        Assert.DoesNotContain("private-window", html);
+        Assert.DoesNotContain("private-command", html);
+        Assert.Contains("领取未核验", html);
+        Assert.Equal(8, Read(monitor).FrameCount);
+
+        var item = new RunHistoryItem
+        {
+            ScriptId = "demo", ScriptName = "Demo", ReportId = monitor.ReportId, ReportPath = page,
+            StartedAt = monitor.StartedAt, EndedAt = DateTimeOffset.Now, ExitCode = 2, Status = RunHistoryItemStatus.Failed
+        };
+        string Index() => RunReportWriter.BuildHistoryPage(_paths, [new() { Items = [item] }], () => false)!.Body;
+        Assert.Contains("/report.html#clips", Index());
+        Assert.Contains("检查本机视频", Index());
+        Assert.DoesNotContain("试播分段视频", Index());
+        // A title or log mentioning the feature does not make an older report a clip viewer.
+        File.WriteAllText(page, html.Replace(marker, "").Replace("<title>", "<title>ok-manager-clip-preview"));
+        var previous = Index();
+        Assert.DoesNotContain("#clips", previous);
+        Assert.Contains("/report.html\"", previous);
+        Assert.Contains("/replay.html\"", previous);
+        Assert.Contains("截图回放（有缺口）", previous);
+    }
+
+    [Theory]
+    [InlineData(1, 4, "replay.mp4", "")]
+    [InlineData(2, 4, "replay-segment.mp4", "缺少第 1 帧")]
+    [InlineData(1, 3, "replay-segment.mp4", "缺少第 4 帧")]
+    [InlineData(2, 3, "replay-segment.mp4", "缺少第 1、4 帧")]
+    public void ContinuousVideoHasOneCandidateButNoPrematurePlayLink(int first, int last, string file, string missing)
+    {
+        using var monitor = Start();
+        for (int n = first; n <= last; n++) Add(monitor, n);
+        if (last < 4) monitor.AddFrame(new(4, DateTimeOffset.Now, "gap", "", 0, 0, 0, null));
+        var html = File.ReadAllText(monitor.Finish(new("demo", 0, false)));
+        Assert.Contains("href=\"replay.html\"", html);
+        Assert.Contains($"data-clip=\"{file}\"", html);
+        Assert.DoesNotContain($"href=\"{file}\"", html);
+        Assert.DoesNotContain("data-clip=\"replay-parts/", html);
+        if (missing == "") Assert.DoesNotContain("缺少第", html);
+        else Assert.Contains(missing, html);
+    }
+
+    [Theory]
+    [InlineData("isolated")]
+    [InlineData("app")]
+    [InlineData("missing")]
+    [InlineData("disabled")]
+    public void NoSegmentPlayerForIneligibleCaptures(string scenario)
+    {
+        using var monitor = Start(replay: scenario != "disabled");
+        Add(monitor, 1);
+        if (scenario != "isolated") Add(monitor, 3);
+        Add(monitor, 4, scenario == "app" ? "app" : "game", save: scenario != "missing");
+        var html = File.ReadAllText(monitor.Finish(new("demo", 0, false)));
+        Assert.DoesNotContain("data-clip", html);
+        Assert.DoesNotContain("ok-manager-clip-preview", html);
+        if (scenario == "isolated") Assert.Contains("没有连续两帧", html);
+    }
+
+    [Fact]
     public void SameSecond_HasDistinctReportsAndNoCrossRunScreenshots()
     {
         using var first = Start();
@@ -462,6 +537,29 @@ public sealed class RunEvidenceWriterTests : IDisposable
         Assert.False(evidence.ProcessSucceeded || evidence.ReplayAvailable);
         Assert.Equal(timedOut, evidence.TimedOut);
         Assert.DoesNotContain("脚本正常退出", FileText(m, "report.html"));
+    }
+
+    [Fact]
+    public void EmptyIssueListDoesNotContradictAFailedVerdict()
+    {
+        var report = new RunReport(new ScriptManifest { Id = "demo", Name = "Demo" },
+            ExecutionSessionMode.MainDesktop, "", _start, _start.AddSeconds(1), new("demo", 2, false), [], [], []);
+        var html = RunReportWriter.Render(report);
+        Assert.Contains("运行失败：退出码 2", html);
+        Assert.Contains("监控未记录更多失败详情。", html);
+        Assert.DoesNotContain("没有发现卡住或报错。", html);
+
+        using var mismatch = Start();
+        var other = File.ReadAllText(mismatch.Finish(new("other", 0, false)));
+        Assert.Contains("项目与结果不一致", other);
+        Assert.Contains("监控未记录更多失败详情。", other);
+
+        using var failed = Start();
+        var recorded = File.ReadAllText(failed.Finish(new("demo", 2, false)));
+        Assert.Equal(RunIssueKind.Failed, Assert.Single(failed.Issues).Kind);
+        Assert.Contains("退出码 2", recorded);
+        Assert.DoesNotContain("监控未记录更多失败详情。", recorded);
+        Assert.Contains("没有发现卡住或报错。", RunReportWriter.Render(report with { Result = new("demo", 0, false) }));
     }
 
     [Fact]

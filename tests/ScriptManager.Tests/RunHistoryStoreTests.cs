@@ -137,6 +137,98 @@ public sealed class RunHistoryStoreTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData("replay-parts/part-00003-00005.mp4", true)]
+    [InlineData("replay-parts/part-00003-00005.mp4", false)]
+    [InlineData("evidence.json", true)]
+    [InlineData("frames/00003-game.jpg", true)]
+    public async Task CleanupDefersAnEntireBusyReportAndCanRetryAfterRestart(string busy, bool indexed)
+    {
+        var now = DateTimeOffset.Now;
+        var dir = ReportAt(now);
+        Directory.CreateDirectory(Path.Combine(dir, "replay-parts"));
+        Directory.CreateDirectory(Path.Combine(dir, "frames"));
+        foreach (var file in new[] { "frames/00003-game.jpg", "replay-parts/parts.json",
+                     "replay-parts/part-00003-00005.mp4", "replay-parts/part-00007-00010.mp4" })
+            File.WriteAllText(Path.Combine(dir, file), file);
+        var snapshot = Directory.GetFiles(dir, "*", SearchOption.AllDirectories).ToDictionary(f => f, File.ReadAllBytes);
+        var report = Path.Combine(dir, "report.html");
+        if (indexed)
+            await _store.AddAsync(new RunHistoryEntry { StartedAt = now, Items = [new() { ReportPath = report }] }, now);
+        var other = ReportAt(now.AddMinutes(-1));
+        await _store.AddAsync(new RunHistoryEntry
+        {
+            StartedAt = now.AddMinutes(-1), Items = [new() { ReportPath = Path.Combine(other, "report.html") }]
+        }, now);
+        await _store.IndexReady;
+
+        using (File.OpenRead(Path.Combine(dir, busy)))
+        using (File.Open(Path.Combine(other, "evidence.json"), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+        {
+            Assert.Equal((1, 1, 1), await _store.CleanAsync(ReportRange.All, now));
+            Assert.False(Directory.Exists(other));
+            Assert.Equal(indexed ? 1 : 0, _store.ReadCleanupHistory().Count);
+            Assert.Equal(report, Assert.Single(Assert.Single(_store.Load(now)).Items).ReportPath);
+            Assert.Equal((0, 0, 1), await _store.CleanAsync(ReportRange.All, now));
+            foreach (var (file, bytes) in snapshot) Assert.Equal(bytes, File.ReadAllBytes(file));
+            await _store.IndexReady;
+        }
+
+        var retry = new RunHistoryStoreService(_paths);
+        Assert.Equal((indexed ? 1 : 0, 1, 0), await retry.CleanAsync(ReportRange.All, now));
+        Assert.False(Directory.Exists(dir));
+        Assert.Empty(retry.ReadCleanupHistory());
+        Assert.Equal((0, 0, 0), await retry.CleanAsync(ReportRange.All, now));
+        await retry.IndexReady;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AutomaticCleanupRetriesTheWholeReportWhenEncodingEnds(bool byAge)
+    {
+        var now = DateTimeOffset.Now;
+        var old = ReportAt(now.AddDays(-10));
+        var recent = ReportAt(now);
+        void Clean()
+        {
+            if (byAge) RunMonitor.DeleteExpiredReports(_paths, now.LocalDateTime);
+            else RunMonitor.PruneOldReports(_paths, "test", keep: 1);
+        }
+
+        using (File.OpenRead(Path.Combine(old, "evidence.json")))
+        {
+            Clean();
+            Assert.True(File.Exists(Path.Combine(old, "report.html")));
+            Assert.True(File.Exists(Path.Combine(old, "replay.html")));
+        }
+        Clean();
+        Assert.False(Directory.Exists(old));
+        Assert.True(Directory.Exists(recent));
+    }
+
+    [Fact]
+    public async Task CleanupDoesNotAdoptLooseClipsOrRemoveAReadOnlyReport()
+    {
+        var now = DateTimeOffset.Now;
+        var unmarked = Directory.CreateDirectory(RunMonitor.NewReportDirectory(_paths, "other", now));
+        var loose = Path.Combine(unmarked.FullName, "replay.mp4");
+        File.WriteAllText(loose, "unmarked");
+        var report = ReportAt(now);
+        var clip = Path.Combine(report, "replay.mp4");
+        File.WriteAllText(clip, "protected");
+        File.SetAttributes(clip, FileAttributes.ReadOnly);
+        try
+        {
+            Assert.Equal((0, 0, 1), await _store.CleanAsync(ReportRange.All, now));
+            Assert.True(File.Exists(Path.Combine(report, "report.html")));
+            Assert.True(File.Exists(Path.Combine(report, "evidence.json")));
+        }
+        finally { File.SetAttributes(clip, FileAttributes.Normal); }
+        Assert.Equal((0, 1, 0), await _store.CleanAsync(ReportRange.All, now));
+        Assert.Equal("unmarked", File.ReadAllText(loose));
+    }
+
+    [Theory]
     [InlineData(ReportRange.All, 0)]
     [InlineData(ReportRange.ThreeDays, 2)]
     [InlineData(ReportRange.SevenDays, 3)]

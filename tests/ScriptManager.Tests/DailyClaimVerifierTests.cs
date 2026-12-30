@@ -85,7 +85,8 @@ public sealed class DailyClaimVerifierTests : IDisposable
         image.Save(path, path.EndsWith(".png", StringComparison.Ordinal) ? ImageFormat.Png : ImageFormat.Jpeg);
     }
 
-    private RunHistoryItem Record(string frames = "pending,claimed", int exitCode = 0)
+    private RunHistoryItem Record(string frames = "pending,claimed", int exitCode = 0,
+        Action<Graphics, int>? overlay = null)
     {
         var began = DateTimeOffset.Now;
         var directory = RunMonitor.NewReportDirectory(_paths, Script, began);
@@ -100,7 +101,7 @@ public sealed class DailyClaimVerifierTests : IDisposable
         {
             var kind = state == "app" ? RunFrameKinds.App : RunFrameKinds.Game;
             var file = $"{++i:D5}-{kind}.jpg";
-            SaveFrame(Path.Combine(folder.FullName, file), state);
+            SaveFrame(Path.Combine(folder.FullName, file), state, g => overlay?.Invoke(g, i));
             monitor.AddFrame(new RunFrame(i, DateTimeOffset.Now, kind, file, 160, 90, -1, null));
         }
         var result = new ScriptRunResult(Script, exitCode, false);
@@ -125,6 +126,241 @@ public sealed class DailyClaimVerifierTests : IDisposable
             [item], [], item.EndedAt, Verify);
 
     private static string Hash(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+
+    private void WriteRewardLayouts(Action<JsonObject>? edit = null)
+    {
+        var p = JsonNode.Parse(File.ReadAllText(Profile))!.AsObject();
+        var positions = new[] { new ClaimPosition(80, 56), new ClaimPosition(120, 48) };
+        p["Claimed"] = new JsonObject
+        {
+            ["Base"] = p["Claimed"]!.DeepClone(),
+            ["Layouts"] = JsonSerializer.SerializeToNode(new[] { new RewardLayout(positions, positions) })
+        };
+        edit?.Invoke(p);
+        File.WriteAllText(Profile, p.ToJsonString());
+        File.SetLastWriteTimeUtc(Profile, DateTime.UtcNow.AddMinutes(-1));
+    }
+
+    // Two original and two moved rewards. Each input string describes a complete, independent frame.
+    private RunHistoryItem LayoutFrames(string[] masks, string last = "claimed", int exitCode = 0) =>
+        Record(string.Join(',', Enumerable.Repeat("claimed", masks.Length - 1).Append(last)), exitCode, (g, seq) =>
+        {
+            (int X, int Y)[] boxes = [(80, 16), (120, 16), (80, 56), (120, 48)];
+            g.FillRectangle(Brushes.DarkSlateGray, 80, 16, 80, 74);
+            for (int i = 0; i < boxes.Length; i++)
+            {
+                char signal = masks[seq - 1][i];
+                if (signal == '-') continue;
+                var (x, y) = boxes[i];
+                g.FillRectangle(Brushes.Black, x, y, 32, 32);
+                var ink = signal switch { 'D' => Brushes.Gray, 'L' => Brushes.LightGray, _ => Brushes.White };
+                g.FillRectangle(ink, signal == 'P' ? x + 16 : x, y, 16, 32);
+            }
+        });
+
+    [Theory]
+    [InlineData("--CC", true, false, true)]
+    [InlineData("CC--", true, false, true)]
+    [InlineData("C--C", false, false, false)]
+    [InlineData("-CC-", false, false, false)]
+    [InlineData("--C-", false, false, false)]
+    [InlineData("P-CC", true, true, false)]
+    [InlineData("-PCC", true, true, false)]
+    [InlineData("CCP-", true, true, false)]
+    [InlineData("CC-P", true, true, false)]
+    public void RewardLayoutsRequireACompleteSetAndVetoEachPendingPosition(
+        string mask, bool claimed, bool pending, bool complete)
+    {
+        WriteRewardLayouts();
+        var item = LayoutFrames(["PP--", mask]);
+        var path = Path.Combine(Path.GetDirectoryName(item.ReportPath!)!, "frames", "00002-game.jpg");
+        var observation = DailyClaimVerifier.InspectFrame(_paths, Script, Target, null, path);
+        Assert.Equal(new DailyFrameObservation(true, true, claimed, pending), observation);
+        Assert.Equal(complete, Verify(item).Completed);
+        Assert.Equal(complete, Skip(item));
+    }
+
+    [Fact]
+    public void RewardLayoutsAreOptInAndReplayCannotBorrowTiersOrHideALaterIncompletePanel()
+    {
+        Assert.False(Verify(LayoutFrames(["PP--", "--CC"])).Completed);
+        WriteRewardLayouts();
+        Assert.False(Verify(LayoutFrames(["--C-", "---C"])).Completed);
+        Assert.False(Verify(LayoutFrames(["--CC", "C--C"])).Completed);
+        Assert.False(Verify(LayoutFrames(["CC--", "--CP"])).Completed);
+        Assert.False(Verify(LayoutFrames(["PP--", "--CC"], "weekly")).Completed);
+        Assert.False(Verify(LayoutFrames(["PP--", "--CC"], "other")).Completed);
+        var failed = LayoutFrames(["PP--", "--CC"], exitCode: 1);
+        Assert.True(Verify(failed).ScreenshotMatched);
+        Assert.False(Verify(failed).Completed);
+        Assert.False(Skip(failed));
+        var ok = LayoutFrames(["PP--", "--CC"]);
+        Assert.True(Skip(ok));
+        Assert.Null(DailyClaimVerifier.OpenReplayProfile(_paths, Script, Target, null, Guid.NewGuid().ToString("N")));
+        File.SetLastWriteTimeUtc(Profile, ok.EndedAt.UtcDateTime.AddSeconds(1));
+        Assert.False(Skip(ok));
+    }
+
+    private void WriteRewardVariants(Action<JsonObject>? edit = null)
+    {
+        WriteRewardLayouts();
+        var profile = JsonNode.Parse(File.ReadAllText(Profile))!.AsObject();
+        var group = profile["Claimed"]!.AsObject();
+        var variants = new JsonArray();
+        string baseline = Hash(Path.Combine(Root, "after.png"));
+        foreach (var (file, ink) in new[] { ("shade.png", Brushes.Gray), ("light.png", Brushes.LightGray) })
+        {
+            var path = Path.Combine(Root, file);
+            SaveFrame(path, "claimed", g =>
+            {
+                g.FillRectangle(ink, 80, 16, 16, 32);
+                g.FillRectangle(ink, 120, 16, 16, 32);
+            });
+            variants.Add(new JsonObject { ["File"] = file, ["Sha256"] = Hash(path), ["BaseSha256"] = baseline });
+        }
+        group["Variants"] = variants;
+        edit?.Invoke(group);
+        File.WriteAllText(Profile, profile.ToJsonString());
+        foreach (var file in Directory.GetFiles(Root))
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddMinutes(-1));
+    }
+
+    [Theory]
+    [InlineData("DD--", true)]
+    [InlineData("LL--", true)]
+    [InlineData("--CC", true)]
+    [InlineData("DL--", false)]
+    [InlineData("CD--", false)]
+    [InlineData("D--C", false)]
+    [InlineData("--DD", false)]
+    [InlineData("LL-P", false)]
+    public void RewardAppearancesCannotMixImagesOrBorrowMovedCoordinates(string mask, bool expected)
+    {
+        WriteRewardVariants();
+        var item = LayoutFrames(["PP--", mask]);
+        Assert.Equal(expected, Verify(item).Completed);
+        Assert.Equal(expected, Skip(item));
+    }
+
+    [Fact]
+    public void RewardAppearanceOnlyKeepsTheOriginalIdentityAndDoesNotReviveOldEvidence()
+    {
+        WriteRewardVariants(group => group.Remove("Layouts"));
+        Assert.False(Verify(LayoutFrames(["DD--", "LL--"], "other")).Completed);
+        Assert.False(Verify(LayoutFrames(["PP--", "LL--"], "weekly")).Completed);
+        // Leaving the daily tab does not revoke a complete observation from its last visible frame.
+        Assert.True(Verify(LayoutFrames(["DD--", "LL--"], "weekly")).Completed);
+        Assert.False(Verify(LayoutFrames(["D---", "-D--"])).Completed);
+        var ok = LayoutFrames(["PP--", "DD--"]);
+        Assert.True(Skip(ok));
+        string template = Path.Combine(Root, "shade.png");
+        Assert.True(DailyClaimVerifier.InspectFrame(_paths, Script, Target, null, template)!.IsReferenceFrame);
+        File.SetLastWriteTimeUtc(template, ok.EndedAt.UtcDateTime.AddMinutes(1));
+        Assert.False(Skip(ok));
+        var fresh = LayoutFrames(["PP--", "DD--"]);
+        File.Copy(Path.Combine(Root, "light.png"), template, true);
+        File.SetLastWriteTimeUtc(template, fresh.StartedAt.UtcDateTime.AddMinutes(-1));
+        Assert.False(Skip(fresh));
+    }
+
+    [Theory]
+    [InlineData("empty")]
+    [InlineData("unknown")]
+    [InlineData("no-base")]
+    [InlineData("same-tier")]
+    [InlineData("two-files")]
+    [InlineData("null-list")]
+    [InlineData("null-item")]
+    [InlineData("duplicate")]
+    [InlineData("wrong-base")]
+    [InlineData("wrong-file")]
+    [InlineData("move")]
+    public void IncompleteOrUnboundRewardAppearanceFailsClosed(string fault)
+    {
+        WriteRewardVariants(group =>
+        {
+            var basis = group["Base"]!.AsArray();
+            var variants = group["Variants"]!.AsArray();
+            switch (fault)
+            {
+                case "empty": variants.Clear(); break;
+                case "unknown": group.Remove("Layouts"); group.Remove("Variants"); break;
+                case "no-base": group.Remove("Base"); break;
+                case "same-tier": basis[1] = basis[0]!.DeepClone(); break;
+                case "two-files": basis[1]!["File"] = "before.png"; break;
+                case "null-list": group["Variants"] = null; break;
+                case "null-item": variants[1] = null; break;
+                case "duplicate": variants.Add(variants[0]!.DeepClone()); break;
+                case "wrong-base": variants[1]!["BaseSha256"] = Hash(Path.Combine(Root, "shade.png")); break;
+                case "wrong-file": variants[0]!["Sha256"] = new string('1', 64); break;
+                case "move": variants[0]!["X"] = 80; break;
+            }
+        });
+        Assert.Null(DailyClaimVerifier.OpenReplayProfile(_paths, Script, Target, null, _alias));
+        Assert.False(Verify(Record()).Completed);
+    }
+
+    [Fact]
+    public void BothClaimFormatsRoundTripWithoutChangingLegacyArrays()
+    {
+        string RoundTrip()
+        {
+            var p = JsonSerializer.Deserialize<DailyClaimProfile>(File.ReadAllText(Profile))!;
+            Assert.Equal(2, p.Claimed!.Length);
+            return JsonSerializer.Serialize(p);
+        }
+        Assert.IsType<JsonArray>(JsonNode.Parse(RoundTrip())!["Claimed"]);
+        WriteRewardVariants();
+        string current = RoundTrip();
+        Assert.IsType<JsonObject>(JsonNode.Parse(current)!["Claimed"]);
+        File.WriteAllText(Profile, current);
+        Assert.True(Verify(LayoutFrames(["--CC", "LL--"])).Completed);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("empty")]
+    [InlineData("null-layout")]
+    [InlineData("missing-pending")]
+    [InlineData("null-position")]
+    [InlineData("missing-X")]
+    [InlineData("missing-tier")]
+    [InlineData("duplicate")]
+    [InlineData("overlap")]
+    [InlineData("role")]
+    [InlineData("heading")]
+    [InlineData("negative")]
+    [InlineData("out-of-frame")]
+    [InlineData("swap-file")]
+    public void InvalidRewardLayoutsNeverFallBackToAValidOriginal(string fault)
+    {
+        WriteRewardLayouts(p =>
+        {
+            var layouts = p["Claimed"]!["Layouts"]!.AsArray();
+            var layout = layouts[0]!.AsObject();
+            var rewards = layout["Claimed"]!.AsArray();
+            var debts = layout["Pending"]!.AsArray();
+            switch (fault)
+            {
+                case "null": p["Claimed"]!["Layouts"] = null; break;
+                case "empty": layouts.Clear(); break;
+                case "null-layout": layouts.Add(null); break;
+                case "missing-pending": layout.Remove("Pending"); break;
+                case "null-position": debts[0] = null; break;
+                case "missing-X": rewards[0]!.AsObject().Remove("X"); break;
+                case "missing-tier": rewards.RemoveAt(0); break;
+                case "duplicate": rewards[1] = rewards[0]!.DeepClone(); break;
+                case "overlap": debts[1]!["X"] = 90; break;
+                case "role": rewards[0] = JsonSerializer.SerializeToNode(new ClaimPosition(0, 16)); break;
+                case "heading": rewards[0] = JsonSerializer.SerializeToNode(new ClaimPosition(40, 16)); break;
+                case "negative": rewards[0]!["Y"] = -1; break;
+                case "out-of-frame": rewards[0]!["Y"] = int.MaxValue; break;
+                case "swap-file": rewards[0]!["File"] = "after.png"; break;
+            }
+        });
+        Assert.Null(DailyClaimVerifier.OpenReplayProfile(_paths, Script, Target, null, _alias));
+        Assert.False(Verify(Record()).Completed);
+    }
 
     private void WritePanelProfile(Action<JsonObject>? edit = null)
     {

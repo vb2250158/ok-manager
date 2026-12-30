@@ -269,17 +269,22 @@ public static partial class RunReportWriter
                 DisplayName(item.ScriptId, item.AccountKey, item.March7thAccountKey) != item.ScriptId ||
                 MatchingReport(paths, item, id) is not { } report)
                 return (links, false);
+            bool canCheck;
             using (var reader = new StreamReader(OpenEvidence(report.FullName)))
             {
                 Span<char> header = stackalloc char[512];
-                if (!header[..reader.ReadBlock(header)].Contains(ReportMeta(id), StringComparison.Ordinal)) return (links, false);
+                var prefix = header[..reader.ReadBlock(header)];
+                var meta = ReportMeta(id);
+                if (!prefix.Contains(meta, StringComparison.Ordinal)) return (links, false);
+                canCheck = prefix.Contains(meta + VideoMarker, StringComparison.Ordinal);
             }
             var dir = report.Directory!;
             var leaf = Uri.EscapeDataString(dir.Name);
             links = $"""<a href="{leaf}/report.html">运行报告</a>""";
             if (ReadReplay(paths, item, id) is not { FrameCount: > 0 } replay) return (links + " · 无回放", false);
+            var check = canCheck ? $""" · <a href="{leaf}/report.html#clips">检查本机视频</a>""" : "";
             var frames = new DirectoryInfo(Path.Combine(dir.FullName, "frames"));
-            if (!frames.Exists) return (links + " · 缺图", false);
+            if (!frames.Exists) return (links + " · 缺图" + check, false);
             if ((frames.Attributes & FileAttributes.ReparsePoint) != 0) return ("原图目录异常", false);
             // Check file metadata only. Never decode a history of JPEGs while updating the index.
             var files = new HashSet<string>(StringComparer.Ordinal);
@@ -289,9 +294,10 @@ public static partial class RunReportWriter
                 if (file.Length > 0) files.Add(file.Name);
             }
             var count = replay.Frames.Count(f => f.GameFile == $"{f.Sequence:D5}-game.jpg" && files.Contains(f.GameFile));
-            if (count == 0) return (links + " · 无游戏帧", false);
-            var label = count == 1 ? "查看单帧" : replay.HasGaps || count < replay.FrameCount ? "回放片段" : "回放";
-            links += $""" · <a href="{leaf}/replay.html">{label}</a>""";
+            if (count == 0) return (links + " · 无游戏帧" + check, false);
+            var label = count == 1 ? "查看单帧" :
+                replay.HasGaps || count < replay.FrameCount ? "截图回放（有缺口）" : "截图回放";
+            links += $""" · <a href="{leaf}/replay.html">{label}</a>""" + check;
             if (item.ScreenshotMatched != true || item.PostClaimFile is not { } photo ||
                 replay.Frames.SingleOrDefault(f => f.GameFile == photo) is not { } tick ||
                 !RunEvidenceWriter.TryFramePath(dir.FullName, tick.Sequence, RunFrameKinds.Game, photo, out var path))

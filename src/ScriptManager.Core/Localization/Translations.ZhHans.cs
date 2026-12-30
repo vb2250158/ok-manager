@@ -639,6 +639,7 @@ internal static partial class Translations
         ["Install_BuyCdk"] = "购买 Mirror酱 CDK",
         ["Install_OpenMirror"] = "打开 Mirror酱",
         ["Install_KeepDownloading"] = "继续从 GitHub 下载",
+        ["Main_StateReadFailed"] = "无法读取 state.json，原文件未改动。请关闭占用文件的程序，检查读取权限和 JSON 格式后重新启动管家。",
         ["Main_StartedLog"] = "{0} {1} 已启动（{2}），已添加 {3} 个项目。",
         ["Main_DetectedAppOne"] = "自动检测到已安装项目「{0}」。",
         ["Main_DetectedAppMany"] = "自动检测到 {0} 个已安装项目。",

@@ -1,5 +1,5 @@
 name: 问题反馈 / Bug report
-description: 报告 OK-Manager 的错误，并附上导出的日志。Report a problem with OK-Manager and attach the exported logs.
+description: 报告 OK-Manager 的错误，并附上已检查的日志片段。Report a problem with OK-Manager and include redacted log excerpts.
 labels: ["bug"]
 body:
   - type: markdown
@@ -9,10 +9,10 @@ body:
 
         1. 在 OK-Manager 中打开 **实时日志**，点击 **导出日志**。
            In OK-Manager, open **Live Logs** and click **Export Logs**.
-        2. 程序会在「下载」文件夹生成 `ok-manager-logs-日期-时间.7z` 并自动选中它。
-           A file named `ok-manager-logs-<date>-<time>.7z` is saved to your Downloads folder and selected in Explorer.
-        3. 把这个文件拖进下面的「日志」框。如果 GitHub 不接受 `.7z`，请先压缩成 `.zip` 再上传。
-           Drag that file into the **Logs** box below. If GitHub refuses the `.7z`, compress it into a `.zip` first.
+        2. 在本机解压选中的 `ok-manager-logs-*.zip`。包里可能包含运行历史、报告和原始截图，请将原包留在本机。
+           Unzip the selected `ok-manager-logs-*.zip` locally. Keep the archive private as it may contain run history, reports and original screenshots.
+        3. 只复制相关日志片段，移除账号、令牌、本机路径等敏感信息后再粘贴到下方。
+           Copy only the relevant log lines. Remove account details, tokens, local paths and other sensitive information before pasting them below.
 
         没有日志的问题通常无法排查，可能会被关闭。
         Issues without logs usually cannot be investigated and may be closed.
@@ -54,8 +54,8 @@ body:
     id: logs
     attributes:
       label: 日志 / Logs
-      description: 把导出的 `ok-manager-logs-*.7z`（或压缩后的 `.zip`）拖到这里。Drag the exported `ok-manager-logs-*.7z` (or the `.zip`) here.
-      placeholder: 拖入日志文件 / Drop the log file here
+      description: 仅提供已去除敏感信息的相关日志片段。Include only redacted excerpts.
+      placeholder: 粘贴已检查的日志片段 / Paste the reviewed log lines here
     validations:
       required: true
 
@@ -63,7 +63,7 @@ body:
     id: screenshots
     attributes:
       label: 截图 / Screenshots
-      description: "可选，错误弹窗或界面截图。Optional: screenshots of the error or the screen."
+      description: 可选，仅附已遮挡敏感信息的截图副本。Optionally attach a redacted copy of the screenshot.
 
   - type: input
     id: os

@@ -105,6 +105,73 @@ public sealed class RunVideoExporterTests : IDisposable
         Assert.Equal(RunVideoExporter.Capacity + 1, calls);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnlyInternalGapsRequestBoundSegments(bool internalGap)
+    {
+        EnableFixture();
+        using var monitor = new RunMonitor(_manifest, ExecutionSessionMode.MainDesktop, "helper",
+            RunMonitor.NewReportDirectory(_paths, "demo", DateTimeOffset.Now), _options, _logs);
+        Directory.CreateDirectory(monitor.Capture.FramesDirectory);
+        foreach (var n in new[] { 3, 4, 5, 6, 7, 8, 9, 10 })
+        {
+            if (internalGap && n == 6) continue;
+            var name = $"{n:D5}-game.jpg";
+            RunReportTests.SaveSample(Path.Combine(monitor.Capture.FramesDirectory, name));
+            monitor.AddFrame(new(n, DateTimeOffset.Now, "game", name, 160, 90, .1, null));
+        }
+        var path = monitor.Finish(new("demo", 2, false));
+        var original = File.ReadAllBytes(path);
+        var calls = new List<ProcessStartInfo>();
+        var exporter = new RunVideoExporter(start => { calls.Add(start); return Task.FromResult(true); });
+        await exporter.ScheduleAsync(_paths, path, monitor.ReportId, "demo", _logs);
+        var args = Assert.Single(calls).ArgumentList;
+        Assert.Equal(internalGap, args.Contains("--managed-parts"));
+        Assert.DoesNotContain("--split-at-gaps", args);
+        Assert.Contains(monitor.ReportId.ToString("D"), args);
+        Assert.Contains("编码或文件校验失败", Log);
+        Assert.DoesNotContain("已校验", Log);
+        Assert.Equal(original, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public async Task ManagedExportRequiresTheOriginalReplayAndKeepsItsInputsStable()
+    {
+        EnableFixture();
+        var (path, id) = Report();
+        var directory = Path.GetDirectoryName(path)!;
+        var manifest = Path.Combine(directory, "evidence.json");
+        var replay = Path.Combine(directory, "replay.html");
+        var original = File.ReadAllBytes(replay);
+        int started = 0;
+        bool busy = false;
+        bool InUse(string file)
+        {
+            try
+            {
+                using var other = File.Open(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                return false;
+            }
+            catch (IOException) { return true; }
+        }
+        var exporter = new RunVideoExporter(_ =>
+        {
+            started++;
+            busy = InUse(replay) && InUse(manifest) && !InUse(path);
+            return Task.FromResult(false);
+        });
+        File.AppendAllText(replay, " ");
+        await exporter.ScheduleAsync(_paths, path, id, "demo", _logs);
+        Assert.Equal(0, started);
+        Assert.Contains("回放页与本次清单不一致", Log);
+        File.WriteAllBytes(replay, original);
+        await exporter.ScheduleAsync(_paths, path, id, "demo", _logs);
+        Assert.Equal(1, started);
+        if (OperatingSystem.IsWindows()) Assert.True(busy);
+        Assert.False(InUse(replay) || InUse(manifest));
+    }
+
     private sealed class Runner : IScriptSessionRunner
     {
         public ExecutionSessionMode SessionMode => ExecutionSessionMode.MainDesktop;

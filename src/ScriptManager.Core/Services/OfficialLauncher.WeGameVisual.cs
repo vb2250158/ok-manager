@@ -10,7 +10,11 @@ namespace ScriptManager.Core.Services;
 
 // Only the measured QQ page at this physical size and DPI has a validated launch target.
 public sealed record WeGameVisual(int Width, int Height, int Dpi, string RootSha256, string SelectionSha256,
-    string StartMaskSha256, string? CheckedTermsSha256 = null);
+    string StartMaskSha256, string? CheckedTermsSha256 = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RecoverHiddenGameInput { get; init; }
+}
 
 public static partial class OfficialLauncher
 {

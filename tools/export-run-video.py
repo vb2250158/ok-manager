@@ -104,13 +104,23 @@ def run(command, folder, timeout):
     return result.stdout
 
 
-def export(directory, ffmpeg, expected_id=None, recover=False, split_at_gaps=None):
+def export(directory, ffmpeg, expected_id=None, recover=False, split_at_gaps=None, *, managed_parts=False):
+    check(not managed_parts or (expected_id and split_at_gaps is None), "自动分段须绑定报告且不可指定输出目录")
     encoder, probe = tools(ffmpeg)
     folder = directory.absolute()
+    if managed_parts:
+        check(not str(folder).startswith(("//", "\\\\")), "自动分段需要本地报告")
     local_item(folder, True)
     source = folder / "evidence.json"
     local_item(source)
-    raw = source.read_bytes()
+    # The manual CLI also participates in the manager's Windows cleanup preflight.
+    # Keep the original content checks: an open handle is not proof the bytes are unchanged.
+    with source.open("rb") as evidence:
+        _export(folder, evidence, encoder, probe, expected_id, recover, split_at_gaps, managed_parts)
+
+
+def _export(folder, evidence, encoder, probe, expected_id, recover, split_at_gaps, managed_parts):
+    source, raw = Path(evidence.name), evidence.read()
     manifest = json.loads(raw)
     report_id = UUID(manifest["ReportId"])
     check(manifest["SchemaVersion"] == 2 and report_id.int, "需要带报告 ID 的 v2 清单")
@@ -124,15 +134,16 @@ def export(directory, ffmpeg, expected_id=None, recover=False, split_at_gaps=Non
             local_item(page)
             with page.open("rb") as stream:
                 check(marker in stream.read(4096), "报告与清单不属于同一运行")
-    if split_at_gaps is not None:
+    split = managed_parts or split_at_gaps is not None
+    if split:
         # Segments must come from the unmodified v2 replay, not a detached list of surviving files.
         replay = (folder / "replay.html").read_bytes().replace(b"\r\n", b"\n")
         check(b"const evidence=" + raw.replace(b"\r\n", b"\n") + b";const ticks=evidence.Frames;" in replay,
               "回放页和清单的采样记录不一致")
-    runs, gaps, end = timeline(manifest, split_at_gaps is not None)
+    runs, gaps, end = timeline(manifest, split)
     local_item(folder / "frames", True)
     provenance = f"ReportId={report_id} SHA256={hashlib.sha256(raw).hexdigest()}"
-    if split_at_gaps is not None:
+    if split:
         check(not recover, "请为分段导出选择新目录")
         export_parts(folder, split_at_gaps, runs, gaps, manifest, encoder, probe, source, raw, provenance)
         return
@@ -209,10 +220,14 @@ def file_hash(path):
 
 
 def export_parts(folder, output, runs, gaps, manifest, encoder, probe, source, raw, provenance):
-    check(not str(output).startswith(("//", "\\\\")), "分段导出需要本地目录")
-    output = output.absolute()
-    check(not output.resolve().is_relative_to(folder.resolve())
-          and not folder.resolve().is_relative_to(output.resolve()), "分段目录必须位于原报告之外")
+    if output is None:
+        # The manager owns this fixed child for the lifetime of the report.
+        output = folder / "replay-parts"
+    else:
+        check(not str(output).startswith(("//", "\\\\")), "分段导出需要本地目录")
+        output = output.absolute()
+        check(not output.resolve().is_relative_to(folder.resolve())
+              and not folder.resolve().is_relative_to(output.resolve()), "分段目录必须位于原报告之外")
     local_item(output.parent, True)
     existing = os.path.lexists(output)
     if existing:
@@ -270,9 +285,11 @@ if __name__ == "__main__":
     parser.add_argument("--report-id", type=UUID, help=argparse.SUPPRESS)
     parser.add_argument("--recover", action="store_true", help="已有视频损坏时保留原件并另存恢复副本")
     parser.add_argument("--split-at-gaps", type=Path, metavar="DIR", help="仅中间缺采时，按原序号分段到独立目录")
+    parser.add_argument("--managed-parts", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
-        export(args.directory, args.ffmpeg, args.report_id, args.recover, args.split_at_gaps)
+        export(args.directory, args.ffmpeg, args.report_id, args.recover, args.split_at_gaps,
+               managed_parts=args.managed_parts)
     except ExportError as error:
         sys.exit(f"视频未导出。{error}")
     except (ValueError, TypeError, KeyError, AttributeError, OSError, OverflowError, subprocess.SubprocessError):

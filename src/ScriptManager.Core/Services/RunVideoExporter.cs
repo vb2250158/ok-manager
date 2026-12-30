@@ -31,12 +31,20 @@ internal sealed class RunVideoExporter(Func<ProcessStartInfo, Task<bool>>? encod
         try
         {
             var directory = DailyClaimVerifier.ReadDirectory(paths, reportPath, scriptId, reportId);
-            var evidence = directory == null ? null : JsonSerializer.Deserialize<RunEvidenceManifest>(
-                File.ReadAllBytes(Path.Combine(directory, "evidence.json")));
+            // Keep the immutable pair stable through encoder exit. report.html remains replaceable.
+            using var manifest = directory == null ? null : File.OpenRead(Path.Combine(directory, "evidence.json"));
+            var evidence = manifest == null ? null : JsonSerializer.Deserialize<RunEvidenceManifest>(manifest);
             if (directory == null || evidence is not { SchemaVersion: 2, ReplayAvailable: true, FrameCount: >= 2 }
                 || evidence.ReportId != reportId || evidence.ScriptId != scriptId || !MatchesReport(reportPath, reportId))
             {
                 Warn("本次报告缺少可回放的截图或身份不符");
+                return;
+            }
+
+            using var replay = File.OpenText(Path.Combine(directory, "replay.html"));
+            if (!RunEvidenceWriter.ReplayMatches(evidence, replay.ReadToEnd()))
+            {
+                Warn("回放页与本次清单不一致");
                 return;
             }
 
@@ -61,11 +69,17 @@ internal sealed class RunVideoExporter(Func<ProcessStartInfo, Task<bool>>? encod
                     "--ffmpeg", settings.FFmpeg, "--report-id", reportId.ToString("D") }
             };
             // The bundled exporter checks frame hashes and decodes every MP4 timestamp before success.
-            var name = evidence.HasGaps ? "replay-segment.mp4" : "replay.mp4";
+            // A missing prefix/suffix still fits one clip. Never bridge a hole inside the sequence.
+            var split = evidence.HasGaps && evidence.Frames.Count == evidence.FrameCount &&
+                (long)evidence.Frames[^1].Sequence - evidence.Frames[0].Sequence >= evidence.FrameCount;
+            if (split) start.ArgumentList.Add("--managed-parts");
+            var name = split ? "replay-parts/parts.json" : evidence.HasGaps ? "replay-segment.mp4" : "replay.mp4";
             var ok = await (encode ?? RunAsync)(start).ConfigureAwait(false);
             var file = new FileInfo(Path.Combine(directory, name));
             if (!ok || !file.Exists || file.Length == 0 || (file.Attributes & FileAttributes.ReparsePoint) != 0)
                 Warn("编码或文件校验失败，请检查原图和已有视频");
+            else if (split)
+                logs.LogInfo(scriptId, $"报告 {reportId:N} 采样不完整，已校验分段回放 {name}", RunMonitor.LogSource);
             else
                 logs.LogInfo(scriptId, $"报告 {reportId:N} 已校验采样回放 {name}", RunMonitor.LogSource);
         }

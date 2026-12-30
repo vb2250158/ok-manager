@@ -95,8 +95,8 @@ public sealed partial class RunHistoryStoreService
                 {
                     if (File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint) || !File.Exists(report)) continue;
                     if (range != ReportRange.All && !RunMonitor.IsExpiredReport(dir, id, start, cutoff)) continue;
-                    Directory.Delete(dir, recursive: true);
-                    deleted++;
+                    if (RunMonitor.TryDeleteReport(_paths, dir)) deleted++;
+                    else failedPaths.Add(report);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {

@@ -15,6 +15,29 @@ sealed class Program
     public static int Main(string[] args)
     {
         StartupTrace.Mark("main");
+        var isAutoStart = args.Any(a => string.Equals(a, WindowsStartupService.AutoStartArgument, StringComparison.OrdinalIgnoreCase));
+        var isWake = args.Any(a => string.Equals(a, WakeTaskService.WakeArgument, StringComparison.OrdinalIgnoreCase));
+
+        try
+        {
+            return Run(args, isAutoStart, isWake);
+        }
+        catch (StateReadException ex)
+        {
+            // Logon and wake check state before taking the mutex. The running instance owns the schedule.
+            if (isAutoStart || isWake)
+            {
+                using var instance = SingleInstanceGuard.TryAcquire();
+                if (instance is null)
+                    return 0;
+            }
+            Console.Error.WriteLine(ex.Message);
+            return 1;
+        }
+    }
+
+    private static int Run(string[] args, bool isAutoStart, bool isWake)
+    {
         if (args.Length > 0)
         {
             if (string.Equals(args[0], "--repair-child-session", StringComparison.OrdinalIgnoreCase))
@@ -41,9 +64,6 @@ sealed class Program
                     () => RunLaunchChildAgent(svcSessionId, pipeName).Success);
             }
         }
-
-        var isAutoStart = args.Any(a => string.Equals(a, WindowsStartupService.AutoStartArgument, StringComparison.OrdinalIgnoreCase));
-        var isWake = args.Any(a => string.Equals(a, WakeTaskService.WakeArgument, StringComparison.OrdinalIgnoreCase));
 
         // Started by Windows logon auto-start: never run inside a Windows Child Session
         // or if auto-start is disabled in config.

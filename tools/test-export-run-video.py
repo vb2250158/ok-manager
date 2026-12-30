@@ -189,6 +189,29 @@ class VideoTest(unittest.TestCase):
         self.assertEqual(source_images, {p: p.read_bytes() for p in self.frames.iterdir()})
         self.assertNotIn(b"private-canary", (target / "parts.json").read_bytes())
 
+    def test_bound_partial_clips_follow_the_report(self):
+        report = self.gap_report((3, 4, 5, 7, 8, 9, 10))
+        target = self.run_dir / "replay-parts"
+        bound = ("--managed-parts", "--report-id", self.report_id)
+        self.invoke(report, False, *bound)  # replay page missing the embedded manifest
+        self.html += b"\nconst evidence=" + json.dumps(report).encode() + b";const ticks=evidence.Frames;"
+        for page in ("report.html", "replay.html"):
+            (self.run_dir / page).write_bytes(self.html)
+        self.invoke(report, False, "--managed-parts")
+        self.invoke(report, False, "--managed-parts", "--report-id", str(uuid4()))
+        self.invoke(report, False, *bound, "--recover")
+        other = self.parent / "unrelated"
+        self.invoke(report, False, *bound, "--split-at-gaps", str(other))
+        self.assertFalse(other.exists())
+        self.assertFalse(target.exists())
+        self.invoke(report, True, *bound)
+        index = json.loads((target / "parts.json").read_bytes())
+        self.assertEqual(index["ReportId"], self.report_id)
+        self.assertEqual(index["MissingRanges"], [[1, 2], [6, 6]])
+        self.assertEqual([p["File"] for p in index["Parts"]], ["part-00003-00005.mp4", "part-00007-00010.mp4"])
+        self.assertFalse(list(self.run_dir.glob("*.mp4")))
+        self.assertFalse((self.parent / target.name).exists())
+
     def test_split_requires_actual_gap_and_unchanged_source(self):
         report = self.gap_report()
         self.invoke(report, False, "--split-at-gaps", str(self.parent / "detached"))
@@ -237,6 +260,24 @@ class VideoTest(unittest.TestCase):
             self.split(report, False)
             self.assertFalse(f.exists())
             f.write_bytes(original)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows delete sharing")
+    def test_manual_export_protects_manifest_until_the_encoder_finishes(self):
+        import runpy
+        from unittest.mock import patch
+        export = runpy.run_path(str(EXPORTER))["export"]
+        other = self.source.with_name("renamed.json")
+        self.source.write_bytes(json.dumps(self.manifest).encode())
+        def abort(*args):
+            with self.assertRaises(PermissionError):
+                self.source.rename(other)
+            raise subprocess.TimeoutExpired("ffmpeg", 2)
+        with patch.dict(export.__globals__, run=abort):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                export(self.run_dir, None)
+        self.source.rename(other)
+        self.assertTrue(other.exists())
+        self.assertFalse(self.video.exists())
 
     def test_split_timeout_and_source_drift_prevent_publish(self):
         import runpy

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using ScriptManager.Core.Services;
 using SharpCompress.Archives;
 
@@ -68,6 +69,96 @@ public class LogExportServiceTests : IDisposable
         Assert.Contains(entries, e => e.EndsWith("child-session-20261205.log", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(entries, e => e.Contains("okww-20261205-120000", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(entries, e => e.Contains("20261204", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void ExportLatestLogs_SkipsLocalVideoArtifactsBeforeStagingAndTrimming()
+    {
+        var paths = new AppPaths(Path.Combine(_tempRoot, ".video-parent", "app"));
+        paths.EnsureDirectoriesExist();
+        var root = RunMonitor.ReportsRoot(paths);
+        var report = Directory.CreateDirectory(Path.Combine(root, "demo-20261205-120000")).FullName;
+        string Write(string relative)
+        {
+            var path = Path.Combine(report, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, relative);
+            return path;
+        }
+
+        string[] keep = ["report.html", "replay.html", "evidence.json", "frames/00001-game.jpg",
+            "assets/replay-parts.css", "assets/parts.json.txt"];
+        foreach (var name in keep) Write(name);
+        string[] skip = ["replay.mp4", "replay-segment.MP4", "replay-segment-recovered-abc.mp4",
+            "RePlay-PaRTs/parts.json", "RePlay-PaRTs/extra.txt", "assets/clips/ParTs.JsOn",
+            "assets/clips/part-00001-00002.mp4", "assets/.ViDeO-temp/clips/.video-more/0.jpg",
+            "frames/.sample.pending", ".report.tmp"];
+        foreach (var name in skip) Write(name);
+        var bytes = new byte[64 * 1024];
+        new Random(42).NextBytes(bytes);
+        var large = Write("replay-recovered-abc.mp4");
+        File.WriteAllBytes(large, bytes);
+        // A live encoder may hold this file exclusively or remove its entire scratch tree.
+        using var locked = File.Open(Write(".video-active/input.txt"), FileMode.Open, FileAccess.Read, FileShare.None);
+
+        var result = LogExportService.ExportLatestLogs(paths, 16 * 1024, _tempRoot);
+
+        Assert.Equal(1, result.IncludedReportCount);
+        Assert.Equal(0, result.DroppedReportCount);
+        var entries = ReadArchiveEntries(result.ArchivePath);
+        Assert.Equal(keep.Length, entries.Count);
+        foreach (var name in keep) Assert.Contains($"logs/reports/demo-20261205-120000/{name}", entries);
+        foreach (var name in skip) Assert.Equal(name, File.ReadAllText(Path.Combine(report, name)));
+        Assert.Equal(bytes, File.ReadAllBytes(large));
+    }
+
+    [Fact]
+    public void ExportLatestLogs_SkipsEncoderDirectoriesBeforeChoosingLatestDate()
+    {
+        var paths = new AppPaths(Path.Combine(_tempRoot, "app"));
+        paths.EnsureDirectoriesExist();
+        File.WriteAllText(Path.Combine(paths.LogsDirectory, "system-20261205.log"), "system");
+        foreach (var name in new[] { ".VIDEO-later", "Replay-Parts", "custom-clips" })
+        {
+            var dir = Directory.CreateDirectory(Path.Combine(RunMonitor.ReportsRoot(paths), name));
+            File.WriteAllText(Path.Combine(dir.FullName, name == "custom-clips" ? "parts.json" : "still.jpg"), "private");
+            Directory.SetLastWriteTime(dir.FullName, new DateTime(2026, 12, 6, 12, 0, 0));
+        }
+
+        var result = LogExportService.ExportLatestLogs(paths, downloadsDirectoryOverride: _tempRoot);
+
+        Assert.Equal(new DateOnly(2026, 12, 5), result.ExportedDate);
+        Assert.Equal(0, result.IncludedReportCount);
+        Assert.Equal("logs/system-20261205.log", Assert.Single(ReadArchiveEntries(result.ArchivePath)));
+    }
+
+    [Fact]
+    public void ExportLatestLogs_DoesNotFollowReportJunctions()
+    {
+        var paths = new AppPaths(Path.Combine(_tempRoot, "app"));
+        paths.EnsureDirectoriesExist();
+        var root = RunMonitor.ReportsRoot(paths);
+        var report = Directory.CreateDirectory(Path.Combine(root, "demo-20261205-120000")).FullName;
+        File.WriteAllText(Path.Combine(report, "report.html"), "report");
+        var outside = Directory.CreateDirectory(Path.Combine(_tempRoot, "outside"));
+        File.WriteAllText(Path.Combine(outside.FullName, "private.txt"), "outside logs");
+
+        // NTFS junctions work without the Developer Mode privilege required for symlinks.
+        using var link = Process.Start(new ProcessStartInfo
+        {
+            FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            WorkingDirectory = report,
+            Arguments = @"/d /c mklink /J frames ..\..\..\..\outside",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        })!;
+        link.WaitForExit();
+        Assert.Equal(0, link.ExitCode);
+        Assert.True(File.Exists(Path.Combine(report, "frames", "private.txt")));
+
+        var result = LogExportService.ExportLatestLogs(paths, downloadsDirectoryOverride: _tempRoot);
+
+        Assert.Equal("logs/reports/demo-20261205-120000/report.html", Assert.Single(ReadArchiveEntries(result.ArchivePath)));
     }
 
     [Fact]

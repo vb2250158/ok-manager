@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Win32.SafeHandles;
 using ScriptManager.Core.Models;
 
 namespace ScriptManager.Core.Services;
@@ -515,14 +517,67 @@ public sealed partial class RunMonitor : IDisposable
         return Directory.EnumerateDirectories(root, "*", new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint });
     }
 
-    private static void TryDeleteReport(AppPaths paths, string dir)
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(string path, uint access, FileShare share,
+        nint security, FileMode mode, uint flags, nint template);
+
+    // Recursive deletion can remove report.html before encountering a busy clip. Reserve
+    // delete access for one report first. Readers sharing deletion (index, logs) can coexist.
+    internal static bool TryDeleteReport(AppPaths paths, string dir)
     {
+        const uint delete = 0x10000, readAttributes = 0x80;
+        const uint backupSemantics = 0x02000000, openReparsePoint = 0x00200000;
+        var held = new List<(FileSystemInfo Entry, SafeFileHandle Handle)>();
         try
         {
-            if (IsDirectDirectory(paths.LogsDirectory) && IsDirectDirectory(ReportsRoot(paths)) && IsDirectDirectory(dir))
-                Directory.Delete(dir, recursive: true);
+            var root = ReportsRoot(paths);
+            var report = new DirectoryInfo(dir);
+            if (!IsDirectDirectory(paths.LogsDirectory) || !IsDirectDirectory(root) ||
+                !string.Equals(report.Parent?.FullName, root, StringComparison.OrdinalIgnoreCase)) return false;
+
+            var pending = new Queue<FileSystemInfo>();
+            pending.Enqueue(report);
+            while (pending.TryDequeue(out var entry))
+            {
+                // Pin directory names until their children are gone. Never follow a junction.
+                var share = entry is DirectoryInfo ? FileShare.Read : FileShare.Read | FileShare.Delete;
+                var handle = CreateFile(entry.FullName, delete | readAttributes, share, 0, FileMode.Open,
+                    backupSemantics | openReparsePoint, 0);
+                held.Add((entry, handle));
+                if (handle.IsInvalid)
+                {
+                    System.Diagnostics.Trace.TraceWarning("Report cleanup deferred (Win32 {0}).", Marshal.GetLastPInvokeError());
+                    return false;
+                }
+                var attributes = File.GetAttributes(handle);
+                if (attributes.HasFlag(FileAttributes.ReparsePoint) ||
+                    attributes.HasFlag(FileAttributes.Directory) != (entry is DirectoryInfo) ||
+                    (entry is FileInfo && attributes.HasFlag(FileAttributes.ReadOnly))) return false;
+                if (entry is not DirectoryInfo folder) continue;
+                var children = folder.EnumerateFileSystemInfos();
+                if (folder == report)
+                    children = children.OrderByDescending(c => c.Name.Equals("report.html", StringComparison.OrdinalIgnoreCase));
+                foreach (var child in children) pending.Enqueue(child);
+            }
+
+            // Delete only inspected entries, descendants first and the report marker last.
+            for (var i = held.Count - 1; i >= 0; i--)
+            {
+                var (entry, handle) = held[i];
+                if (entry is DirectoryInfo) handle.Dispose();
+                entry.Delete();
+            }
+            return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Report cleanup failed ({0}).", ex.GetType().Name);
+            return false;
+        }
+        finally
+        {
+            foreach (var (_, handle) in held) handle.Dispose();
+        }
     }
 
     /// <summary>How long run reports are kept.</summary>

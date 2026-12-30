@@ -35,10 +35,11 @@ public static partial class RunReportWriter
             .Select(g => new Tick(g.Key, g.Min(f => f.Time), g.FirstOrDefault(f => f.Kind == RunFrameKinds.App), g.FirstOrDefault(f => f.Kind == RunFrameKinds.Game)))
             .ToList();
 
+        var (clips, canCheck) = ClipPreview(saved ? evidence : null);
         var sb = new StringBuilder();
         sb.Append("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">")
           .Append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
-          .Append(ReportMeta(report.ReportId))
+          .Append(ReportMeta(report.ReportId)).Append(canCheck ? VideoMarker : null)
           .Append("<title>").Append(name).Append(" 运行报告</title><style>").Append(Css).Append("</style></head><body><main>");
 
         // ---- header ----
@@ -64,6 +65,8 @@ public static partial class RunReportWriter
             sb.Append("<p class=\"muted\">回放文件未能写入，请检查目录权限和可用空间。</p>");
         if (ticks.Count == 0)
             sb.Append("<p class=\"muted\">证据不足。请检查游戏窗口配置、截屏权限与磁盘空间。</p>");
+        else if (clips != null)
+            sb.Append(clips);
         else if (evidence is { HasGaps: true } || ticks.Count == 1)
             sb.Append("<p class=\"muted\">过程记录不完整，请核对原始截图与业务结果。</p>");
         sb.Append("</header>");
@@ -72,7 +75,9 @@ public static partial class RunReportWriter
         sb.Append("<section><h2>问题</h2>");
         if (report.Issues.Count == 0)
         {
-            sb.Append("<p class=\"muted\">没有发现卡住或报错。</p>");
+            sb.Append(verdictClass == "bad"
+                ? "<p class=\"muted\">监控未记录更多失败详情。</p>"
+                : "<p class=\"muted\">没有发现卡住或报错。</p>");
         }
         foreach (var issue in report.Issues.OrderBy(i => i.Start))
         {
@@ -120,6 +125,143 @@ public static partial class RunReportWriter
         else AppendLog(sb, tail);
         sb.Append("</section></main></body></html>");
         return sb.ToString();
+    }
+
+    private const string VideoMarker = """<meta name="ok-manager-clip-preview" content="2">""";
+
+    // Export runs after the immutable capture. Project only candidates from its original
+    // sequences. Never read file names from an editable parts.json or suggest an export succeeded.
+    private static (string? Html, bool CanCheck) ClipPreview(RunEvidenceManifest? evidence)
+    {
+        if (evidence is not { SchemaVersion: 2, ReplayAvailable: true,
+                MissingFileCount: 0, OmittedFrameCount: 0, Frames.Count: >= 2 } ||
+            evidence.Frames.Any(f => f.GameFile == null)) return default;
+
+        var gaps = new List<string>();
+        var spans = new List<(int First, int Last)>();
+        static string Range(int start, int end) => start == end ? $"{start}" : $"{start}–{end}";
+        int first = evidence.Frames[0].Sequence, last = first;
+        if (first > 1) gaps.Add(Range(1, first - 1));
+        foreach (var frame in evidence.Frames.Skip(1))
+        {
+            if (frame.Sequence - last > 1)
+            {
+                spans.Add((first, last));
+                gaps.Add(Range(last + 1, frame.Sequence - 1));
+                first = frame.Sequence;
+            }
+            last = frame.Sequence;
+        }
+        spans.Add((first, last));
+        if (last < evidence.CaptureCount) gaps.Add(Range(last + 1, evidence.CaptureCount));
+        var missing = gaps.Count == 0 ? "" : $"缺少第 {string.Join("、", gaps)} 帧";
+        if (spans.All(s => s.First == s.Last))
+            return ($"""<p class="muted">{missing}，没有连续两帧，请查看原图。</p>""", false);
+
+        var html = new StringBuilder($"""
+            <details id="clips" class="replay-link"><summary style="cursor:pointer;padding:10px 0"><strong>检查本机视频</strong>{(missing.Length == 0 ? "" : " · " + missing)}</summary>
+            <div style="display:flex;flex-wrap:wrap;gap:0 18px;line-height:3">
+            """);
+        foreach (var (start, end) in spans)
+        {
+            if (start == end)
+            {
+                html.Append($"""<a href="frames/{start:D5}-game.jpg">第 {start} 帧原图</a>""");
+                continue;
+            }
+            var file = spans.Count > 1 ? $"replay-parts/part-{start:D5}-{end:D5}.mp4"
+                : evidence.HasGaps ? "replay-segment.mp4" : "replay.mp4";
+            html.Append($"""<span data-clip="{file}">第 {Range(start, end)} 帧</span>""");
+        }
+        return (html.Append("""
+            </div><div class="muted" role="status">启用浏览器脚本后可检查本机视频。</div>
+            <div hidden>请核对导出设置 <code style="overflow-wrap:anywhere">custom/run-video.json</code>、管家日志和视频文件。
+            <button type="button" style="font:inherit;padding:8px 12px;color:inherit;border:1px solid var(--line);background:var(--bg);border-radius:6px;cursor:pointer">重新检查</button> · <a href="replay.html">查看截图回放</a></div>
+            </details><script>
+            (() => {
+              const clips = document.getElementById('clips'), status = clips.querySelector('[role=status]');
+              const retry = clips.querySelector('button'), help = retry.parentElement;
+              const rows = [...clips.querySelectorAll('[data-clip]')].map(node => ({ node, label: node.textContent }));
+              let player, probe, timer;
+              function release(video) {
+                if (!video) return;
+                video.onerror = video.onloadeddata = null;
+                video.pause();
+                video.removeAttribute('src');
+                video.load();
+                video.remove();
+              }
+              function reportAvailability() {
+                status.textContent = clips.querySelector('[data-clip] a')
+                  ? '仅供预览。文件归属和完整性请核对管家日志。' : '未读到可播放的视频。';
+              }
+              function unavailable(row) {
+                row.node.textContent = row.label + ' · 暂不可播';
+                help.hidden = false;
+              }
+              function playback(row, url) {
+                const link = document.createElement('a');
+                link.href = url;
+                link.style.display = 'inline-block';
+                link.textContent = '播放' + row.label;
+                row.node.replaceChildren(link);
+                link.onclick = event => {
+                  event.preventDefault();
+                  release(player);
+                  const video = player = document.createElement('video');
+                  video.setAttribute('aria-label', row.label);
+                  video.controls = video.playsInline = true;
+                  video.style.cssText = 'display:block;width:100%;max-height:55vh;margin-top:8px;background:#000';
+                  video.onerror = () => {
+                    release(video); player = null; unavailable(row);
+                    if (!probe) reportAvailability();
+                  };
+                  video.onloadeddata = () => video.scrollIntoView({ block: 'nearest' });
+                  clips.append(video);
+                  video.src = url;
+                  video.play().catch(() => { /* Native controls allow manual playback. */ });
+                };
+              }
+              // Decode just the first frame, in order. No requests before the user opens this section.
+              function check(event) {
+                if (event.currentTarget === retry) clips.querySelector('summary').focus({ preventScroll: true });
+                clearTimeout(timer);
+                release(player); release(probe);
+                player = probe = null;
+                help.hidden = true;
+                for (const row of rows) row.node.textContent = row.label;
+                status.textContent = clips.open ? '正在检查本机视频…' : '';
+                if (!clips.open) return;
+                let i = 0;
+                function next() {
+                  if (i === rows.length) { reportAvailability(); return; }
+                  const row = rows[i++], path = row.node.dataset.clip;
+                  if (location.protocol !== 'file:' || location.hostname ||
+                      !/^(?:replay(?:-segment)?|replay-parts\/part-\d{5,10}-\d{5,10})\.mp4$/.test(path)) {
+                    unavailable(row); queueMicrotask(next); return;
+                  }
+                  const url = new URL(path, location.href).href;
+                  const video = probe = document.createElement('video');
+                  function finish(ok) {
+                    if (probe !== video) return;
+                    clearTimeout(timer);
+                    release(video); probe = null;
+                    if (ok) playback(row, url); else unavailable(row);
+                    next();
+                  }
+                  video.onloadeddata = () => finish(true);
+                  video.onerror = () => finish(false);
+                  timer = setTimeout(() => finish(false), 5000);
+                  video.preload = 'auto';
+                  video.src = url;
+                }
+                next();
+              }
+              clips.ontoggle = retry.onclick = check;
+              if (location.hash === '#clips') clips.open = true;
+            })();
+            </script>
+            """).ToString(), true);
     }
 
     private sealed record Tick(int Sequence, DateTimeOffset Time, RunFrame? App, RunFrame? Game);

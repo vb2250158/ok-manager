@@ -38,7 +38,28 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var mainVm = new MainViewModel(explicitQueue: StartupQueue is not null);
+            MainViewModel mainVm;
+            try
+            {
+                mainVm = new MainViewModel(explicitQueue: StartupQueue is not null);
+            }
+            catch (StateReadException) when (desktop.Args is not { Length: > 0 } && !StartupTrace.ExitWhenComplete
+                                              && Environment.UserInteractive && Console.Error == TextWriter.Null)
+            {
+                // A double-click has no console. Let the user restart even while this alert is open.
+                SingleInstance?.Dispose();
+                Loc.SetLanguage(AppLanguageHelper.SystemPreference);
+                var alert = new ConfirmWindow(Loc.AppName, Loc.Get("Main_StateReadFailed"), Loc.Get("Common_Ok"), showCancel: false)
+                {
+                    WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                    ShowInTaskbar = true
+                };
+                desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                alert.Closed += (_, _) => desktop.Shutdown(1);
+                desktop.MainWindow = alert;
+                base.OnFrameworkInitializationCompleted();
+                return;
+            }
             StartupTrace.Mark("viewmodel");
             var mainWindow = new MainWindow
             {

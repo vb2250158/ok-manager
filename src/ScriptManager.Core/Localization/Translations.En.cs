@@ -639,6 +639,7 @@ internal static partial class Translations
         ["Install_BuyCdk"] = "Buy a MirrorChyan CDK",
         ["Install_OpenMirror"] = "Open MirrorChyan",
         ["Install_KeepDownloading"] = "Keep downloading from GitHub",
+        ["Main_StateReadFailed"] = "Could not read state.json. Your file was left unchanged. Close any program using it, check its permissions and JSON format, then restart OK-Manager.",
         ["Main_StartedLog"] = "{0} {1} started ({2}) with {3} project(s).",
         ["Main_DetectedAppOne"] = "Auto-detected installed project \"{0}\".",
         ["Main_DetectedAppMany"] = "Auto-detected {0} installed projects.",

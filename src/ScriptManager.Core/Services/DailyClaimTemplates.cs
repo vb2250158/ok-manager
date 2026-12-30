@@ -14,6 +14,7 @@ internal sealed class DailyClaimTemplates
     private readonly record struct Patch(Rectangle Area, byte[] Bgr);
     private readonly List<Patch> _identity = [], _panel = [], _claimed = [], _pending = [];
     private readonly List<List<Patch>> _panelVariants = [];
+    private readonly List<List<Patch>> _additionalClaims = [];
     private ClaimIdentityReference[][]? _choices;
     private Size _size;
     internal Size FrameSize => _size;
@@ -73,11 +74,16 @@ internal sealed class DailyClaimTemplates
         }
         if (profile.PanelVariants is { } panels && !AddVariants(profile.Panel, panels, rules._panelVariants))
             return null;
+        // Appearance references stay at primary coordinates. A layout only moves primary pixels.
+        if (profile.Rewards?.Variants is { } snapshots && (profile.Claimed is not { Length: > 0 } ||
+            !AddVariants(profile.Claimed, snapshots, rules._additionalClaims))) return null;
         if (pins.Count > 0 && pins.Values.Distinct(StringComparer.OrdinalIgnoreCase).Count() != pins.Count) return null;
         var regions = groups.SelectMany(g => g.Regions.Select(r => (Region: r, g.Patches))).ToList();
         if (regions.Any(r => r.Region is null || string.IsNullOrWhiteSpace(r.Region.File) ||
             r.Region.File.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)) return null;
 
+        // Loading groups by file, while layout coordinates follow the original JSON order.
+        Dictionary<ClaimRegion, Patch>? originals = profile.Rewards?.Layouts is null ? null : [];
         foreach (var source in regions.GroupBy(r => r.Region.File, StringComparer.OrdinalIgnoreCase))
         {
             var file = new FileInfo(Path.Combine(root, source.Key));
@@ -101,13 +107,31 @@ internal sealed class DailyClaimTemplates
                     (long)area.Width * area.Height > 262144) return null;
                 var pixels = ReadPatch(bitmap, area);
                 if (!Matches(pixels, pixels, .99)) return null; // Flat regions cannot identify anything.
-                patches.Add(new(area, pixels));
+                var patch = new Patch(area, pixels);
+                patches.Add(patch);
+                originals?[region] = patch;
             }
         }
         // Reward indicators and panel headings cannot also serve as proof of account identity.
         if (rules._identity.Any(i => rules._panel.Concat(rules._claimed).Concat(rules._pending)
                 .Any(marker => i.Area.IntersectsWith(marker.Area))) ||
             rules._panel.Any(p => rules._claimed.Any(c => c.Area.IntersectsWith(p.Area)))) return null;
+        if (profile.Rewards?.Layouts is not null || profile.Rewards?.Variants is not null)
+            for (int i = 0; i < rules._claimed.Count; i++)
+                if (rules._claimed.Take(i).Any(p => p.Area.IntersectsWith(rules._claimed[i].Area))) return null;
+        if (profile.Rewards?.Layouts is { } layouts)
+        {
+            foreach (var layout in layouts)
+            {
+                if (layout is null ||
+                    !rules.Place(profile.Claimed, layout.Claimed, originals!, out var claimed) ||
+                    !rules.Place(profile.Pending, layout.Pending, originals!, out var pending)) return null;
+                rules._additionalClaims.Add(claimed);
+                // A pending marker vetoes the entire frame, even at a different known position.
+                foreach (var marker in pending)
+                    if (!rules._pending.Contains(marker)) rules._pending.Add(marker);
+            }
+        }
         if (identities is not null)
         {
             // Each column represents one complete reference. Read the corresponding region from
@@ -116,6 +140,24 @@ internal sealed class DailyClaimTemplates
                 new ClaimIdentityReference(group[index].Bgr)).ToArray()).ToArray();
         }
         return rules;
+    }
+
+    private bool Place(ClaimRegion[]? regions, ClaimPosition[]? positions,
+        Dictionary<ClaimRegion, Patch> originals, out List<Patch> result)
+    {
+        result = [];
+        if (regions is not { Length: > 0 } || positions?.Length != regions.Length) return false;
+        for (int i = 0; i < regions.Length; i++)
+        {
+            if (positions[i] is not { } pos) return false;
+            var patch = originals[regions[i]];
+            var area = new Rectangle(pos.X, pos.Y, patch.Area.Width, patch.Area.Height);
+            if (pos.X < 0 || pos.Y < 0 || pos.X > _size.Width - area.Width || pos.Y > _size.Height - area.Height ||
+                result.Any(p => area.IntersectsWith(p.Area)) || _identity.Any(p => area.IntersectsWith(p.Area)) ||
+                _panel.Any(p => area.IntersectsWith(p.Area))) return false;
+            result.Add(patch with { Area = area });
+        }
+        return true;
     }
 
     private static bool UsesAnotherRole(string root, DailyClaimProfile profile, ClaimBinding selected,
@@ -156,9 +198,14 @@ internal sealed class DailyClaimTemplates
         bool FullPanel(List<Patch> group) => group.All(p => Hit(p, .93));
         if (frame.Size != _size || (!FullPanel(_panel) && !_panelVariants.Any(FullPanel)))
             return new(false, false, false, false);
-        return new(true, MatchesIdentity(frame),
-            _claimed.Count > 0 && _claimed.All(p => Hit(p, .94)),
-            _pending.Any(p => Hit(p, .90)));
+        return new(true, MatchesIdentity(frame), MatchesClaim(frame), _pending.Any(p => Hit(p, .90)));
+    }
+
+    private bool MatchesClaim(Bitmap frame)
+    {
+        bool FullSet(List<Patch> group) =>
+            group.Count > 0 && group.All(p => Matches(p.Bgr, ReadPatch(frame, p.Area), .94));
+        return FullSet(_claimed) || _additionalClaims.Any(FullSet);
     }
 
     private bool MatchesIdentity(Bitmap frame)

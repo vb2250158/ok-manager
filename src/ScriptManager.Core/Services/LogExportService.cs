@@ -24,6 +24,12 @@ public static class LogExportService
 {
     public const long DefaultMaxArchiveSizeBytes = 20L * 1024 * 1024;
 
+    private static readonly EnumerationOptions LocalEntries = new()
+    {
+        AttributesToSkip = FileAttributes.ReparsePoint,
+        IgnoreInaccessible = false
+    };
+
     public static (string DirectoryPath, bool UsedTempFallback) ResolveExportDirectory(string? downloadsDirectoryOverride = null)
     {
         var downloads = downloadsDirectoryOverride ?? TryGetUserDownloadsDirectory();
@@ -47,16 +53,21 @@ public static class LogExportService
             throw new ArgumentOutOfRangeException(nameof(maxArchiveSizeBytes));
 
         var logsDir = paths.LogsDirectory;
-        if (!Directory.Exists(logsDir))
+        if (!IsLocalDirectory(logsDir))
             throw new InvalidOperationException(Loc.Get("Logs_ExportNoFiles"));
 
-        var logFiles = Directory.EnumerateFiles(logsDir, "*.log", SearchOption.TopDirectoryOnly)
+        var logFiles = Directory.EnumerateFiles(logsDir, "*.log", LocalEntries)
+            .Where(f => !IsLocalOnlyArtifact(Path.GetFileName(f)))
             .Select(f => (Path: f, Date: ParseLogFileDate(f)))
             .ToList();
 
         var reportsRoot = RunMonitor.ReportsRoot(paths);
-        var reportDirs = Directory.Exists(reportsRoot)
-            ? Directory.EnumerateDirectories(reportsRoot)
+        var hasReportsRoot = IsLocalDirectory(reportsRoot);
+        var reportDirs = hasReportsRoot
+            ? Directory.EnumerateDirectories(reportsRoot, "*", LocalEntries)
+                .Where(d => !IsLocalOnlyArtifact(Path.GetFileName(d)))
+                // A user-selected split output can also sit beside the reports under another name.
+                .Where(d => !File.Exists(Path.Combine(d, "parts.json")) || File.Exists(Path.Combine(d, "report.html")))
                 .Select(d => (Path: d, Timestamp: ParseReportTimestamp(d)))
                 .Select(x => (x.Path, Date: DateOnly.FromDateTime(x.Timestamp), x.Timestamp))
                 .ToList()
@@ -84,7 +95,8 @@ public static class LogExportService
             .ToList();
 
         var historyPath = Path.Combine(reportsRoot, "history.json");
-        var includeHistory = File.Exists(historyPath);
+        var includeHistory = hasReportsRoot && File.Exists(historyPath)
+            && !File.GetAttributes(historyPath).HasFlag(FileAttributes.ReparsePoint);
 
         var (outputDir, usedTempFallback) = ResolveExportDirectory(downloadsDirectoryOverride);
         var stamp = (now ?? DateTimeOffset.Now).ToLocalTime().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
@@ -321,17 +333,30 @@ public static class LogExportService
         src.CopyTo(dst);
     }
 
+    private static bool IsLocalDirectory(string path) =>
+        Directory.Exists(path) && !File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
+
+    // Match one relative component at a time. Never descend into a live encoder's scratch
+    // directory, which can disappear before the next enumeration or contain raw frames.
+    private static bool IsLocalOnlyArtifact(string name) =>
+        name.StartsWith(".video-", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("replay-parts", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("parts.json", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".pending", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase);
+
     private static void CopyDirectoryShared(string sourceDir, string destinationDir)
     {
         Directory.CreateDirectory(destinationDir);
-        foreach (var file in Directory.EnumerateFiles(sourceDir))
+        foreach (var entry in new DirectoryInfo(sourceDir).EnumerateFileSystemInfos("*", LocalEntries))
         {
-            CopyFileShared(file, Path.Combine(destinationDir, Path.GetFileName(file)));
-        }
-
-        foreach (var subDir in Directory.EnumerateDirectories(sourceDir))
-        {
-            CopyDirectoryShared(subDir, Path.Combine(destinationDir, Path.GetFileName(subDir)));
+            if (IsLocalOnlyArtifact(entry.Name)) continue;
+            var dest = Path.Combine(destinationDir, entry.Name);
+            if (entry is DirectoryInfo)
+                CopyDirectoryShared(entry.FullName, dest);
+            else
+                CopyFileShared(entry.FullName, dest);
         }
     }
 

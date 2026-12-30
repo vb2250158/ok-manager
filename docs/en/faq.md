@@ -115,6 +115,6 @@ Yes. "Settings" offers Simplified Chinese, Traditional Chinese, and English, plu
 
 ### What should I attach when reporting a problem?
 
-1. On the "Live Logs" page, click "Export Logs" and upload the `.zip` it makes to your [issue](https://github.com/ok-oldking/ok-manager/issues).
-2. For problems with the picture or a hang inside the child session, also attach the matching screenshot from the run report.
-3. Cover account names and other personal details first.
+1. On the "Live Logs" page, click "Export Logs" and unzip the file locally. It may contain run history, reports and original screenshots.
+2. Copy the relevant log lines and remove account details, tokens, local paths and other sensitive information. For display issues or hangs in a child session, you can also crop and redact a copy of the relevant screenshot.
+3. Attach only the reviewed copies to your [issue](https://github.com/ok-oldking/ok-manager/issues). Keep the original archive, screenshots, videos and clip indexes on your computer.

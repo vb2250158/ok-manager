@@ -67,6 +67,19 @@ public static partial class OfficialLauncher
             var ntePair = false;
             StartupOrigin? origin = null;
             var shortcut = profile.WeGameVisual == null ? null : new WeGameShortcut(DateTime.UtcNow.ToFileTimeUtc()) { Report = report };
+            WeGameRecovery? recovery = null;
+            void Started()
+            {
+                Volatile.Write(ref startedHere, true);
+                if (origin != null && WeGameRecovery.Enabled(profile, mainDesktop))
+                    recovery = WeGameRecovery.Arm(report);
+            }
+            Observation AfterStart()
+            {
+                var current = WaitForWeGameClient(profile, origin);
+                recovery?.Observe(current, profile, origin!, deadline, waitToken);
+                return shortcut!.Describe(current);
+            }
             Observation Observe()
             {
                 if (startedHere && ntePair)
@@ -81,8 +94,8 @@ public static partial class OfficialLauncher
             }
             var window = await ObserveWithDeadlineAsync(() => WaitForClientAsync(Observe,
                 ct => Task.Delay(1000, ct), message => Volatile.Write(ref reason, message), waitToken,
-                () => Volatile.Write(ref startedHere, true), starting: host => origin = new(host, DateTime.UtcNow.ToFileTimeUtc()),
-                afterStart: shortcut != null ? () => shortcut.Describe(WaitForWeGameClient(profile, origin)) :
+                Started, starting: host => origin = new(host, DateTime.UtcNow.ToFileTimeUtc()),
+                afterStart: shortcut != null ? AfterStart :
                     isSilver ? () => WaitForSilverClient(FindBoundClient(profile, out _)) :
                     profile.EndfieldPage == null ? null : () => WaitForEndfield(profile),
                 afterLaunch: profile.WeGameVisual is { } page ? () => InspectWeGameVisual(profile, page, shortcut!, waitToken, deadline) : null,
