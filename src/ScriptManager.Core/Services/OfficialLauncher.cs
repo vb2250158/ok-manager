@@ -16,6 +16,7 @@ public sealed record OfficialLauncherProfile(
     EndfieldPage? EndfieldPage = null, WeGameVisual? WeGameVisual = null)
 {
     public bool CloseOwnedLauncher { get; init; }
+    public bool CloseVerifiedNteClient { get; init; }
     public HoyoVisual? HoyoVisual { get; init; }
 }
 

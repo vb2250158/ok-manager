@@ -841,6 +841,7 @@ public sealed class RunEvidenceWriterTests : IDisposable
         {
             await slow.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await recorder.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(recorder.Drained);
             Assert.Null(m.Capture.CaptureNow);
             m.Finish(new("demo", 0, true));
             var manifest = Read(m);
@@ -890,6 +891,7 @@ public sealed class RunEvidenceWriterTests : IDisposable
         for (var i = 0; i < 1000; ++i) recorder.ObserveOutput("OK_MANAGER_CAPTURE_NOW");
         await fake.Captured.Task.WaitAsync(TimeSpan.FromSeconds(2));
         await recorder.DisposeAsync();
+        Assert.True(recorder.Drained);
         recorder.ObserveOutput("OK_MANAGER_CAPTURE_NOW");
         m.Finish(new("demo", 0, false));
         var evidence = Read(m);

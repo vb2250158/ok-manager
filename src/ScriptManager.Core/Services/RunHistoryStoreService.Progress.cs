@@ -89,7 +89,7 @@ public sealed partial class RunHistoryStoreService
             return manifest.WithStartReceipt(at =>
             {
                 if (Move(TargetStage.Preparing, TargetStage.Started, at)) started?.Invoke(at);
-            });
+            }, scope);
         }
 
         public void Verifying() => Move(TargetStage.Started, TargetStage.Verifying, DateTimeOffset.Now);

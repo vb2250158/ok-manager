@@ -41,7 +41,20 @@ public static partial class OfficialLauncher
     {
         private readonly Lock _sync = new();
         private int _runs;
+        private long _generation;
         private bool _reserved;
+
+        // A completed desktop run cannot reclaim input after a later run, even if both are now idle.
+        internal long? SoleRun()
+        {
+            lock (_sync) return _runs == 1 && !_reserved && _pending == null ? _generation : null;
+        }
+
+        internal bool PostIfIdle(long generation, Func<bool> post)
+        {
+            lock (_sync)
+                return _generation == generation && _runs == 0 && !_reserved && _pending == null && post();
+        }
         private ResourceChild? _pending;
         private sealed class Lease(Action release) : IDisposable
         {
@@ -63,7 +76,7 @@ public static partial class OfficialLauncher
                 }
                 if (_reserved || reserve && _runs != 1) throw Unreleased();
                 if (reserve) _reserved = true;
-                else _runs++;
+                else { _runs++; _generation++; }
                 return new Lease(() =>
                 {
                     lock (_sync)

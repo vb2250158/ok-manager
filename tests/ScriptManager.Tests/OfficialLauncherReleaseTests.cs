@@ -118,7 +118,7 @@ public sealed class OfficialLauncherReleaseTests
     }
 
     [Fact]
-    public async Task NteIsNeverClosedEvenOnSuccess()
+    public async Task ExistingNteProfilesRemainOpenEvenOnSuccess()
     {
         var result = new ScriptRunResult("ok-nte", 0, false)
         {

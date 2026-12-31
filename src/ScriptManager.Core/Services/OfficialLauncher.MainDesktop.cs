@@ -13,6 +13,7 @@ public static partial class OfficialLauncher
             profile is { HandoffForeground: true } ? profile : null;
 
         internal Window? StartedAp { get; set; }
+        internal NteRelease? StartedNte { get; set; }
         internal void ResourceReady() => Requested = null;
     }
 

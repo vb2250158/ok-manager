@@ -117,6 +117,71 @@ public sealed class DailyClaimVerifierTests : IDisposable
         return item;
     }
 
+    [Fact]
+    public async Task NteReleaseRequiresTheSameLiveBindingAndVerifiedCapture()
+    {
+        const string id = "ok-nte", task = "DailyRoutineTask";
+        var profile = Path.Combine(Root, id + ".json");
+        var target = JsonNode.Parse(File.ReadAllText(Profile))!;
+        target["ScriptId"] = id;
+        target["DailyTasks"] = new JsonArray(task);
+        File.WriteAllText(profile, target.ToJsonString());
+        File.SetLastWriteTimeUtc(profile, DateTime.UtcNow.AddMinutes(-5));
+        var began = DateTimeOffset.Now;
+        var scope = DailyAttemptPolicy.Resolve(_paths, id, task, Target, null, 4, began);
+        Assert.Equal(_alias, OfficialLauncher.NteRelease.ResolveAccount(_paths, scope));
+        Assert.Null(OfficialLauncher.NteRelease.ResolveAccount(_paths, scope with { TaskName = null }));
+        Assert.Null(OfficialLauncher.NteRelease.ResolveAccount(_paths, scope with { TaskName = "DailyClaimTask" }));
+        Assert.Null(OfficialLauncher.NteRelease.ResolveAccount(_paths, scope with { TargetKey = "desktop:ChildSession" }));
+        Assert.Null(OfficialLauncher.NteRelease.ResolveAccount(_paths, scope with { AccountKey = Guid.NewGuid().ToString("N") }));
+
+        var directory = RunMonitor.NewReportDirectory(_paths, id, began);
+        using var monitor = new RunMonitor(
+            new ScriptManifest { Id = id, Name = "Sample", GameWindow = new GameWindowSpec { Process = "HTGame.exe" } },
+            ExecutionSessionMode.MainDesktop, "sample", directory,
+            new RunMonitorOptions(TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(2), KeepAllFrames: true),
+            new LogHubService(_paths));
+        var settings = new OfficialLauncherProfile(Path.GetFullPath("NTELauncher.exe"),
+            Path.GetFullPath("HTGame.exe"), Path.GetFullPath("NTEGame.exe"), CloseStartedClient: true,
+            UiLauncherSha256: new string('a', 64)) { CloseVerifiedNteClient = true };
+        var window = new OfficialLauncher.Window(51, 65, 130, settings.ClientPath);
+        var release = new OfficialLauncher.NteRelease(settings, new(new(17, 18, 19, settings.UiLauncherPath!), 100), window, 1);
+        var helper = new System.Diagnostics.ProcessStartInfo("python.exe");
+        foreach (var (key, value) in OfficialLauncher.ClientEnvironment(id, window)) helper.Environment[key] = value;
+        var grant = release.Bind(helper, monitor.Capture, _alias, () => true);
+        Assert.NotNull(grant);
+        var dispatched = DateTimeOffset.Now;
+        Directory.CreateDirectory(monitor.Capture.FramesDirectory);
+        for (var i = 1; i <= 2; i++)
+        {
+            var file = $"{i:D5}-game.jpg";
+            SaveFrame(Path.Combine(monitor.Capture.FramesDirectory, file), i == 1 ? "pending" : "claimed");
+            monitor.AddFrame(new RunFrame(i, DateTimeOffset.Now, RunFrameKinds.Game, file, 160, 90, -1, null));
+        }
+        var result = new ScriptRunResult(id, 0, false)
+        {
+            AssistantStartedAt = dispatched, NteClaim = grant, RequestClose = _ => Task.FromResult("simulated")
+        };
+        result = result with { ReportPath = monitor.Finish(result), ReportId = monitor.ReportId };
+        var row = new RunHistoryItem
+        {
+            ScriptId = id, TaskName = task, AttemptId = Guid.NewGuid(), TargetKey = Target,
+            ReportId = result.ReportId, ReportPath = result.ReportPath, StartedAt = began, EndedAt = DateTimeOffset.Now,
+            Status = result.GetHistoryStatus(), ExitCode = result.ExitCode
+        };
+        Assert.NotNull(DailyAttemptPolicy.RecordReceipt(row, scope, result, [], []));
+        Assert.Null(await result.CloseClaimedClientAsync(row, default));
+        var claim = Verify(row);
+        Assert.True(claim.Completed, claim.Reason);
+        row.Completed = claim.Completed;
+        row.ScreenshotMatched = claim.ScreenshotMatched;
+        row.ClaimReason = claim.Reason;
+        row.PostClaimFile = claim.PostClaimFile;
+        Assert.Equal("simulated", await result.CloseClaimedClientAsync(row, default));
+        File.Delete(profile);
+        Assert.Null(OfficialLauncher.NteRelease.ResolveAccount(_paths, scope));
+    }
+
     private DailyClaimResult Verify(RunHistoryItem item) =>
         DailyClaimVerifier.Verify(item, _alias, item.GameDay!.Value, _reset, _paths);
 

@@ -117,9 +117,13 @@ public sealed class ScriptManifest
     [JsonIgnore]
     internal Action<DateTimeOffset>? AssistantStarted { get; private set; }
 
-    internal ScriptManifest WithStartReceipt(Action<DateTimeOffset> handler)
+    [JsonIgnore]
+    internal DailyAttemptScope? DispatchScope { get; private set; }
+
+    internal ScriptManifest WithStartReceipt(Action<DateTimeOffset> handler, DailyAttemptScope? scope = null)
     {
         var copy = (ScriptManifest)MemberwiseClone();
+        copy.DispatchScope = scope;
         copy.AssistantStarted = at =>
         {
             // Observing a receipt must not unwind Process.Start or the pipe reader.

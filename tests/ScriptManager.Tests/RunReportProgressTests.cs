@@ -47,6 +47,8 @@ public sealed class RunReportProgressTests : IAsyncLifetime
         Assert.True(copy.RequiresOfficialClient);
         Assert.Equal(JsonSerializer.Serialize(original), JsonSerializer.Serialize(copy));
         Assert.Null(original.AssistantStarted);
+        Assert.Null(original.DispatchScope);
+        Assert.Equal(Scope("private-first"), copy.DispatchScope);
         Assert.Null(target.Observe(original, Scope("another")).AssistantStarted);
         target.Verifying();
         copy.AssistantStarted!(_when.AddTicks(-1));

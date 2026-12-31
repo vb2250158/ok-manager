@@ -145,6 +145,8 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
 
             _logs.LogInfo(manifest.Id, $"在主桌面启动: \"{exePath}\" {launch.DisplayArguments}", "运行器");
 
+            var nteClaim = manifest.IsQueueRun ? handoff.StartedNte?.Arm(_paths, manifest.DispatchScope, psi,
+                _capturer != null ? capture : null) : null;
             active.Cts.Token.ThrowIfCancellationRequested();
             // A throw or a false return from Start is no longer proof of non-dispatch.
             startAttempted = true;
@@ -200,6 +202,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
             var gameTracker = new GameProcessTracker(manifest.GameWindow?.Process, workingDir);
             using var watchCts = CancellationTokenSource.CreateLinkedTokenSource(active.Cts.Token);
             var drained = false;
+            var releaseJob = active.Job;
             if (active.Job is { } watchedJob)
                 _ = gameTracker.Watch(watchedJob, watchCts.Token);
 
@@ -218,6 +221,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                         m9aProcessId: manifest.AppAdapter == ScriptAppAdapter.M9a ? process.Id : null).ConfigureAwait(false);
                     if (leftRunning.Count > 0)
                     {
+                        releaseJob = null;
                         // The script left the game or a background service (adb) running; closing the job must not kill it.
                         job.KeepProcessesOnClose();
                         var names = string.Join("、", leftRunning.Select(p => Path.GetFileName(p.ExecutablePath ?? $"PID {p.Id}")).Distinct());
@@ -248,12 +252,22 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
 
             var exitCode = process.ExitCode;
             _logs.LogInfo(manifest.Id, $"进程已退出，退出码 {exitCode}。", "运行器");
+            // Only a naturally exited helper with a fully stopped recorder may release NTE.
+            if (nteClaim != null && recorder != null)
+            {
+                await recorder.DisposeAsync().ConfigureAwait(false);
+                if (close == null || !close.AcceptNte(exitCode, drained, recorder.Drained, releaseJob))
+                    nteClaim = null;
+                recorder = null;
+            }
+            else nteClaim = null;
             return new ScriptRunResult(manifest.Id, exitCode, WasCancelled: false)
             {
                 AssistantStartedAt = started,
                 ClientIdle = close?.Idle == true,
                 IdleAfterFailure = close?.TryAcceptFailureProof(exitCode, drained) == true,
-                RequestClose = close == null ? null : close.CloseAsync
+                NteClaim = nteClaim,
+                RequestClose = close == null || close.Nte != null && nteClaim == null ? null : close.CloseAsync
             };
         }
         catch (OperationCanceledException) when (active.Cts.IsCancellationRequested)

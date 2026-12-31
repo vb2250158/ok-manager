@@ -39,6 +39,8 @@ public static partial class OfficialLauncher
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IsClient(helper.FileName)) throw new InvalidOperationException("助手路径指向游戏本体。");
+        // ShellExecute (the unbound settings UI) rejects even reading its Environment dictionary.
+        if (!helper.UseShellExecute && id.Equals("ok-nte", StringComparison.OrdinalIgnoreCase)) NteRelease.Clear(helper);
         if (profile == null) return null;
         if (Validate(id, profile) is { } error) throw new InvalidOperationException(error);
         if (helper.UseShellExecute)
@@ -64,6 +66,7 @@ public static partial class OfficialLauncher
         var reason = "等待官方启动器或游戏窗口";
         var startedHere = false;
         var nte = RequiresNtePair(profile) ? new NteProgress() : null;
+        var nteGeneration = mainDesktop && nte != null ? DesktopInputs.SoleRun() : null;
         var isSilver = id.Equals("ok-spa", StringComparison.OrdinalIgnoreCase);
         using var silverRoot = SilverSession.Enabled(id, profile, mainDesktop) ? new Process() : null;
         var silver = isSilver ? new SilverProgress
@@ -158,6 +161,14 @@ public static partial class OfficialLauncher
             endfield?.ClientReady();
             CheckLaunchDeadline(token, deadline, Environment.TickCount64);
             foreach (var (key, value) in ClientEnvironment(id, window)) helper.Environment[key] = value;
+            if (id == "ok-nte")
+            {
+                if (handoff == null || !CanBindNte(profile, mainDesktop, startedHere, nte, origin, window) ||
+                    nteGeneration is not { } generation) return null;
+                handoff.StartedNte = new NteRelease(profile, origin!, window, generation);
+                return handoff.StartedNte.CanRelease
+                    ? new CloseRequest(window, verifiedOrigin: true) { Nte = handoff.StartedNte } : null;
+            }
             var recheck = handoff != null && CanObserveAp(id, profile, mainDesktop, startedHere, origin, window);
             if (!startedHere || (!profile.CloseStartedClient && !recheck) || !IsNewClient(id, origin, window)) return null;
             var verified = SupportsFailureRelease(id) && HasLaunchOrigin(origin!, window);
@@ -273,7 +284,11 @@ public static partial class OfficialLauncher
                 if (current.Step == Step.Update && current.Nte != null)
                     (nte ??= new NteProgress()).UpdateSent = true;
                 token.ThrowIfCancellationRequested();
-                if (current.Step == Step.Start) started?.Invoke();
+                if (current.Step == Step.Start)
+                {
+                    if (nte != null) nte.CleanStart = current.Nte != null && !sent.Contains(Step.Update);
+                    started?.Invoke();
+                }
             }
             await delay(token).ConfigureAwait(false);
         }
@@ -645,6 +660,7 @@ public static partial class OfficialLauncher
         private readonly SilverSession? _silver;
         private volatile ReleaseProof? _proof;
         private ReleaseProof? _accepted;
+        internal NteRelease? Nte { get; init; }
         internal CloseRequest(Window window, bool verifiedOrigin = false, bool weGameVisual = false,
             SilverSession? silver = null)
         {
@@ -662,11 +678,19 @@ public static partial class OfficialLauncher
             if (string.IsNullOrWhiteSpace(line)) return;
             _idle = line == "OK_MANAGER_CLIENT_IDLE";
             _proof = _verifiedOrigin ? ReleaseProof.Parse(line) : null;
+            Nte?.Observe(line, _proof);
         }
 
         public bool TryAcceptFailureProof(int exitCode, bool drained)
         {
+            if (Nte != null) return false;
             _accepted = drained && exitCode is 1 or 2 ? _proof : null;
+            return _accepted != null;
+        }
+
+        internal bool AcceptNte(int exitCode, bool drained, bool recordingStopped, IProcessJob? job)
+        {
+            _accepted = Nte?.Accept(_proof, exitCode, drained, recordingStopped, job);
             return _accepted != null;
         }
 
@@ -683,17 +707,18 @@ public static partial class OfficialLauncher
             }
             var exited = false;
             var input = proof == null ? _silver?.Begin(expected) : null;
-            var message = await CloseWindowAsync(expected, SameClient,
-                () => IsWindowEnabled(expected.Handle) && GetLastActivePopup(expected.Handle) == expected.Handle &&
+            bool Fresh() => proof != null && ReferenceEquals(proof, _proof) &&
+                GetAsyncKeyState(1) >= 0 && GetAsyncKeyState(2) >= 0 && GetAsyncKeyState(4) >= 0 &&
+                proof.Matches(GetTickCount64(), InputTick(), GetForegroundWindow() == expected.Handle && !IsIconic(expected.Handle));
+            bool Send() => IsWindowEnabled(expected.Handle) && GetLastActivePopup(expected.Handle) == expected.Handle &&
                     GetWindowThreadProcessId(expected.Handle, out var owner) != 0 && owner == expected.Pid &&
                     (!_weGameVisual || (GetForegroundWindow() == expected.Handle && InputTick() == last &&
                         VisualKeysReleased(GetAsyncKeyState, true))) &&
-                    (proof == null || ReferenceEquals(proof, _proof) &&
-                        GetAsyncKeyState(1) >= 0 && GetAsyncKeyState(2) >= 0 && GetAsyncKeyState(4) >= 0 &&
-                        proof.Matches(GetTickCount64(), InputTick(),
-                            GetForegroundWindow() == expected.Handle && !IsIconic(expected.Handle))) &&
+                    (proof == null || Fresh()) &&
                     !token.IsCancellationRequested &&
-                    PostMessageW(expected.Handle, 0x0010 /* WM_CLOSE */, 0, 0),
+                    PostMessageW(expected.Handle, 0x0010 /* WM_CLOSE */, 0, 0);
+            var message = await CloseWindowAsync(expected, SameClient,
+                () => Nte == null ? Send() : Fresh() && Nte.Post(expected, Send),
                 ct => Task.Delay(200, ct), token, () => exited = OriginalProcessExited(expected)).ConfigureAwait(false);
             if (exited && input is { } stamp && _silver != null)
                 message += await _silver.FinishAsync(stamp, token).ConfigureAwait(false);

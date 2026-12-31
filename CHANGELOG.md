@@ -16,6 +16,7 @@ tagged version into the GitHub release notes, and OK-Manager shows it as the upd
 - Reports tell you when a main-desktop run stopped before the helper could start. It does not count as an attempt. Missing replies still show an unconfirmed start.
 - The shared HoYoPlay launcher rechecks Start and Update and avoids reopening during updates. Main desktop history records launcher actions separately from helper startup.
 - When run history is unreadable, commands with skip options report the issue and stop. Plans that skip successful projects keep their scheduled time for normal catch-up. Independent plans continue.
+- Compatible NTE helpers can identify a new game client started by the official launcher for a daily run on the main desktop. Optional cleanup requests a normal game exit only after verifying the character’s claim, the end of capture and the same idle window. The launcher stays open.
 
 ## v0.1.68 (2026-12-31)
 

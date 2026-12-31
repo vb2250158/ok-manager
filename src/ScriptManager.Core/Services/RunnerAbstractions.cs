@@ -582,11 +582,13 @@ public sealed record ScriptRunResult(
     internal Func<CancellationToken, Task<string>>? RequestClose { get; init; }
     internal bool ClientIdle { get; init; }
     internal bool IdleAfterFailure { get; init; }
+    internal OfficialLauncher.NteClaim? NteClaim { get; init; }
 
     public async Task<string?> CloseClaimedClientAsync(RunHistoryItem item, CancellationToken token)
     {
         if (RequestClose == null || token.IsCancellationRequested || WasCancelled || TimedOut || PreflightFailed ||
-            string.Equals(ScriptId, "ok-nte", StringComparison.OrdinalIgnoreCase) ||
+            (string.Equals(ScriptId, "ok-nte", StringComparison.OrdinalIgnoreCase) &&
+             NteClaim?.Matches(this, item, DateTimeOffset.Now) != true) ||
             ReportId == null || ReportId == Guid.Empty || ReportId != item.ReportId || ScriptId != item.ScriptId)
             return null;
         var success = GetHistoryStatus() == RunHistoryItemStatus.Succeeded && item.Status == RunHistoryItemStatus.Succeeded &&

@@ -306,6 +306,8 @@ public sealed class RunFrameRecorder : IAsyncDisposable
         _warn?.Invoke(warning);
     }
 
+    internal bool Drained { get; private set; }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _stopped, 1) != 0) return;
@@ -313,7 +315,11 @@ public sealed class RunFrameRecorder : IAsyncDisposable
         _cts.Cancel();
         // PrintWindow is synchronous and may hang inside a foreign process. Drain the loop AND
         // any explicit capture under one deadline. Cleanup completes if the native call returns.
-        try { await DrainAsync().WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+        try
+        {
+            await DrainAsync().WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            Drained = true;
+        }
         catch (TimeoutException) { PublishGap(); }
     }
 

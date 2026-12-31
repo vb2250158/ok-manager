@@ -82,6 +82,7 @@ public static partial class OfficialLauncher
     internal sealed class NteProgress
     {
         internal volatile bool UpdateSent;
+        internal bool CleanStart;
     }
 
     // The action is recorded only after the verified click returns. Selecting a pair is not a click.
