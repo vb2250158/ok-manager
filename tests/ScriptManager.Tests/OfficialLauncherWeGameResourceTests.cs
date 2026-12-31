@@ -16,6 +16,44 @@ public sealed class OfficialLauncherWeGameResourceTests
     private static readonly Window Owner = new(5, 0, 6, "wegame.exe");
     private static readonly Window Browser = new(7, 17, 41, "browser.exe");
 
+    [Theory]
+    [InlineData(2, "Unconfirmed")]
+    [InlineData(90, "PermitRejected")]
+    [InlineData(91, "ContextRejected")]
+    [InlineData(92, "FirstFrameRejected")]
+    [InlineData(93, "LobbyRecheckRejected")]
+    [InlineData(94, "ReadyStoreRejected")]
+    [InlineData(95, "ReplyRejected")]
+    public void FailureHintsAreNeitherReadyNorChildOutput(int code, string reason)
+    {
+        var messages = new List<string>();
+        using (var trace = new ResourceTrace(messages.Add, default, true))
+        {
+            trace.At(ResourceStage.Receipt);
+            trace.Exited(code);
+        }
+        Assert.Matches($@"^event=WG_Resource stage=Receipt reason={reason} elapsedMs=[0-9]+ exit={code}$",
+            Assert.Single(messages));
+        var reply = new ResourceReply(Tag, First, true);
+        Assert.True(reply.Consume(Ready, () => { }));
+        Assert.Throws<InvalidOperationException>(() => reply.RestartRequired(new ProcessResult(code, "", "")));
+    }
+
+    [Fact]
+    public void OnlyObservationFailuresHaveObserverHints()
+    {
+        var messages = new List<string>();
+        using (var trace = new ResourceTrace(messages.Add, default, false))
+        {
+            trace.At(ResourceStage.Receipt);
+            trace.Exited(92);
+        }
+        Assert.Contains("reason=Unconfirmed ", Assert.Single(messages));
+        using (var ready = new ResourceTrace(messages.Add, default, true)) ready.Complete();
+        Assert.Single(messages);
+        using var brokenSink = new ResourceTrace(_ => throw new Exception(), default, true);
+    }
+
     [Fact]
     public void ResourceReadyConsumesOnlyThisRunsForegroundRequest()
     {

@@ -100,7 +100,7 @@ public static partial class OfficialLauncher
 
     private static InvalidOperationException Unreleased() => new(Loc.Get("WG_ResourceInput"));
 
-    internal sealed class ResourceChild(ResourceInputs gate, string tag, bool reentry) : IDisposable
+    internal sealed class ResourceChild(ResourceInputs gate, string tag, bool reentry, ResourceTrace? trace = null) : IDisposable
     {
         private readonly string _name = FormattableString.Invariant(
             $@"Local\OK_MANAGER_NK_{tag}_{(reentry ? 1 : 0)}_{Environment.ProcessId}_");
@@ -178,6 +178,7 @@ public static partial class OfficialLauncher
                 token.ThrowIfCancellationRequested();
                 _started = _process.Start();
                 if (!_started) throw ResourceStopped();
+                trace?.At(ResourceStage.Permit);
                 _process.BeginOutputReadLine();
                 _process.BeginErrorReadLine();
                 var handshake = Environment.TickCount64 + 15000;
@@ -193,10 +194,15 @@ public static partial class OfficialLauncher
                         {
                             token.ThrowIfCancellationRequested();
                             _granted = true;
-                            _permit.Set();
+                            if (_permit.Set()) trace?.At(ResourceStage.Receipt);
                         }
                     }
                     await Task.Delay(30, token).ConfigureAwait(false);
+                }
+                if (trace != null)
+                {
+                    try { trace.Exited(_process.ExitCode); }
+                    catch (Exception e) when (e is InvalidOperationException or Win32Exception) { }
                 }
                 if (!await _process.DrainOutputAndCancelAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false) ||
                     !_granted || !SafeToRelease()) throw ResourceStopped();

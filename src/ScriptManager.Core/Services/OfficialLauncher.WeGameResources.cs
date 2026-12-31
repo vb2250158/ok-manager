@@ -11,6 +11,52 @@ public static partial class OfficialLauncher
     private const string WeGameId = "custom-ok-nikke-cn";
     private static InvalidOperationException ResourceStopped() => new(Loc.Get("WG_ResourceStop"));
 
+    internal enum ResourceStage { Owner, Verify, Child, Permit, Receipt, Recheck, Handoff, Reentry }
+
+    // Failure-only diagnostics. No child output, OCR text, exceptions, handles or IDs.
+    // Exit codes are observations, never substitutes for a valid resource reply.
+    internal sealed class ResourceTrace(Action<string>? report, CancellationToken token, bool observeOnly) : IDisposable
+    {
+        private readonly long _start = Environment.TickCount64;
+        private ResourceStage _stage = ResourceStage.Owner;
+        private int? _exit;
+        private bool _done;
+
+        internal void At(ResourceStage stage)
+        {
+            _stage = stage;
+            if (stage == ResourceStage.Child) _exit = null;
+        }
+
+        internal void Exited(int code) => _exit = code;
+        internal void Complete() => _done = true;
+        public void Dispose()
+        {
+            if (_done || report == null) return;
+            _done = true;
+            var reason = token.IsCancellationRequested ? "Cancelled" :
+                observeOnly && _stage is ResourceStage.Permit or ResourceStage.Receipt
+                ? _exit switch
+                {
+                    90 => "PermitRejected",
+                    91 => "ContextRejected",
+                    92 => "FirstFrameRejected",
+                    93 => "LobbyRecheckRejected",
+                    94 => "ReadyStoreRejected",
+                    95 => "ReplyRejected",
+                    _ => "Unconfirmed"
+                }
+                : "Unconfirmed";
+            try
+            {
+                var exit = _exit?.ToString(CultureInfo.InvariantCulture) ?? "unknown";
+                report(FormattableString.Invariant(
+                    $"event=WG_Resource stage={_stage} reason={reason} elapsedMs={Environment.TickCount64 - _start} exit={exit}"));
+            }
+            catch (Exception) { } // A diagnostic sink must not replace the original failure.
+        }
+    }
+
     // This is the existing attach-only entry. Never pass a probe switch to
     // a legacy helper or discover a different executable from the page.
     internal static FileStream? OpenWeGameProbe(ProcessStartInfo helper)
@@ -116,11 +162,12 @@ public static partial class OfficialLauncher
 
     internal static async Task<bool> RunResourceProbeAsync(ProcessStartInfo helper, string script, Window owner,
         Window client, Window? previous, string tag, ulong deadline, CancellationToken token, long day,
-        ResourceInputs? gate = null, bool observeOnly = false)
+        ResourceInputs? gate = null, bool observeOnly = false, ResourceTrace? trace = null)
     {
         token.ThrowIfCancellationRequested();
         if (day != ResourceDay(DateTimeOffset.UtcNow)) throw ResourceStopped();
         var env = ResourceEnvironment(owner, client, previous, tag, deadline, day, observeOnly);
+        if (observeOnly && trace != null) env["OK_MANAGER_NK_FAILURE_STAGE"] = "1";
         using var guard = CancellationTokenSource.CreateLinkedTokenSource(token);
         var reply = new ResourceReply(tag, client, previous != null || observeOnly);
         int invalid = 0;
@@ -155,7 +202,7 @@ public static partial class OfficialLauncher
             var result = await ProcessRunner.RunFilteredAsync(helper.FileName,
                 ["-I", "-B", "-X", "utf8", "-u", script, ResourceMode], helper.WorkingDirectory,
                 Receive, _ => Invalid(), env, guard.Token,
-                inputProbe: new ResourceChild(gate ?? DesktopInputs, tag, previous != null)).ConfigureAwait(false);
+                inputProbe: new ResourceChild(gate ?? DesktopInputs, tag, previous != null, trace)).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (Volatile.Read(ref invalid) != 0 || guard.IsCancellationRequested ||
                 ResourceGuardMilliseconds(GetTickCount64(), last, deadline) == 0) throw ResourceStopped();
@@ -313,6 +360,7 @@ public static partial class OfficialLauncher
         OfficialLauncherProfile profile, ProcessStartInfo helper, string script, Window original, StartupOrigin? origin, WeGameShortcut shortcut,
         Action<string>? report, long deadline, ulong expires, CancellationToken token, ResourceBinding binding)
     {
+        using var trace = new ResourceTrace(report, token, observeOnly: origin == null);
         var quiet = origin == null ? new ResourceQuiet(WeGameRecovery.Input, GetAsyncKeyState) : null;
         var root = origin?.Host ?? ExistingWeGameRoot(profile, original);
         if (origin == null && shortcut.Observe(root)?.Host != root) throw ResourceStopped();
@@ -340,19 +388,26 @@ public static partial class OfficialLauncher
         StartupOrigin? started = origin;
         for (int index = 0; index < 2; index++)
         {
+            trace.At(ResourceStage.Verify);
             Verify(client);
+            trace.At(ResourceStage.Child);
             var restart = await RunResourceProbeAsync(helper, script, root, client,
-                index == 0 ? null : original, tag, expires, token, binding.Day, observeOnly: origin == null).ConfigureAwait(false);
+                index == 0 ? null : original, tag, expires, token, binding.Day, observeOnly: origin == null,
+                trace: trace).ConfigureAwait(false);
             if (!restart)
             {
+                trace.At(ResourceStage.Recheck);
                 quiet ??= new ResourceQuiet(WeGameRecovery.Input, GetAsyncKeyState);
                 Verify(client);
                 await Task.Delay(500, token).ConfigureAwait(false);
+                trace.At(ResourceStage.Handoff);
                 Verify(client);
                 helper.Environment["OK_MANAGER_NK_READY_TAG"] = tag;
                 report?.Invoke(Loc.Get("WG_ResourceReady"));
+                trace.Complete();
                 return (client, started);
             }
+            trace.At(ResourceStage.Reentry);
             if (origin == null || index != 0 || !first.HasExited || first.StartTime.ToFileTimeUtc() != original.Created ||
                 owner.HasExited || owner.StartTime.ToFileTimeUtc() != root.Created) throw ResourceStopped();
             var exited = first.ExitTime.ToFileTimeUtc();
