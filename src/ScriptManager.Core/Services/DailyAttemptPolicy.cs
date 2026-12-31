@@ -7,6 +7,7 @@ public static class DailyAttemptPolicy
 {
     internal const string DispatchNotRequested = "dispatch-not-requested";
     internal const string DispatchUnverified = "dispatch-unverified";
+    internal const string DesktopStartNotAttempted = "desktop-start-not-attempted";
 
     public static DailyAttemptScope Resolve(AppPaths paths, string scriptId, string? taskName, string targetKey,
         string? march7thAccountKey, int defaultResetHour, DateTimeOffset now)
@@ -83,6 +84,15 @@ public static class DailyAttemptPolicy
     public static DailyAttemptScope? RecordReceipt(RunHistoryItem item, DailyAttemptScope? requested,
         ScriptRunResult result, IEnumerable<RunHistoryItem> history, IEnumerable<ClearedAttempt>? cleared)
     {
+        // Keep launcher observations on this target even if no helper receipt follows.
+        // They confer no attempt credit, ownership of a client or permission to retry.
+        if (result.HoyoLaunch != null && requested is { ScriptId: "zzz-od" or "m7a" } &&
+            item.AttemptId is { } attempt && attempt != Guid.Empty &&
+            item.ScriptId == result.ScriptId && item.ScriptId == requested.ScriptId &&
+            item.TaskName == requested.TaskName && item.TargetKey == requested.TargetKey &&
+            item.TargetKey == QueueAttempt.KeyFor(ExecutionTarget.Desktop(ExecutionSessionMode.MainDesktop)))
+            item.HoyoLaunch = result.HoyoLaunch;
+
         // Only OnDispatch supplies a scope. Losing the child connection after sending
         // a request can also set PreflightFailed, so that flag alone cannot prove non-dispatch.
         if (requested is null)
@@ -93,12 +103,15 @@ public static class DailyAttemptPolicy
                 item.ClaimReason ??= DispatchNotRequested;
             return null;
         }
-        if (result.PreflightFailed || result.AssistantStartedAt is not { } started ||
-            started < item.StartedAt || started > item.EndedAt ||
-            item.ScriptId != result.ScriptId || item.ScriptId != requested.ScriptId ||
-            item.TaskName != requested.TaskName || item.TargetKey != requested.TargetKey)
+        var matches = item.ScriptId == result.ScriptId && item.ScriptId == requested.ScriptId &&
+            item.TaskName == requested.TaskName && item.TargetKey == requested.TargetKey;
+        if (!matches || result.PreflightFailed || result.AssistantStartedAt is not { } started ||
+            started < item.StartedAt || started > item.EndedAt)
         {
-            item.ClaimReason = DispatchUnverified;
+            item.ClaimReason = matches && result.StoppedBeforeDesktopStart &&
+                item.ReportId == result.ReportId && item.ReportPath == result.ReportPath &&
+                item.IssueCount == result.IssueCount && RunHistoryEvidence.IsDesktopPreflight(item)
+                ? DesktopStartNotAttempted : DispatchUnverified;
             return null;
         }
         item.AssistantStartedAt = started;
@@ -138,6 +151,7 @@ public static class DailyAttemptPolicy
     internal static DailyAttemptScope? ReadScope(RunHistoryItem item, DateTimeOffset now)
     {
         var started = item.AssistantStartedAt ?? item.StartedAt; // Legacy records predate the helper receipt.
+        if (item.ClaimReason == DesktopStartNotAttempted) return null;
         if (item.RunCount is not > 0 || item.AttemptId is not { } id || id == Guid.Empty ||
             string.IsNullOrWhiteSpace(item.TargetKey) || item.StartedAt == default ||
             started < item.StartedAt || started > item.EndedAt || item.EndedAt > now ||

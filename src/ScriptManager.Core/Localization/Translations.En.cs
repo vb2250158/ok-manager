@@ -364,6 +364,8 @@ internal static partial class Translations
         ["Reports_ItemSucceeded"] = "Script succeeded",
         ["Reports_ItemFailed"] = "Run failed",
         ["Reports_ItemCancelled"] = "Run cancelled",
+        ["Reports_HelperNotStarted"] = "Helper not started · Not counted",
+        ["Reports_StartUnconfirmed"] = "Start unconfirmed",
         ["Reports_GameDayAttempt"] = "Game day {0} · Attempt {1}",
         ["Reports_ClaimVerified"] = "Daily claim verified for this run",
         ["Reports_ClaimUnverified"] = "Daily claim unverified",

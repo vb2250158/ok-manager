@@ -561,8 +561,11 @@ public sealed record ScriptRunResult(
 
     public bool TimedOut { get; init; }
 
-    /// <summary>The helper never started, so this is not an attempt against the account.</summary>
+    /// <summary>No reliable start receipt. A child-session request may already have reached the helper.</summary>
     public bool PreflightFailed { get; init; }
+    internal bool DesktopStartNotAttempted { get; init; }
+    internal bool StoppedBeforeDesktopStart => DesktopStartNotAttempted && PreflightFailed &&
+        !WasCancelled && !TimedOut && ExitCode == -1 && AssistantStartedAt == null;
     public DateTimeOffset? AssistantStartedAt { get; init; }
 
     public static DateTimeOffset ProcessStartedAt(Process process)
@@ -575,6 +578,7 @@ public sealed record ScriptRunResult(
         }
     }
 
+    internal HoyoLaunchReceipt? HoyoLaunch { get; init; }
     internal Func<CancellationToken, Task<string>>? RequestClose { get; init; }
     internal bool ClientIdle { get; init; }
     internal bool IdleAfterFailure { get; init; }

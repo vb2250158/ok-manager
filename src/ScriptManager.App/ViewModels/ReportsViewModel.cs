@@ -13,9 +13,12 @@ public sealed partial class RunHistoryItemViewModel : ViewModelBase
 {
     private readonly RunHistoryItem _item;
 
-    public RunHistoryItemViewModel(RunHistoryItem item)
+    private readonly bool _confirmedNonStart;
+
+    public RunHistoryItemViewModel(RunHistoryItem item, bool confirmedNonStart = false)
     {
         _item = item;
+        _confirmedNonStart = confirmedNonStart;
     }
 
     public string ScriptId => _item.ScriptId;
@@ -34,7 +37,9 @@ public sealed partial class RunHistoryItemViewModel : ViewModelBase
     public string? ReportPath => _item.ReportPath;
     public bool HasReport => !string.IsNullOrWhiteSpace(_item.ReportPath) && File.Exists(_item.ReportPath);
 
-    public string AttemptText => _item.RunCount is > 0 && _item.GameDay is { } day
+    public string AttemptText => RunHistoryEvidence.HasDispatchNotice(_item)
+        ? Loc.Get(_confirmedNonStart ? "Reports_HelperNotStarted" : "Reports_StartUnconfirmed")
+        : _item.RunCount is > 0 && _item.GameDay is { } day
         ? Loc.Format("Reports_GameDayAttempt", day.ToString("O"), _item.RunCount)
         : string.Empty;
 
@@ -77,11 +82,11 @@ public sealed partial class RunHistoryEntryViewModel : ViewModelBase
 {
     public RunHistoryEntry Entry { get; }
 
-    public RunHistoryEntryViewModel(RunHistoryEntry entry)
+    public RunHistoryEntryViewModel(RunHistoryEntry entry, IReadOnlySet<RunHistoryItem>? nonStarts = null)
     {
         Entry = entry;
         Items = new ObservableCollection<RunHistoryItemViewModel>(
-            entry.Items.Select(i => new RunHistoryItemViewModel(i)));
+            entry.Items.Select(i => new RunHistoryItemViewModel(i, nonStarts?.Contains(i) == true)));
     }
 
     public ObservableCollection<RunHistoryItemViewModel> Items { get; }
@@ -284,6 +289,7 @@ public sealed partial class ReportsViewModel : ViewModelBase
 
         DayGroups.Clear();
 
+        var nonStarts = RunHistoryEvidence.ConfirmedNonStarts(_cachedEntries.SelectMany(e => e.Items), DateTimeOffset.Now);
         var grouped = _cachedEntries
             .OrderByDescending(e => e.StartedAt)
             .GroupBy(e => DailyResetSchedule.GetLogicalDate(e.StartedAt, resetHour))
@@ -292,7 +298,7 @@ public sealed partial class ReportsViewModel : ViewModelBase
         foreach (var group in grouped)
         {
             var runVms = group
-                .Select(e => new RunHistoryEntryViewModel(e)
+                .Select(e => new RunHistoryEntryViewModel(e, nonStarts)
                 {
                     IsExpanded = expandedIds.Contains(e.Id)
                 })

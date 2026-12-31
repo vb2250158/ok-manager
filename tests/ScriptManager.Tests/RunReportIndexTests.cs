@@ -236,6 +236,93 @@ public sealed class RunReportIndexTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DesktopPreflightCarriesItsDiagnosticReportButNoAttemptAcrossCheckpoints()
+    {
+        using var logs = new LogHubService(_paths);
+        using var runner = new MainDesktopScriptRunner(_paths, logs, new ScriptManager.Win32.Win32ProcessJobFactory());
+        var coordinator = new ScriptExecutionCoordinator([runner], logs, _paths,
+            () => new RunMonitorOptions(TimeSpan.FromSeconds(1), TimeSpan.Zero, SaveReplay: false));
+        var manifest = new ScriptManifest
+        {
+            Id = "zzz-od", Name = "绝区零", InstallDirectory = _root.FullName, WorkingDirectory = _root.FullName,
+            Executable = Path.Combine(_root.FullName, "missing.exe")
+        }.ForOfficialClient();
+        var result = await coordinator.RunAsync(manifest, ExecutionSessionMode.MainDesktop);
+        Assert.True(result.StoppedBeforeDesktopStart);
+        Assert.True(result.IssueCount > 0);
+        var report = File.ReadAllText(result.ReportPath!);
+        Assert.Contains("未启动助手", report);
+        Assert.Contains("本次不计入助手运行次数", report);
+        Assert.DoesNotContain("截屏权限", report);
+        var lost = RunReportWriter.Render(new RunReport(manifest, ExecutionSessionMode.ChildSession, "", _time, _time,
+            result with { DesktopStartNotAttempted = false }, [], [], []));
+        Assert.Contains("截屏权限", lost);
+        Assert.DoesNotContain("未启动助手", lost);
+        var item = new QueueAttempt(_time, 1).Record(ExecutionTarget.Desktop(ExecutionSessionMode.MainDesktop), new RunHistoryItem
+        {
+            ScriptId = manifest.Id, StartedAt = _time, EndedAt = _time, Status = result.GetHistoryStatus(),
+            ExitCode = result.ExitCode, IssueCount = result.IssueCount, ReportId = result.ReportId, ReportPath = result.ReportPath
+        });
+        var scope = new DailyAttemptScope(item.ScriptId, null, item.TargetKey!, "test", DailyResetSchedule.GetLogicalDate(_time, 4), 4);
+        Assert.Null(DailyAttemptPolicy.RecordReceipt(item, scope, result, [], []));
+        Assert.Equal(DailyAttemptPolicy.DesktopStartNotAttempted, item.ClaimReason);
+        var entry = Entry(item);
+        Assert.True(await _store.TrySaveCheckpointAsync(entry));
+        Assert.Contains("1 条未启动助手", await Read());
+        await _store.AddAsync(entry);
+        var html = await Read();
+        Assert.Contains(">未启动助手</span>", html);
+        Assert.Contains("不计入次数", html);
+        Assert.Contains("未启动助手 · 未核验", html);
+        Assert.Contains(">运行报告</a>", html);
+        Assert.DoesNotContain(DailyAttemptPolicy.DesktopStartNotAttempted, html);
+        var saved = Assert.Single(Assert.Single(_store.Load()).Items);
+        Assert.Equal(RunHistoryItemStatus.Failed, saved.Status);
+        Assert.Null(saved.RunCount);
+        Assert.Null(saved.AccountKey);
+        Assert.False(RunHistoryEvidence.IsClaimed(saved));
+        Assert.Equal(0, DailyAttemptPolicy.Count(scope, [saved], [], DateTimeOffset.Now));
+    }
+
+    [Theory]
+    [InlineData("duplicate-target")]
+    [InlineData("reused-report")]
+    [InlineData("mismatched-report")]
+    [InlineData("missing-report")]
+    [InlineData("child")]
+    [InlineData("receipt")]
+    [InlineData("count")]
+    [InlineData("claim")]
+    public void ConflictingLocalPreflightEvidenceNeverProvesNonStart(string scenario)
+    {
+        var item = new QueueAttempt(_time, 1).Record(ExecutionTarget.Desktop(ExecutionSessionMode.MainDesktop),
+            new RunHistoryItem
+            {
+                ScriptId = "demo", StartedAt = _time, EndedAt = _time, ExitCode = -1, Status = RunHistoryItemStatus.Failed,
+                ClaimReason = DailyAttemptPolicy.DesktopStartNotAttempted, ReportId = Guid.NewGuid()
+            });
+        item.ReportPath = Path.Combine(RunMonitor.ReportsRoot(_paths), $"demo~{item.ReportId:N}-20261231-040000", "report.html");
+        Assert.Contains(item, RunHistoryEvidence.ConfirmedNonStarts([item], DateTimeOffset.Now));
+        var other = Row(_time);
+        switch (scenario)
+        {
+            case "duplicate-target": other.AttemptId = item.AttemptId; break;
+            case "reused-report": other.ReportId = item.ReportId; break;
+            case "mismatched-report": item.ReportId = Guid.NewGuid(); break;
+            case "missing-report": item.ReportPath = null; break;
+            case "child": item.TargetKey = "desktop:ChildSession"; break;
+            case "receipt": item.AssistantStartedAt = _time; break;
+            case "count": item.RunCount = 42; item.GameDay = DailyResetSchedule.GetLogicalDate(_time, 4); item.ResetHour = 4; break;
+            case "claim": item.Completed = true; break;
+        }
+        Assert.Null(DailyAttemptPolicy.ReadScope(item, DateTimeOffset.Now));
+        var page = RunReportWriter.BuildHistoryPage(_paths, [Entry(item), Entry(other)], () => false)!;
+        Assert.DoesNotContain("未启动助手", page.Navigation + page.Body);
+        Assert.DoesNotContain("第 42 次", page.Body);
+        Assert.Contains(">启动未确认</span>", page.Body);
+    }
+
+    [Fact]
     public async Task ReceiptDateUnknownRoleAndPreflightStaySeparateAcrossCheckpoints()
     {
         var before = Row(_time);

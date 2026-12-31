@@ -35,19 +35,29 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
         CancellationToken cancellationToken = default,
         RunCapture? capture = null)
     {
+        var hoyo = manifest.Id is "zzz-od" or "m7a" ? new OfficialLauncher.HoyoProgress() : null;
+        var result = await RunDesktopAsync(manifest, argumentsOverride, cancellationToken, capture, hoyo).ConfigureAwait(false);
+        return hoyo?.Receipt is { } receipt ? result with { HoyoLaunch = receipt } : result;
+    }
+
+    private async Task<ScriptRunResult> RunDesktopAsync(ScriptManifest manifest, string? argumentsOverride,
+        CancellationToken cancellationToken, RunCapture? capture, OfficialLauncher.HoyoProgress? hoyo)
+    {
         var launch = _paths.ResolveSessionLaunch(manifest, argumentsOverride);
         var exePath = launch.ExecutablePath;
         if (launch.Error is { } launchError)
         {
             _logs.LogError(manifest.Id, launchError, "运行器");
-            return new ScriptRunResult(manifest.Id, -1, false, launchError) { PreflightFailed = true };
+            return new ScriptRunResult(manifest.Id, -1, false, launchError)
+                { PreflightFailed = true, DesktopStartNotAttempted = true };
         }
 
         if (!File.Exists(exePath))
         {
             var err = $"未找到可执行文件: {exePath}，请先安装脚本。";
             _logs.LogError(manifest.Id, err, "运行器");
-            return new ScriptRunResult(manifest.Id, -1, false, err) { PreflightFailed = true };
+            return new ScriptRunResult(manifest.Id, -1, false, err)
+                { PreflightFailed = true, DesktopStartNotAttempted = true };
         }
 
         var workingDir = launch.WorkingDirectory;
@@ -57,6 +67,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
         var active = new ActiveProcess(CancellationTokenSource.CreateLinkedTokenSource(cancellationToken));
         RunFrameRecorder? recorder = null;
         DateTimeOffset? started = null;
+        var startAttempted = false;
 
         if (!_active.TryAdd(manifest.Id, active))
         {
@@ -105,7 +116,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
 
             var handoff = new OfficialLauncher.DesktopHandoff(launch.OfficialLauncher);
             var close = await OfficialLauncher.PrepareHelperAsync(manifest.Id, launch.OfficialLauncher, psi,
-                active.Cts.Token, message => _logs.LogInfo(manifest.Id, message, "Runner"), mainDesktop: true, handoff: handoff)
+                active.Cts.Token, message => _logs.LogInfo(manifest.Id, message, "Runner"), mainDesktop: true, handoff: handoff, hoyo: hoyo)
                 .ConfigureAwait(false);
             if (handoff.Requested is { } profile)
             {
@@ -135,6 +146,8 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
             _logs.LogInfo(manifest.Id, $"在主桌面启动: \"{exePath}\" {launch.DisplayArguments}", "运行器");
 
             active.Cts.Token.ThrowIfCancellationRequested();
+            // A throw or a false return from Start is no longer proof of non-dispatch.
+            startAttempted = true;
             if (!process.Start())
             {
                 return new ScriptRunResult(manifest.Id, -1, false, "Process.Start returned false.") { PreflightFailed = true };
@@ -252,7 +265,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
         {
             _logs.LogError(manifest.Id, $"启动失败: {ex.Message}", "运行器");
             return new ScriptRunResult(manifest.Id, -1, WasCancelled: false, ErrorMessage: ex.Message)
-                { PreflightFailed = started == null, AssistantStartedAt = started };
+                { PreflightFailed = started == null, AssistantStartedAt = started, DesktopStartNotAttempted = !startAttempted };
         }
         finally
         {

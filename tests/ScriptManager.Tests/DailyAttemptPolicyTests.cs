@@ -197,6 +197,50 @@ public sealed class DailyAttemptPolicyTests
         Assert.False(DailyAttemptPolicy.ShouldSkip(new(1, true), Scope, [row], [], Now, Confirm));
     }
 
+    [Theory]
+    [InlineData("local", true)]
+    [InlineData("child", false)]
+    [InlineData("emulator", false)]
+    [InlineData("cancelled", false)]
+    [InlineData("timeout", false)]
+    [InlineData("different-script", false)]
+    [InlineData("different-task", false)]
+    [InlineData("different-target", false)]
+    [InlineData("wrong-report", false)]
+    [InlineData("start-receipt", false)]
+    [InlineData("preflight-only", false)]
+    [InlineData("missing-attempt", false)]
+    public void OnlyMatchingMainDesktopFailuresCanProveTheStartWasNeverAttempted(string scenario, bool proven)
+    {
+        var row = new QueueAttempt(Now, 1).Record(Target, new RunHistoryItem
+        {
+            ScriptId = Scope.ScriptId, TaskName = Scope.TaskName, StartedAt = Now, EndedAt = Now,
+            Status = RunHistoryItemStatus.Failed, ExitCode = -1
+        });
+        var result = new ScriptRunResult(Scope.ScriptId, -1, false) { PreflightFailed = true, DesktopStartNotAttempted = true };
+        if (scenario == "child") row.TargetKey = "desktop:ChildSession";
+        if (scenario == "emulator") row.TargetKey = "emulator:sample";
+        var scope = Scope with { TargetKey = row.TargetKey! };
+        switch (scenario)
+        {
+            case "cancelled": result = result with { WasCancelled = true }; break;
+            case "timeout": result = result with { TimedOut = true }; break;
+            case "different-script": result = result with { ScriptId = "other" }; break;
+            case "different-task": scope = scope with { TaskName = "other" }; break;
+            case "different-target": scope = scope with { TargetKey = "desktop:ChildSession" }; break;
+            case "wrong-report": result = result with { ReportId = Guid.NewGuid() }; break;
+            case "start-receipt": result = result with { AssistantStartedAt = Now }; break;
+            case "preflight-only": result = result with { DesktopStartNotAttempted = false }; break;
+            case "missing-attempt": row.AttemptId = null; break;
+        }
+        Assert.Null(DailyAttemptPolicy.RecordReceipt(row, scope, result, [], []));
+        Assert.Equal(proven ? "desktop-start-not-attempted" : "dispatch-unverified", row.ClaimReason);
+        Assert.Null(row.RunCount);
+        Assert.Null(row.GameDay);
+        Assert.Null(row.Completed);
+        Assert.False(DailyAttemptPolicy.ShouldSkip(new(1, true), scope, [row], [], Now, Confirm));
+    }
+
     [Fact]
     public void MissingRejectedAndOutOfRangeReceiptsCannotCreateAttempts()
     {

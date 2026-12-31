@@ -22,7 +22,63 @@ public static class RunHistoryEvidence
     // A receipt at the end can count as a launch, but no claim can follow it.
     internal static bool HasConflictingReceipt(RunHistoryItem item) => item.AssistantStartedAt is { } at &&
         (item.StartedAt == default || at < item.StartedAt || at > item.EndedAt ||
-         item.ClaimReason is DailyAttemptPolicy.DispatchNotRequested or DailyAttemptPolicy.DispatchUnverified);
+         item.ClaimReason is DailyAttemptPolicy.DispatchNotRequested or DailyAttemptPolicy.DispatchUnverified
+             or DailyAttemptPolicy.DesktopStartNotAttempted);
+
+    internal static bool IsDesktopPreflight(RunHistoryItem item) =>
+        FailedWithoutReceipt(item) && item.TargetKey == QueueAttempt.KeyFor(ExecutionTarget.Desktop(ExecutionSessionMode.MainDesktop)) &&
+        // An official-launcher error may already have a diagnostic report, even though the helper never ran.
+        (item is { ReportId: null, ReportPath: null, IssueCount: 0 } ||
+         item.ReportId is { } report && report != Guid.Empty && item.IssueCount >= 0 &&
+         item.ReportPath is { } path && Path.IsPathFullyQualified(path) && Path.GetFileName(path) == "report.html" &&
+         Path.GetFileName(Path.GetDirectoryName(path)) is { } folder && RunMonitor.ReportFolderStart(folder) != null &&
+         folder.StartsWith($"{item.ScriptId}~{report:N}-", StringComparison.OrdinalIgnoreCase) &&
+         RunMonitor.ReportScriptId(folder) == item.ScriptId);
+
+    private static bool FailedWithoutReceipt(RunHistoryItem item) => item is
+    {
+        Status: RunHistoryItemStatus.Failed, ExitCode: -1, AttemptId: { } id, AttemptStartedAt: { } start,
+        ExpectedTargetCount: > 0, AssistantStartedAt: null, RunCount: null, GameDay: null, ResetHour: null,
+        AccountKey: null, Completed: null, ScreenshotMatched: null, PostClaimFile: null
+    } && id != Guid.Empty && start != default && start <= item.StartedAt && item.StartedAt <= item.EndedAt &&
+         !string.IsNullOrWhiteSpace(item.ScriptId) && !string.IsNullOrWhiteSpace(item.TargetKey);
+
+    public static bool HasDispatchNotice(RunHistoryItem item) =>
+        item.ClaimReason is DailyAttemptPolicy.DesktopStartNotAttempted or DailyAttemptPolicy.DispatchUnverified;
+
+    // One attempt can have several targets. A second row for the same target,
+    // even in another checkpoint, makes a negative conclusion unsafe.
+    public static IReadOnlySet<RunHistoryItem> ConfirmedNonStarts(IEnumerable<RunHistoryItem> items, DateTimeOffset now) =>
+        ConfirmedNonStarts(items, now, out _);
+
+    internal static IReadOnlySet<RunHistoryItem> ConfirmedNonStarts(IEnumerable<RunHistoryItem> items,
+        DateTimeOffset now, out HashSet<Guid?> repeated)
+    {
+        var rows = items.ToList();
+        repeated = rows.Where(r => r.ReportId != null).GroupBy(r => r.ReportId)
+            .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+        var result = new HashSet<RunHistoryItem>();
+        foreach (var attempt in rows.Where(r => r.AttemptId != null)
+                     .GroupBy(r => (r.AttemptId, r.ScriptId?.Trim().ToUpperInvariant())))
+        {
+            if (attempt.Any(r => string.IsNullOrWhiteSpace(r.TargetKey))) continue;
+            var targets = attempt.ToLookup(r => r.TargetKey!.Trim(), StringComparer.OrdinalIgnoreCase);
+            foreach (var group in targets.Where(g => g.Count() == 1))
+            {
+                var item = group.First();
+                if (item.EndedAt > now || item.ExpectedTargetCount < targets.Count || repeated.Contains(item.ReportId)) continue;
+                var confirmed = item.ClaimReason switch
+                {
+                    DailyAttemptPolicy.DesktopStartNotAttempted => IsDesktopPreflight(item),
+                    DailyAttemptPolicy.DispatchNotRequested => FailedWithoutReceipt(item) &&
+                        item is { IssueCount: 0, ReportId: null, ReportPath: null },
+                    _ => false
+                };
+                if (confirmed) result.Add(item);
+            }
+        }
+        return result;
+    }
 
     public static RunClaimStatus GetClaimStatus(RunHistoryItem item)
     {

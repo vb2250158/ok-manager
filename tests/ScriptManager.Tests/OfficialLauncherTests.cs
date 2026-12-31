@@ -186,11 +186,13 @@ public sealed class OfficialLauncherTests : IDisposable
         }.ForOfficialClient();
         var missing = await runner.RunAsync(blocked);
         Assert.True(missing.PreflightFailed);
+        Assert.True(missing.StoppedBeforeDesktopStart);
         Assert.Contains("绑定", missing.ErrorMessage);
         var profile = new OfficialLauncherProfile(Local("launcher.exe"), Local("ZenlessZoneZero.exe"), SelectedGame: "绝区零");
         Bind(blocked.Id, profile);
         var unverified = await runner.RunAsync(blocked);
         Assert.True(unverified.PreflightFailed);
+        Assert.True(unverified.StoppedBeforeDesktopStart);
         Assert.Null(unverified.AssistantStartedAt);
         Assert.Contains("只连接", unverified.ErrorMessage);
         var python = Path.Combine(Directory.CreateDirectory(Local(".venv/Scripts")).FullName, "python.exe");
@@ -209,6 +211,7 @@ public sealed class OfficialLauncherTests : IDisposable
         Assert.DoesNotContain(_root.FullName, prepared.DisplayArguments);
         var result = await runner.RunAsync(blocked);
         Assert.True(result.PreflightFailed);
+        Assert.True(result.StoppedBeforeDesktopStart);
         Assert.Contains("找不到官方启动器", result.ErrorMessage);
         Assert.Equal(RunHistoryItemStatus.Failed, (result with { ExitCode = 0, ErrorMessage = null }).GetHistoryStatus());
         Assert.False(File.Exists(Local("wrong.txt")));
@@ -218,6 +221,7 @@ public sealed class OfficialLauncherTests : IDisposable
             Arguments = "/d /c echo ok>next.txt"
         });
         Assert.False(next.PreflightFailed);
+        Assert.False(next.DesktopStartNotAttempted);
         Assert.NotNull(next.AssistantStartedAt);
         Assert.Equal(0, next.ExitCode);
         Assert.True(File.Exists(Local("next.txt")));

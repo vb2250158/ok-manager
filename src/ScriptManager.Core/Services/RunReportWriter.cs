@@ -27,6 +27,9 @@ public static partial class RunReportWriter
                 ? ("bad", $"运行失败：{SafeText(failed?.Message ?? r.ErrorMessage ?? $"退出码 {r.ExitCode}")}")
             : evidence is { ProcessSucceeded: false } ? ("bad", "运行失败，项目与结果不一致")
             : problems.Count > 0 ? ("warn", "脚本已退出，运行中发现问题") : ("good", "脚本正常退出");
+        var beforeStart = r.StoppedBeforeDesktopStart && report.Mode == ExecutionSessionMode.MainDesktop &&
+            r.ScriptId == report.Manifest.Id;
+        if (beforeStart) verdictText = $"未启动助手 · {verdictText}";
         var name = E(SafeText(report.Manifest.Name));
 
         var ticks = report.Frames
@@ -64,7 +67,9 @@ public static partial class RunReportWriter
         else if (requested)
             sb.Append("<p class=\"muted\">回放文件未能写入，请检查目录权限和可用空间。</p>");
         if (ticks.Count == 0)
-            sb.Append("<p class=\"muted\">证据不足。请检查游戏窗口配置、截屏权限与磁盘空间。</p>");
+            sb.Append(beforeStart
+                ? "<p class=\"muted\">本次不计入助手运行次数。</p>"
+                : "<p class=\"muted\">证据不足。请检查游戏窗口配置、截屏权限与磁盘空间。</p>");
         else if (clips != null)
             sb.Append(clips);
         else if (evidence is { HasGaps: true } || ticks.Count == 1)

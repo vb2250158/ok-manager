@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
+using ScriptManager.Core.Models;
 
 namespace ScriptManager.Core.Services;
 
@@ -17,6 +18,8 @@ public static partial class OfficialLauncher
         internal NtePair? Nte { get; init; }
         internal KuroAnchor? Kuro { get; init; }
         internal bool BlankHoyoShell { get; init; }
+        internal HoyoControl? Control { get; init; }
+        internal bool ClientRunning { get; init; }
         internal Func<bool>? TryOpenEndfield { get; init; }
         internal SilverStage SilverWait { get; init; } = SilverStage.Button;
     }
@@ -32,7 +35,7 @@ public static partial class OfficialLauncher
 
     internal static async Task<CloseRequest?> PrepareHelperAsync(string id, OfficialLauncherProfile? profile,
         ProcessStartInfo helper, CancellationToken cancellationToken, Action<string>? report, bool mainDesktop,
-        DesktopHandoff? handoff = null)
+        DesktopHandoff? handoff = null, HoyoProgress? hoyo = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IsClient(helper.FileName)) throw new InvalidOperationException("助手路径指向游戏本体。");
@@ -48,10 +51,12 @@ public static partial class OfficialLauncher
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         // A busy thread pool can deliver CancelAfter late. Check the same deadline before physical input.
         var kuro = CanRecoverKuroUpdate(id, profile) ? new KuroUpdate() : null;
+        if (id is "zzz-od" or "m7a") hoyo ??= new HoyoProgress();
         long? deadline = kuro != null || profile.WeGameVisual != null || profile.EndfieldPage != null ||
-            profile.HoyoVisual != null ||
+            hoyo != null ||
             (id == "ok-nte" && profile.UiLauncherSha256 != null)
             ? Environment.TickCount64 + profile.TimeoutSeconds * 1000L : null;
+        if (hoyo != null) hoyo.Deadline = deadline;
         timeout.CancelAfter(TimeSpan.FromSeconds(profile.TimeoutSeconds));
         var token = timeout.Token;
         using var startup = StartupWait.For(profile, token);
@@ -97,6 +102,12 @@ public static partial class OfficialLauncher
             }
             Observation Observe()
             {
+                if (hoyo != null && (startedHere || hoyo.Seen))
+                {
+                    var client = FindBoundClient(profile, out var running);
+                    return new(client == null ? Step.Wait : Step.Ready, Client: client,
+                        Reason: "等待米哈游游戏窗口出现") { ClientRunning = running };
+                }
                 if (startedHere && kuro?.Anchor is { } anchor)
                     return kuro.Poll(final => ReadKuro(profile, anchor, final), CheckKuro,
                         () => origin = new(anchor.Host, DateTime.UtcNow.ToFileTimeUtc()));
@@ -118,8 +129,9 @@ public static partial class OfficialLauncher
                     isSilver ? () => WaitForSilverClient(FindBoundClient(profile, out _)) :
                     profile.EndfieldPage == null ? null : () => WaitForEndfield(profile),
                 afterLaunch: profile.WeGameVisual is { } page ? () => InspectWeGameVisual(profile, page, shortcut!, waitToken, deadline) : null,
-                silver: silver, nte: nte),
+                silver: silver, nte: nte, hoyo: hoyo),
                 waitToken).ConfigureAwait(false);
+            hoyo?.Confirm(startedHere && IsNewClient(id, origin, window));
             if (startedHere && startup != null)
             {
                 Volatile.Write(ref reason, "等待鸣潮启动更新或登录画面");
@@ -178,11 +190,13 @@ public static partial class OfficialLauncher
         Func<CancellationToken, Task> delay, Action<string> status, CancellationToken token, Action? started = null,
         Func<SilverButton, CancellationToken, bool>? press = null, Action<Window>? starting = null,
         Func<Observation>? afterStart = null, Func<Observation>? afterLaunch = null, SilverProgress? silver = null,
-        NteProgress? nte = null)
+        NteProgress? nte = null, HoyoProgress? hoyo = null)
     {
         var sent = new HashSet<Step>();
         Window? previous = null;
         HoyoPair? previousPair = null;
+        HoyoControl? previousControl = null;
+        hoyo?.Begin();
         while (true)
         {
             token.ThrowIfCancellationRequested();
@@ -203,15 +217,23 @@ public static partial class OfficialLauncher
             // The updater can briefly hide its window while the original launcher still exists.
             if (nte?.UpdateSent == true && current.Step == Step.Launch)
                 current = new(Step.Wait, Reason: Localization.Loc.Get("NTE_UpdateSent"));
+            // A reused HYP can disappear during self-update without consuming Step.Launch.
+            // Neither a hidden host nor a lost client permits a second launch or page selection.
+            hoyo?.Observe(current);
+            if (hoyo != null && (hoyo.Seen && current.Invoke != null ||
+                sent.Contains(Step.Update) && current.Step is Step.Launch or Step.Select))
+                current = new(Step.Wait, Reason: "等待官方更新完成");
             status(current.Reason);
             silver?.Observed(current);
             // Discard a splash window, a client that exited, or an HWND recycled between observations.
             if (current.Step == Step.Ready && current.Client is { } window && window == previous)
                 return window;
             previous = current.Client;
-            var stable = current.Pair == null || previousPair == current.Pair;
+            var stable = (current.Pair == null || previousPair == current.Pair) &&
+                (current.Control == null || previousControl == current.Control);
+            previousControl = current.Control;
             previousPair = current.Pair;
-            if (!stable) status("复核米哈游启动器当前页和重叠按钮");
+            if (!stable) status(current.Control == null ? "复核米哈游启动器当前页和重叠按钮" : current.Reason);
             else if (current.Silver is { } button && !sent.Contains(Step.Start))
             {
                 void Starting()
@@ -243,7 +265,11 @@ public static partial class OfficialLauncher
             {
                 if (current.Step == Step.Start && current.LauncherOwner is { } host) starting?.Invoke(host);
                 token.ThrowIfCancellationRequested();
+                if (hoyo != null) CheckLaunchDeadline(token, hoyo.Deadline, Environment.TickCount64);
+                hoyo?.Mark(current.Step, HoyoAction.Attempted);
+                token.ThrowIfCancellationRequested();
                 current.Invoke();
+                hoyo?.Mark(current.Step, HoyoAction.Submitted);
                 if (current.Step == Step.Update && current.Nte != null)
                     (nte ??= new NteProgress()).UpdateSent = true;
                 token.ThrowIfCancellationRequested();
@@ -262,7 +288,8 @@ public static partial class OfficialLauncher
         var client = FindBoundClient(profile, out var running);
         if (running || client != null) endfield?.ClientSeen();
         if (client != null) return new(Step.Ready, Client: client, Reason: "复核游戏窗口");
-        if (running) return new(Step.Wait, Reason: "等待已运行的游戏窗口就绪") { SilverWait = SilverStage.Existing };
+        if (running) return new(Step.Wait, Reason: "等待已运行的游戏窗口就绪")
+            { SilverWait = SilverStage.Existing, ClientRunning = true };
         if (silver?.AwaitClose(OriginalProcessExited) is { } closing) return closing;
         if (profile.WeGameEntrySha256 != null)
             return InspectWeGame(profile, token, deadline, shortcut);
@@ -436,6 +463,7 @@ public static partial class OfficialLauncher
             return new(Step.Wait);
         AutomationElement? kuroStart = null;
         var activePage = profile.SelectedGame == null;
+        AutomationElement? hoyoAction = null;
         var otherPage = false;
         var tabs = new List<Action>();
         var starts = new List<Action>();
@@ -498,8 +526,7 @@ public static partial class OfficialLauncher
                     var value = element.TryGetCurrentPattern(ValuePattern.Pattern, out var patternValue)
                         ? ((ValuePattern)patternValue).Current.Value : null;
                     activePage |= name == selected || IsGamePage(selected, name) || IsGamePage(selected, value);
-                    var other = selected == "绝区零" ? "崩坏：星穹铁道" : "绝区零";
-                    otherPage |= name == other || IsGamePage(other, name) || IsGamePage(other, value);
+                    otherPage |= ForeignHoyoDocument(selected, name) || ForeignHoyoDocument(selected, value);
                 }
                 if (name.Replace(':', '：') == selected && element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var tab))
                 {
@@ -551,6 +578,7 @@ public static partial class OfficialLauncher
             if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern)) continue;
             if (kuro != null && name == profile.StartButton) kuroStart = target;
             if (name == profile.StartButton) hoyo?.Add(target);
+            if (profile.SelectedGame != null) hoyoAction = target;
             (name == profile.UpdateButton ? updates : starts).Add(((InvokePattern)pattern).Invoke);
         }
         if (kuro != null && !login && !kuro.Ready(GameGpuPreferenceService.QueryImagePath))
@@ -563,12 +591,26 @@ public static partial class OfficialLauncher
         if (!login && nte != null && (nte.Count > 0 || updates.Count == 0))
             return ChooseNteAction(window, nte.Count, starts.Count, updates.Count, nteConflict || !IsNteHost(profile, window),
                 () => ReadNtePair(root, window, nte[0], nte[1]), nteExtras);
+        if (activePage && otherPage && !login)
+            return new(Step.Wait, Reason: "等待共用启动器选中当前游戏");
         if (blankHoyo && !activePage && !otherPage && !login && tabs.Count == 0 && starts.Count == 0 && updates.Count == 0)
             return new(Step.Wait, Reason: Localization.Loc.Get("HY_Selected")) { BlankHoyoShell = true };
         if (activePage && !otherPage && !login && updates.Count == 0 && hoyo?.Count is 2 or 4 &&
             MatchHoyoButtons(profile, window, hoyo.Select(ReadHoyoButton).ToArray()) is { } pair)
             return new(Step.Start, starts[0], Reason: "等待米哈游游戏窗口出现", LauncherOwner: window, Pair: pair);
         var choice = ChooseAction(activePage && !otherPage, login, tabs, updates, starts);
+        if (hoyoAction != null && choice.Step is Step.Start or Step.Update)
+        {
+            var button = hoyoAction.Current;
+            var bounds = button.BoundingRectangle;
+            var id = hoyoAction.GetRuntimeId();
+            if (button.ProcessId != window.Pid || !button.IsEnabled || button.IsOffscreen || button.IsPassword ||
+                button.ControlType != ControlType.Button || id is not { Length: > 0 } ||
+                bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0 ||
+                button.Name.Trim() != (choice.Step == Step.Start ? profile.StartButton : profile.UpdateButton))
+                return new(Step.Wait, Reason: "等待唯一可操作的官方更新或开始按钮");
+            choice = choice with { Control = new(window, choice.Step, string.Join('.', id), bounds) };
+        }
         return choice.Step == Step.Start ? choice with
         {
             LauncherOwner = window,

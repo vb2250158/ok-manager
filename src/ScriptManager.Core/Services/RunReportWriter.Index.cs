@@ -28,25 +28,9 @@ public static partial class RunReportWriter
         var rows = entries.SelectMany(entry => entry.Items.Select(item =>
             new IndexRow(item, DailyAttemptPolicy.ReadScope(item, now), entry.IsIncomplete)))
             .OrderByDescending(row => row.Start).ToList();
-        var repeated = rows.Where(r => r.Item.ReportId != null).GroupBy(r => r.Item.ReportId)
-            .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+        var notSubmitted = RunHistoryEvidence.ConfirmedNonStarts(rows.Select(r => r.Item), now, out var repeated);
         var duplicateAttempts = rows.Where(r => r.Scope != null).GroupBy(r => (r.Scope, r.Item.AttemptId))
             .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
-        // One attempt can have several targets. A second row for the same target,
-        // even in another checkpoint, makes a negative conclusion unsafe.
-        var notSubmitted = new HashSet<IndexRow>();
-        foreach (var attempt in rows.Where(r => r.Item.AttemptId != null)
-                     .GroupBy(r => (r.Item.AttemptId, r.Item.ScriptId?.Trim().ToUpperInvariant())))
-        {
-            if (attempt.Any(r => string.IsNullOrWhiteSpace(r.Item.TargetKey))) continue;
-            var targetsByKey = attempt.ToLookup(r => r.Item.TargetKey!.Trim(), StringComparer.OrdinalIgnoreCase);
-            foreach (var target in targetsByKey.Where(g => g.Count() == 1))
-            {
-                var row = target.First();
-                if (row.Item.EndedAt <= now && row.Item.ExpectedTargetCount >= targetsByKey.Count && NotSubmitted(row))
-                    notSubmitted.Add(row);
-            }
-        }
         var days = rows.GroupBy(row => row.Scope?.GameDay).OrderByDescending(g => g.Key).ToList();
         var accounts = new Dictionary<(string, string), int>();
         var targets = rows.Select(r => r.Scope).OfType<DailyAttemptScope>().Distinct()
@@ -55,8 +39,10 @@ public static partial class RunReportWriter
         var html = new StringBuilder();
         if (days.FirstOrDefault(d => !d.Key.HasValue) is { } pending)
         {
-            var count = pending.Count(notSubmitted.Contains);
+            var count = pending.Count(r => notSubmitted.Contains(r.Item) && r.Item.ClaimReason == DailyAttemptPolicy.DispatchNotRequested);
+            var stopped = pending.Count(r => notSubmitted.Contains(r.Item) && r.Item.ClaimReason == DailyAttemptPolicy.DesktopStartNotAttempted);
             var note = count > 0 ? $"　其中 {count} 条未提交给助手" : "";
+            if (stopped > 0) note += $"　{stopped} 条未启动助手";
             html.Append($"""<p><a href="#d-unknown">未确认游戏日 · {pending.Count()} 条</a>{note}</p>""");
         }
         html.Append("""<nav aria-label="游戏日">""");
@@ -103,10 +89,11 @@ public static partial class RunReportWriter
                     var verified = row.WasClaimed && !conflict;
                     claimed |= verified;
                     available |= verified && original;
-                    var receipt = row.ConflictingReceipt ? "回执冲突" : !row.HasReceipt ? "无启动回执" :
+                    var receipt = row.ConflictingReceipt ? "回执冲突" : notSubmitted.Contains(row.Item) ? "不计入次数" :
+                        !row.HasReceipt ? "无启动回执" :
                         row.Scope == null ? "有回执，游戏日未核实" : $"第 {row.Item.RunCount} 次";
                     var state = row.Incomplete ? " · 仅部分记录" : "";
-                    details.Append($"""<div class="attempt"><span>{row.Start:yyyy-MM-dd HH:mm:ss} · {receipt}{state}</span><span>{ProcessText(row, notSubmitted.Contains(row))} · {ClaimText(row, verified, original)}</span><span>{links}</span></div>""");
+                    details.Append($"""<div class="attempt"><span>{row.Start:yyyy-MM-dd HH:mm:ss} · {receipt}{state}</span><span>{ProcessText(row, notSubmitted.Contains(row.Item))} · {ClaimText(row, verified, original)}</span><span>{links}</span></div>""");
                 }
                 var time = latest.HasReceipt && !latest.ConflictingReceipt && latest.Scope != null
                     ? $"{latest.Start:HH:mm:ss} · 第 {item.RunCount} 次" : $"{latest.Start:MM-dd HH:mm:ss}";
@@ -114,7 +101,7 @@ public static partial class RunReportWriter
                 html.Append($$"""
                     <details><summary><span><strong>{{title}}</strong><small>{{alias}}</small></span>
                     <span>{{time}}{{(latest.Incomplete ? "<small>仅部分记录</small>" : "")}}</span>
-                    <span class="badge {{badge}}">{{ProcessText(latest, notSubmitted.Contains(latest), compact: true)}}</span>
+                    <span class="badge {{badge}}">{{ProcessText(latest, notSubmitted.Contains(item), compact: true)}}</span>
                     <span class="badge {{(available ? "good" : "warn")}}">{{ClaimText(latest, claimed, available)}}</span></summary>
                     {{details}}</details>
                     """);
@@ -297,20 +284,11 @@ public static partial class RunReportWriter
         return SafeText(name);
     }
 
-    // Older rows without a receipt cannot distinguish a failed preparation from a lost reply.
-    private static bool NotSubmitted(IndexRow row) => row.Item is
-    {
-        ClaimReason: DailyAttemptPolicy.DispatchNotRequested, Status: RunHistoryItemStatus.Failed,
-        ExitCode: -1, IssueCount: 0, AttemptId: { } id, AttemptStartedAt: { } start, ExpectedTargetCount: > 0,
-        AssistantStartedAt: null, RunCount: null, GameDay: null, ResetHour: null, AccountKey: null,
-        ReportId: null, ReportPath: null, Completed: null, ScreenshotMatched: null, PostClaimFile: null
-    } && id != Guid.Empty && start != default && start <= row.Item.StartedAt && row.Item.StartedAt <= row.Item.EndedAt &&
-         !string.IsNullOrWhiteSpace(row.Item.ScriptId) && !string.IsNullOrWhiteSpace(row.Item.TargetKey);
-
     private static string ProcessText(IndexRow row, bool notSubmitted, bool compact = false) => row.Item.Status switch
     {
         RunHistoryItemStatus.Cancelled => "已取消",
         _ when row.ConflictingReceipt => "启动未确认",
+        _ when notSubmitted && row.Item.ClaimReason == DailyAttemptPolicy.DesktopStartNotAttempted => "未启动助手",
         _ when notSubmitted => "未提交给助手",
         _ when !row.HasReceipt => "启动未确认",
         RunHistoryItemStatus.Succeeded when row.Item.ExitCode == 0 => "助手正常退出",

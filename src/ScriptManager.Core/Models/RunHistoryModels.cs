@@ -19,6 +19,16 @@ public enum RunHistoryItemStatus
     Cancelled
 }
 
+// Optional local evidence. Missing fields must never authorize a retry.
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum HoyoAction { Unknown, NotAttempted, Attempted, Submitted }
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum HoyoClient { Unknown, NotSeen, ProcessSeen, WindowSeen, Confirmed, NewWindowConfirmed }
+
+public sealed record HoyoLaunchReceipt(HoyoAction Launcher, HoyoAction Selection, HoyoAction Update,
+    HoyoAction Start, HoyoClient Client);
+
 /// <summary>A dispatch is counted only once within this exact target and game day.</summary>
 public sealed record DailyAttemptScope(
     string ScriptId, string? TaskName, string TargetKey, string? AccountKey, DateOnly GameDay, int ResetHour);
@@ -56,6 +66,8 @@ public sealed class RunHistoryItem
     public string? PostClaimFile { get; set; }
     // StartedAt includes launcher checks and updates. Only this receipt dates actual helper execution.
     public DateTimeOffset? AssistantStartedAt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HoyoLaunchReceipt? HoyoLaunch { get; set; }
     public DateTimeOffset StartedAt { get; set; }
     public DateTimeOffset EndedAt { get; set; }
     public RunHistoryItemStatus Status { get; set; }

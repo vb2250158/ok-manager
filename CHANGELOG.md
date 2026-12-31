@@ -13,6 +13,8 @@ tagged version into the GitHub release notes, and OK-Manager shows it as the upd
 - Keep the previous report index when writers compete. Reopening reports retries a blocked update.
 - Check submodule revisions after a failed update, even when Git hides submodule changes in the parent repository.
 - Reports distinguish queue success, cancellation and verified reward claims. When a launch time is recorded, the run must finish after launch and within the same game day for the claim to count.
+- Reports tell you when a main-desktop run stopped before the helper could start. It does not count as an attempt. Missing replies still show an unconfirmed start.
+- The shared HoYoPlay launcher rechecks Start and Update and avoids reopening during updates. Main desktop history records launcher actions separately from helper startup.
 
 ## v0.1.68 (2026-12-31)
 

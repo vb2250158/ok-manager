@@ -364,6 +364,8 @@ internal static partial class Translations
         ["Reports_ItemSucceeded"] = "腳本成功",
         ["Reports_ItemFailed"] = "執行失敗",
         ["Reports_ItemCancelled"] = "執行已取消",
+        ["Reports_HelperNotStarted"] = "未啟動助手 · 不計次",
+        ["Reports_StartUnconfirmed"] = "啟動未確認",
         ["Reports_GameDayAttempt"] = "遊戲日 {0} · 第 {1} 次嘗試",
         ["Reports_ClaimVerified"] = "本次已核實領取每日獎勵",
         ["Reports_ClaimUnverified"] = "每日獎勵領取未確認",

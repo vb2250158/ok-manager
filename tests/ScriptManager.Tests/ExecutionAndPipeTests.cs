@@ -52,6 +52,28 @@ public sealed class ExecutionAndPipeTests : IDisposable
     }
 
     [Fact]
+    public async Task MainDesktopRunner_StartFailureDoesNotProveTheHelperWasNeverRequested()
+    {
+        var paths = new AppPaths(_tempRoot);
+        using var logs = new LogHubService(paths);
+        using var runner = new MainDesktopScriptRunner(paths, logs, new Win32ProcessJobFactory());
+        var exe = Path.Combine(_tempRoot, "not-executable.exe");
+        var manifest = new ScriptManifest
+        {
+            Id = "bad-image", Executable = exe, WorkingDirectory = _tempRoot, InstallDirectory = _tempRoot
+        };
+        Assert.True((await runner.RunAsync(manifest)).StoppedBeforeDesktopStart);
+        File.WriteAllText(exe, "invalid executable");
+        var rejected = await runner.RunAsync(manifest);
+        Assert.True(rejected.PreflightFailed);
+        Assert.Null(rejected.AssistantStartedAt);
+        Assert.False(rejected.DesktopStartNotAttempted);
+        var cancelled = await runner.RunAsync(manifest, cancellationToken: new CancellationToken(true));
+        Assert.True(cancelled.WasCancelled);
+        Assert.False(cancelled.DesktopStartNotAttempted);
+    }
+
+    [Fact]
     public async Task MainDesktopRunner_StreamsLogsAndPersistsToFile()
     {
         var paths = new AppPaths(_tempRoot);

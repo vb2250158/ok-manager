@@ -1,10 +1,55 @@
 using System.Windows;
 using System.Windows.Automation;
+using ScriptManager.Core.Models;
 
 namespace ScriptManager.Core.Services;
 
 public static partial class OfficialLauncher
 {
+    // A single poller publishes immutable snapshots. A stuck UIA call may return after
+    // cancellation: the owner keeps its earlier Attempted snapshot and never waits on UIA.
+    internal sealed class HoyoProgress
+    {
+        private volatile HoyoLaunchReceipt? _receipt;
+        internal HoyoLaunchReceipt? Receipt => _receipt;
+        internal long? Deadline { get; set; }
+        internal void Begin() => _receipt = new(HoyoAction.NotAttempted, HoyoAction.NotAttempted,
+            HoyoAction.NotAttempted, HoyoAction.NotAttempted, HoyoClient.NotSeen);
+        internal bool Seen => _receipt is { Client: not HoyoClient.NotSeen };
+
+        internal void Observe(Observation observation)
+        {
+            if (observation.Client != null) _receipt = _receipt! with { Client = HoyoClient.WindowSeen };
+            else if (observation.ClientRunning && !Seen) _receipt = _receipt! with { Client = HoyoClient.ProcessSeen };
+        }
+
+        internal void Confirm(bool fresh) => _receipt = _receipt! with
+        {
+            Client = fresh ? HoyoClient.NewWindowConfirmed : HoyoClient.Confirmed
+        };
+
+        internal void Mark(Step step, HoyoAction action)
+        {
+            var row = _receipt!;
+            _receipt = step switch
+            {
+                Step.Launch => row with { Launcher = action },
+                Step.Select => row with { Selection = action },
+                Step.Update => row with { Update = action },
+                Step.Start => row with { Start = action },
+                _ => row
+            };
+        }
+    }
+
+    // The one-button case also needs two matching observations. Never store a UIA object
+    // or document content across polls, and only use the second observation's callback.
+    internal sealed record HoyoControl(Window Host, Step Step, string Runtime, Rect Bounds);
+
+    internal static bool ForeignHoyoDocument(string selected, string? text) =>
+        !string.IsNullOrWhiteSpace(text) && text is not ("米哈游启动器" or "HYP") &&
+        text.Replace(':', '：') != selected && !IsGamePage(selected, text);
+
     // Some HYP pages expose two distinct sibling buttons over the very same action.
     // Compare identities and geometry, never retain the Document query or its URL.
     internal sealed record HoyoButton(int Pid, string Runtime, string Group, string Document, string Page, Rect Bounds,

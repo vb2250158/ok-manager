@@ -145,6 +145,26 @@ public sealed class ReportsViewModelTests
         Assert.True(RunHistoryEvidence.IsClaimed(item));
     }
 
+    [Fact]
+    public void DesktopAttemptTextDistinguishesLocalPreflightFromAnUnconfirmedReply()
+    {
+        var now = DateTimeOffset.Now;
+        var row = new QueueAttempt(now, 1).Record(ExecutionTarget.Desktop(ExecutionSessionMode.MainDesktop),
+            new RunHistoryItem
+            {
+                ScriptId = "demo", StartedAt = now, EndedAt = now, ExitCode = -1,
+                Status = RunHistoryItemStatus.Failed, ClaimReason = DailyAttemptPolicy.DesktopStartNotAttempted
+            });
+        var entry = new RunHistoryEntry { Items = [row] };
+        RunHistoryItemViewModel Read() => Assert.Single(new RunHistoryEntryViewModel(entry,
+            RunHistoryEvidence.ConfirmedNonStarts(entry.Items, now)).Items);
+        Assert.Equal(Loc.Get("Reports_HelperNotStarted"), Read().AttemptText);
+        Assert.True(Read().IsFailed);
+        Assert.False(Read().IsClaimed);
+        row.ClaimReason = DailyAttemptPolicy.DispatchUnverified;
+        Assert.Equal(Loc.Get("Reports_StartUnconfirmed"), Read().AttemptText);
+    }
+
     [Theory]
     [InlineData(RunHistoryItemStatus.Succeeded)]
     [InlineData(RunHistoryItemStatus.Failed)]
