@@ -20,6 +20,8 @@ public static partial class OfficialLauncher
         internal bool BlankHoyoShell { get; init; }
         internal HoyoControl? Control { get; init; }
         internal System.Windows.Rect? ApBounds { get; init; }
+        internal bool ApIdleGroup { get; init; }
+        internal Func<bool>? ReopenAp { get; init; }
         internal bool ClientRunning { get; init; }
         internal Func<bool>? TryOpenEndfield { get; init; }
         internal SilverStage SilverWait { get; init; } = SilverStage.Button;
@@ -68,6 +70,8 @@ public static partial class OfficialLauncher
         var token = timeout.Token;
         using var startup = StartupWait.For(profile, token);
         var waitToken = startup?.Token ?? token;
+        var apRecovery = ap != null && ApRecovery.Enabled(id, profile, mainDesktop)
+            ? ApRecovery.Create(profile, waitToken, deadline!.Value, report) : null;
         var reason = "等待官方启动器或游戏窗口";
         var startedHere = false;
         var nte = RequiresNtePair(profile) ? new NteProgress() : null;
@@ -113,8 +117,17 @@ public static partial class OfficialLauncher
             }
             Observation Observe()
             {
-                if (ap != null) return ap.Observe(() => InspectWithToken(profile, waitToken, deadline),
-                    () => ap.Poll(profile), waitToken, deadline);
+                if (ap != null)
+                {
+                    var state = ap.Observe(() => InspectWithToken(profile, waitToken, deadline),
+                        () => ap.Poll(profile), waitToken, deadline);
+                    return apRecovery?.Observe(state, ap.Stage, () =>
+                    {
+                        startedHere = false;
+                        origin = null;
+                        ap = new ApProgress();
+                    }) ?? state;
+                }
                 if (hoyo != null && (startedHere || hoyo.Seen))
                 {
                     var client = FindBoundClient(profile, out var running);
@@ -280,6 +293,16 @@ public static partial class OfficialLauncher
                 {
                     if (silver != null) silver.Stage = SilverStage.Idle;
                     status("等待桌面输入空闲，尚未点击白银之城开始游戏");
+                }
+            }
+            else if (current.ReopenAp is { } reopen && sent.SetEquals([Step.Start]))
+            {
+                token.ThrowIfCancellationRequested();
+                if (reopen())
+                {
+                    // The original launcher group has exited. Only a verified new root may start again.
+                    sent.Remove(Step.Start);
+                    sent.Add(Step.Launch);
                 }
             }
             else if (current.TryOpenEndfield is { } open && !sent.Contains(Step.Start) && !sent.Contains(Step.Launch))
@@ -498,6 +521,8 @@ public static partial class OfficialLauncher
             return new(Step.Wait);
         AutomationElement? kuroStart = null;
         AutomationElement? apStart = null;
+        var apIdle = profile.RecoverStaleApLauncher;
+        var apGroup = false;
         var activePage = profile.SelectedGame == null;
         AutomationElement? hoyoAction = null;
         var otherPage = false;
@@ -542,6 +567,7 @@ public static partial class OfficialLauncher
                 }
             }
             if (offscreen) continue;
+            if (apIdle && ApRecovery.Busy(name, control.ControlType)) apIdle = false;
             if (silver && SilverBusy(name, control.ControlType == ControlType.ProgressBar) &&
                 (releaseOnly || name != profile.UpdateButton || control.ControlType == ControlType.ProgressBar))
                 return new(Step.Wait) { SilverWait = SilverStage.Update };
@@ -624,7 +650,10 @@ public static partial class OfficialLauncher
             if (kuro != null && name == profile.StartButton) kuroStart = target;
             if (name == profile.StartButton &&
                 Path.GetFileName(profile.ClientPath).Equals("AzurPromilia.exe", StringComparison.OrdinalIgnoreCase))
+            {
                 apStart = target;
+                apGroup = target != element;
+            }
             if (name == profile.StartButton) hoyo?.Add(target);
             if (profile.SelectedGame != null) hoyoAction = target;
             (name == profile.UpdateButton ? updates : starts).Add(((InvokePattern)pattern).Invoke);
@@ -665,6 +694,7 @@ public static partial class OfficialLauncher
         {
             LauncherOwner = window,
             Kuro = kuroStart == null ? null : CaptureKuro(profile, window, kuroStart),
+            ApIdleGroup = apIdle && apGroup,
             ApBounds = apStart == null ? null : ReadApBounds(apStart)
         } : choice;
     }
