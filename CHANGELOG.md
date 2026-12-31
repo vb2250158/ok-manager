@@ -24,6 +24,7 @@ tagged version into the GitHub release notes, and OK-Manager shows it as the upd
 - A compatible Silver Palace helper can resume the same daily run once after an in-game update requires a restart. This main-desktop option is off by default.
 - Azur Promilia reports the last confirmed startup step. On the main desktop, optional recovery can retire an unresponsive existing launcher through its own menu and reopen it once. Recovery stops if the game appears or an update is in progress.
 - With both NTE cleanup options enabled, the manager can dismiss the verified CrashCapture startup error once during a managed daily run. The failed run stays unverified.
+- WeGame can now recognize the calibrated QQ launch page for NIKKE when it exposes only native browser panels. A verification prompt still blocks the launch.
 
 ## v0.1.68 (2026-12-31)
 

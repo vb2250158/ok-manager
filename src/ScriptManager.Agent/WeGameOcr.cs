@@ -75,6 +75,7 @@ internal static class WeGameOcr
     {
         int target = 0;
         var lines = new StringBuilder();
+        var central = new StringBuilder();
         foreach (var w in words)
         {
             if (w.Bounds.IsEmpty || w.Bounds.Width < 1 || w.Bounds.Height < 1 ||
@@ -83,8 +84,11 @@ internal static class WeGameOcr
             if (string.IsNullOrWhiteSpace(s)) continue;
             // A central delegation prompt is actionable even when OCR loses
             // the end of its request. Do not extend this rule to news cards.
-            if (new Rectangle(530, 300, 860, 480).IntersectsWith(w.Bounds) &&
-                Regex.IsMatch(s, @"立即.新|修.游戏|委托|请求授|允许授")) return Screen.Attention;
+            if (new Rectangle(530, 300, 860, 480).IntersectsWith(w.Bounds))
+            {
+                if (Regex.IsMatch(s, @"立即.新|修.游戏|委托|请求授|允许授")) return Screen.Attention;
+                central.Append(s); // A short verification prompt may be split across OCR rows.
+            }
             // Only the exact passive heading and measured news item may mention 更新.
             if (new Rectangle(1335, 720, 160, 52).Contains(w.Bounds) &&
                 Regex.Replace(w.Text, @"\s+", "") == "更新说明") continue;
@@ -111,6 +115,7 @@ internal static class WeGameOcr
                 target += launches;
             }
         }
+        if (Regex.IsMatch(central.ToString(), "验证|人机")) return Screen.Attention;
         if (Regex.IsMatch(lines.ToString(),
            "登录|登陆|注册|实名|验证码|账号|帐号|扫码|二维码|切换|密码|授权|支付|付款|充值|购买|消费|订购|续费|同意|隐私|协议|确定|确认|重试|取消|修复|下载|更新|安装|维护中|运行中|正在启动|已启动|启动中|启动失败|开始游戏|进入游戏|启动游戏|重启|选择区|选择服|换区|微信|[Ll][Oo][Gg][Ii][Nn]")) return Screen.Attention;
         return target switch { 1 => Screen.Seen, 0 => Screen.Missing, _ => Screen.Duplicate };

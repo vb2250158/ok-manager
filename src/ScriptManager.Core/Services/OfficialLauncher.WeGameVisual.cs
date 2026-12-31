@@ -180,6 +180,19 @@ public static partial class OfficialLauncher
         private bool _invalid;
         private string? _diagnostic;
         internal bool Complete => !_invalid && _round == 3;
+        internal bool SameRenderer(nint host, int pid, Point origin, Func<Point, WeGamePoint.Renderer> at)
+        {
+            var renderer = _original?.Renderer ?? 0;
+            if (renderer == 0) return true;
+            for (var i = 0; i < 2; i++)
+            {
+                var p = WeGamePoint.PointAt(i);
+                p.Offset(origin);
+                var hit = at(p);
+                if (!hit.OwnedBy(host, pid) || hit.Child != renderer) return false;
+            }
+            return true;
+        }
         internal bool Hovered => !_invalid && _round >= 2;
         // Both ordinary pairs are followed by a fresh frame before any move onto Start.
         internal bool CardReappeared(WeGameTerms state) => _round is 1 or 2 && state != WeGameTerms.Absent;
@@ -288,6 +301,19 @@ public static partial class OfficialLauncher
         finally { Array.Clear(copy); }
     }
 
+    internal static bool CanReadWeGameRenderer(WeGameVisual page, WeGameOffer? offer) =>
+        offer == null && IsWeGameVisual(page) && IsDigest(page.CheckedTermsSha256);
+
+    private static WeGamePoint.Renderer WeGameRendererAt(Point point)
+    {
+        var child = WindowFromPoint(point);
+        var name = new StringBuilder(80);
+        if (child == 0 || GetWindowThreadProcessId(child, out var pid) == 0 ||
+            GetClassName(child, name, name.Capacity) <= 0) return default;
+        return new(child, GetAncestor(child, 2), (int)pid, name.ToString(),
+            IsWindowVisible(child) && IsWindowEnabled(child));
+    }
+
     private static string? ReadWeGamePair(WeGameSequence sequence, WeGameVisual page, Window host, Rectangle rect,
         Func<bool> visible, Func<bool> unchanged, CancellationToken token, WeGameOffer? offer)
     {
@@ -327,12 +353,24 @@ public static partial class OfficialLauncher
             var p = offer?.PointAt(index) ?? WeGamePoint.PointAt(index);
             p.Offset(rect.Location);
             if (!Same()) return new(changed);
-            if (GetAncestor(WindowFromPoint(p), 2) != host.Handle) return new(ControlFault.PointRoot);
-            var nodes = WeGamePoint.ReadNodes(p, host.Pid, Same, token, out var foreign, offer);
-            if (!Same()) return new(changed);
-            var sample = WeGamePoint.Inspect(host.Pid, rect, nodes, offer);
-            if (sample.Hit != null) return sample;
-            return foreign ? new(ControlFault.NodeProcess) : changed != ControlFault.None ? new(changed) : sample;
+            var child = WindowFromPoint(p);
+            if (GetAncestor(child, 2) != host.Handle) return new(ControlFault.PointRoot);
+            // CheckWeGameFrame has just matched the title, selected tab, QQ, exact start
+            // glyph and OCR. The alternate path also needs the pinned hover card.
+            var allowRenderer = CanReadWeGameRenderer(page, offer);
+            var nodes = WeGamePoint.ReadNodes(p, host.Pid, Same, token, out var foreign, offer, allowRenderer);
+            token.ThrowIfCancellationRequested();
+            if (!Same() || changed != ControlFault.None) return new(changed);
+            if (foreign) return new(ControlFault.NodeProcess);
+            if (allowRenderer && nodes.Count != 0 && nodes[0].Kind == ControlType.Pane.Id)
+            {
+                var renderer = WeGameRendererAt(p);
+                token.ThrowIfCancellationRequested();
+                if (!Same()) return new(changed);
+                if (renderer.Child != child) return new(ControlFault.PointRoot);
+                return WeGamePoint.InspectRenderer(host.Pid, rect, host.Handle, renderer, nodes);
+            }
+            return WeGamePoint.Inspect(host.Pid, rect, nodes, offer);
         }
         return sequence.CheckControls(visible, Read, token);
     }
@@ -393,8 +431,13 @@ public static partial class OfficialLauncher
         WeGameOffer? offer = null;
         var initial = true; var busy = false;
         var sequence = new WeGameSequence();
+        var surface = Rectangle.Empty;
+        // OwnerValid runs again immediately before mouse-down. Reject a same-root
+        // overlay or renderer swap at either calibrated point, even after hover.
+        bool SameRenderer() => sequence.SameRenderer(browser.Handle, browser.Pid, surface.Location, WeGameRendererAt);
         string? CheckText(Rectangle area, Func<bool> visible, Func<bool> unchanged)
         {
+            surface = area;
             try
             {
                 var issue = ObserveWeGamePage(ct => ReadWeGamePair(sequence, page, browser, area, visible, unchanged, ct, offer), token);
@@ -451,7 +494,7 @@ public static partial class OfficialLauncher
         }
         var visual = new VisualPage("WG", "CefTopWindow", page.RootSha256, page.Width,
             page.Height, page.Dpi, WeGameAction, owner, CheckPixels,
-            () => WeGameOwner(profile, browser) == owner && (shortcut.ReentryValid?.Invoke(browser) ?? true),
+            () => WeGameOwner(profile, browser) == owner && SameRenderer() && (shortcut.ReentryValid?.Invoke(browser) ?? true),
             CheckText, deadline);
         var result = InspectVisualPage(profile, browser, visual, token);
         initial = false;

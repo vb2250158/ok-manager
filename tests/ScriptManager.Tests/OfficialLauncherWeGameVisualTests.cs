@@ -139,6 +139,122 @@ public sealed class OfficialLauncherWeGameVisualTests
     }
 
     [Fact]
+    public void NativeRendererDoesNotSubstituteForAnUnknownButtonOrUpdate()
+    {
+        var card = Page with { CheckedTermsSha256 = Pin };
+        Assert.True(CanReadWeGameRenderer(card, null));
+        Assert.False(CanReadWeGameRenderer(Page, null));
+        Assert.False(CanReadWeGameRenderer(card with { Dpi = 96 }, null));
+        Assert.False(CanReadWeGameRenderer(card, new WeGameOffer(1500, 1, 2, Pin)));
+        var rect = new Rectangle(100, 50, 1920, 1080);
+        var native = new WeGamePoint.Renderer(101, 100, 33, "Chrome_RenderWidgetHostHWND", true);
+        var nodes = Enumerable.Range(0, 4).Select(i => new WeGamePoint.Node(33,
+            i == 3 ? ControlType.Window.Id : ControlType.Pane.Id, rect, true, false, false, false,
+            false, false, "node." + i, false) { NativeHandle = i == 3 ? 100 : 101 + i }).ToArray();
+        WeGamePoint.Hit? Read(WeGamePoint.Renderer surface, WeGamePoint.Node[] path) =>
+            WeGamePoint.InspectRenderer(33, rect, 100, surface, path).Hit;
+        Assert.Equal(WeGamePoint.Fault.Structure, WeGamePoint.Inspect(33, rect, [nodes[0]]).Fault);
+        Assert.Null(WeGamePoint.Path(33, rect, nodes));
+        Assert.NotNull(Read(native, nodes));
+        Assert.Null(Read(native, nodes[..3]));
+        Assert.Null(Read(native, [.. nodes, nodes[3]]));
+        foreach (var changed in new[] { native with { Child = 100 }, native with { Child = 77 },
+            native with { Root = 77 }, native with { Pid = 55 }, native with { Available = false },
+            native with { ClassName = "CefTopWindow" }, native with { ClassName = "WorkerW" } })
+            Assert.Null(Read(changed, nodes));
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            var n = nodes[i];
+            foreach (var changed in new[] { n with { Kind = ControlType.Custom.Id },
+                n with { Kind = ControlType.Text.Id }, n with { Pid = 1 }, n with { Area = rect with { X = 105 } },
+                n with { Enabled = false }, n with { Hidden = true }, n with { Password = true }, n with { Action = true },
+                n with { Dialog = true }, n with { Start = true }, n with { Update = true },
+                n with { Id = "" }, n with { Id = nodes[(i + 1) % 4].Id } })
+            {
+                var wrong = nodes.ToArray();
+                wrong[i] = changed;
+                Assert.Null(Read(native, wrong));
+            }
+        }
+        Assert.Null(Read(native, [nodes[0] with { NativeHandle = 0 }, .. nodes.Skip(1)]));
+        Assert.Null(Read(native, [.. nodes.Take(3), nodes[3] with { NativeHandle = 555 }]));
+        var original = Read(native, nodes);
+        var sameRoot = native with { Child = 102 };
+        var replaced = Read(sameRoot, [nodes[0] with { NativeHandle = 102 }, .. nodes.Skip(1)]);
+        Assert.NotNull(replaced);
+        foreach (var other in new[] { replaced, new WeGamePoint.Hit("label", "document"),
+            Read(native, [nodes[0], nodes[1] with { Id = "other" }, .. nodes.Skip(2)]) })
+        {
+            var mixed = new WeGameSequence();
+            Assert.True(mixed.Read(_ => original, default));
+            Assert.False(mixed.Read(i => i == 0 ? original : other, default));
+            Assert.False(mixed.Complete);
+        }
+        var sequence = new WeGameSequence();
+        for (int i = 0; i < 3; i++) Assert.True(sequence.Read(_ => original, default));
+        Assert.True(sequence.Complete);
+        Assert.True(sequence.SameRenderer(100, 33, rect.Location, _ => native));
+        foreach (int i in new[] { 0, 1 })
+        {
+            var covered = WeGamePoint.PointAt(i);
+            covered.Offset(rect.Location);
+            Assert.False(sequence.SameRenderer(100, 33, rect.Location, p => p == covered ? sameRoot : native));
+            Assert.False(sequence.SameRenderer(100, 33, rect.Location, p => p == covered ? default : native));
+        }
+    }
+
+    [Fact]
+    public void MatchingScreenSizeAndRendererDoNotReplaceTitleTabChannelOrStart()
+    {
+        // Synthetic masks only. No screenshot, profile, text or machine identity is embedded.
+        var pixels = Enumerable.Repeat((byte)200, 1920 * 1080 * 3).ToArray();
+        int At(int x, int y) => (y * 1920 + x) * 3;
+        void Paint(int x, int y, int w, int h, byte b, byte g, byte r)
+        {
+            for (int j = y; j < y + h; j++)
+                for (int i = x; i < x + w; i++)
+                {
+                    var k = At(i, j);
+                    pixels[k] = b; pixels[k + 1] = g; pixels[k + 2] = r;
+                }
+        }
+        byte[] Mask(int x, int y, int w, int h, int limit, bool light = false)
+        {
+            var bits = new byte[w * h];
+            for (int i = 0; i < bits.Length; i++)
+            {
+                var k = At(x + i % w, y + i / w);
+                int sum = pixels[k] + pixels[k + 1] + pixels[k + 2];
+                if (light ? sum > limit : sum < limit) bits[i] = 1;
+            }
+            return bits;
+        }
+        Paint(45, 120, 140, 20, 0, 0, 0);
+        Paint(70, 240, 15, 20, 0, 0, 0);
+        Paint(70, 269, 90, 1, 255, 210, 0);
+        Paint(1330, 987, 38, 31, 0, 0, 0);
+        Paint(1330, 987, 15, 20, 250, 250, 250);
+        Paint(1430, 970, 320, 60, 5, 195, 251);
+        Paint(1591, 994, 37, 18, 0, 0, 0);
+        byte[] selection = [.. Mask(45, 120, 140, 75, 180), .. Mask(70, 240, 90, 35, 360),
+            .. Mask(1330, 987, 38, 31, 475, true)];
+        var pinned = Page with { CheckedTermsSha256 = Pin,
+            SelectionSha256 = Convert.ToHexString(SHA256.HashData(selection)),
+            StartMaskSha256 = Convert.ToHexString(SHA256.HashData(Mask(1585, 987, 61, 31, 180))) };
+        Assert.Null(CheckWeGamePixels(pinned, pixels));
+        Assert.True(WeGamePoint.SingleGlyph(pixels));
+        Assert.False(WeGamePoint.CentrePanel(pixels));
+        foreach (var (x, y) in new[] { (45, 120), (70, 240), (1330, 987), (1591, 994) })
+        {
+            var changed = pixels.ToArray();
+            for (int j = 0; j < 3; j++) changed[At(x, y) + j] ^= 255;
+            Assert.NotNull(CheckWeGamePixels(pinned, changed));
+        }
+        Paint(70, 269, 90, 1, 200, 200, 200);
+        Assert.NotNull(CheckWeGamePixels(pinned, pixels));
+    }
+
+    [Fact]
     public void TheHoverReadRequiresTwoSuccessfulPairsAndTheSameFinalPair()
     {
         var sequence = new WeGameSequence();
@@ -256,6 +372,8 @@ public sealed class OfficialLauncherWeGameVisualTests
     [InlineData("委托")]
     [InlineData("允许授")]
     [InlineData("微信")]
+    [InlineData("验证")]
+    [InlineData("人机")]
     public void TheButtonCanRemainVisibleBehindARequest(string text)
     {
         var start = new WeGameOcr.Read("启动", new(1586, 988, 58, 28));
@@ -264,6 +382,24 @@ public sealed class OfficialLauncherWeGameVisualTests
         Assert.Equal(WeGameOcr.Screen.Seen, WeGameOcr.CheckText([start]));
         Assert.NotEqual(WeGameOcr.Screen.Seen, WeGameOcr.CheckText([start, start]));
         Assert.NotEqual(WeGameOcr.Screen.Seen, WeGameOcr.CheckText([msg]));
+    }
+
+    [Fact]
+    public void SplitCentralChecksBlockStartWithoutRejectingTheNewsOrUpdateLabel()
+    {
+        var start = new WeGameOcr.Read("启动", new(1586, 988, 58, 28));
+        var badge = new WeGameOcr.Read("QQ", new(1330, 987, 38, 31));
+        foreach (var (left, right) in new[] { ("验", "证"), ("人", "机") })
+        {
+            var a = new WeGameOcr.Read(left, new(760, 460, 40, 30));
+            var b = new WeGameOcr.Read(right, new(800, 460, 40, 30));
+            Assert.Equal(WeGameOcr.Screen.Attention, WeGameOcr.CheckText([a, b, start]));
+            var news = new WeGameOcr.Read(left + right + "说明", new(1140, 826, 150, 28));
+            Assert.Equal(WeGameOcr.Screen.Seen, WeGameOcr.CheckText([badge, start, news]));
+        }
+        var update = new WeGameOcr.Read("更新1MB", new(1500, 988, 120, 28), 1500);
+        Assert.Equal(WeGameOcr.Screen.Seen, WeGameOcr.CheckText([badge, update], new(1, 2), 1500));
+        Assert.NotEqual(WeGameOcr.Screen.Seen, WeGameOcr.CheckText([badge, start, update]));
     }
 
     [Fact]

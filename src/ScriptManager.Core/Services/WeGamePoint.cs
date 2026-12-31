@@ -14,10 +14,12 @@ internal static class WeGamePoint
         bool Password, bool Action, bool Focusable, bool Dialog, string Id, bool Start)
     {
         internal bool Update { get; init; }
+        internal int NativeHandle { get; init; }
     }
     internal sealed record Hit(string TextId, string DocId)
     {
         internal Rectangle UpdateArea { get; init; }
+        internal nint Renderer { get; init; }
     }
     internal enum Fault
     {
@@ -64,15 +66,39 @@ internal static class WeGamePoint
         return new(Fault.None, new(start.Id, doc.Id) { UpdateArea = offer == null ? default : start.Area });
     }
 
+    // Some verified QQ pages expose only the native CEF hierarchy. This is not a
+    // fallback for a changed text path. Require both ends of the native window chain.
+    internal readonly record struct Renderer(nint Child, nint Root, int Pid, string ClassName, bool Available)
+    {
+        internal bool OwnedBy(nint host, int pid) => host != 0 && pid > 0 && Child != 0 && Child != host &&
+            Root == host && Pid == pid && ClassName == "Chrome_RenderWidgetHostHWND" && Available;
+    }
+
+    internal static Sample InspectRenderer(int pid, Rectangle client, nint host, Renderer renderer,
+        IReadOnlyList<Node> path)
+    {
+        if (!renderer.OwnedBy(host, pid)) return new(Fault.PointRoot);
+        if (path.Count != 4 || path[3].Kind != ControlType.Window.Id ||
+            path.Take(3).Any(n => n.Kind != ControlType.Pane.Id)) return new(Fault.Structure);
+        if (client.Size != new Size(Width, Height) || path.Any(n => n.Area != client)) return new(Fault.Geometry);
+        if (path.Any(n => !Safe(n, pid) || n.Action || n.Start || n.Update)) return new(Fault.Unsafe);
+        if (path[0].NativeHandle != unchecked((int)renderer.Child) ||
+            path[3].NativeHandle != unchecked((int)host)) return new(Fault.PointRoot);
+        if (path.Any(n => string.IsNullOrWhiteSpace(n.Id)) ||
+            path.Select(n => n.Id).Distinct(StringComparer.Ordinal).Count() != 4) return new(Fault.PathId);
+        return new(Fault.None, new(path[0].Id, string.Join('|', path.Select(n => n.Id))) { Renderer = renderer.Child });
+    }
+
     // Acquire a single element at a known point, then its ancestors. No sibling,
     // root descendant, subtree or document-content enumeration.
     internal static List<Node> Probe(Point screen, int pid, Func<bool> still, CancellationToken ct) =>
         ReadNodes(screen, pid, still, ct, out _);
 
     internal static List<Node> ReadNodes(Point screen, int pid, Func<bool> still, CancellationToken ct, out bool foreign,
-        OfficialLauncher.WeGameOffer? offer = null)
+        OfficialLauncher.WeGameOffer? offer = null, bool allowRenderer = false)
     {
         foreign = false;
+        var renderer = false;
         var rows = new List<Node>();
         var req = new CacheRequest
         {
@@ -80,6 +106,7 @@ internal static class WeGamePoint
             TreeFilter = Automation.RawViewCondition,
             AutomationElementMode = AutomationElementMode.Full
         };
+        if (allowRenderer && offer == null) req.Add(AutomationElement.NativeWindowHandleProperty);
         foreach (var p in new[] {AutomationElement.ProcessIdProperty,AutomationElement.ControlTypeProperty,
             AutomationElement.RuntimeIdProperty,AutomationElement.IsOffscreenProperty,AutomationElement.IsEnabledProperty,
             AutomationElement.BoundingRectangleProperty,AutomationElement.IsPasswordProperty,
@@ -101,13 +128,16 @@ internal static class WeGamePoint
             var area = !r.IsEmpty ? new Rectangle((int)r.Left, (int)r.Top, (int)r.Width, (int)r.Height) : Rectangle.Empty;
             var dialog = c.LocalizedControlType?.Trim() ?? "";
             var caption = depth == 0 && !c.IsPassword && c.ControlType == ControlType.Text ? n.Current.Name?.Trim() : null;
+            if (depth == 0) renderer = allowRenderer && offer == null && c.ControlType == ControlType.Pane;
             var update = offer?.Matches(caption) == true;
             var goodText = offer == null ? caption == "启动" : update;
             rows.Add(new(c.ProcessId, c.ControlType.Id, area, c.IsEnabled, c.IsOffscreen, c.IsPassword,
                 n.GetCachedPropertyValue(AutomationElement.IsInvokePatternAvailableProperty) is not false,
                 c.IsKeyboardFocusable, dialog is "对话框" or "對話方塊" || dialog.Equals("dialog", StringComparison.OrdinalIgnoreCase),
-                id, caption == "启动") { Update = update });
-            if (c.ControlType == ControlType.Document || depth == 10 || !goodText && depth == 0 || !Safe(rows[^1], pid)) break;
+                id, caption == "启动") { Update = update, NativeHandle = renderer ? c.NativeWindowHandle : 0 });
+            if (!Safe(rows[^1], pid) || (renderer
+                ? depth == 3 || c.ControlType != ControlType.Pane
+                : c.ControlType == ControlType.Document || depth == 10 || !goodText && depth == 0)) break;
             ct.ThrowIfCancellationRequested();
             n = TreeWalker.RawViewWalker.GetParent(n, req);
         }
