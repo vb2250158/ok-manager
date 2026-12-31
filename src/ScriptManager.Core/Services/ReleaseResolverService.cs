@@ -45,7 +45,10 @@ public sealed class ReleaseResolverService
                 throw new InvalidOperationException("请安装 Git for Windows 或使用 OK-NTE 启动器更新 Global 版本。");
             return app;
         }
-        return manifest.Source.Type == DownloadSourceType.MirrorChyan ? null : app;
+        if (manifest.Source.Type == DownloadSourceType.MirrorChyan) return null;
+
+        // Plain portable ZIPs such as OK-HBR can omit the Git URL. Use the catalog archive then.
+        return app.IsPortable && PyAppifyUpdateService.ReadGitProfile(app) is null ? null : app;
     }
 
     private static bool UsesGlobalProfile(PyAppifyApp app)

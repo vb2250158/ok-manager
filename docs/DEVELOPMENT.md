@@ -19,7 +19,8 @@
 
 ## PyAppify 安装与更新
 
-- GitHub 上的 NSIS 项目在同一配置下优先选择 `*-http-update.exe`，旧版保留原有安装包匹配规则。OK-WW、OK-NTE、OK-AP 和三个《白银之城》项目直接安装完整 ZIP。
+- GitHub 上的 NSIS 项目在同一配置下优先选择 `*-http-update.exe`，旧版保留原有安装包匹配规则。OK-WW、OK-NTE、OK-AP、OK-HBR 和三个《白银之城》项目直接安装完整 ZIP。
+- OK-HBR 的便携 ZIP 只带 `pyappify-portable.json`，没有 `pyappify-package.json`，`git_url` 也为空，因此通过清单中的下载源更新，跳过 Git 和 PyAppify 包更新。Mirror 酱须指定 `os=win` 且省略 `arch` 才返回 ZIP，加 `arch=x64` 返回安装程序。
 - Xicheng-Z 的 ok-sp 和 yiboTvT 的 ok-spa 在 Mirror 酱上用 `os=win` 下载完整 ZIP，指定 `arch=x64` 会下载网盘用的安装程序。两个 ok-sp 共用启动器文件名，配置 `requireRepositoryMatch` 后，自动发现时会核对 PyAppify 元数据或 Git origin 中的仓库所有者和名称。
 - 安装后，若存在 `data/apps/<应用名>/pyappify-package.json`，版本和更新源以该文件为准。即使根目录存在同名 EXE 或配置中保留了 Git 地址，也走 ZIP 更新。仅在执行更新时调用内置 Python。
 - Mirror 酱的安装包和更新包可以使用不同的 RID 和平台参数。OK-WW 使用 `okww` 并省略 `os` 和 `arch` 获取 ZIP。请勿把网页安装包的 `win/x64` 参数复制到更新源。

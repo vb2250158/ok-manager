@@ -3,7 +3,7 @@
 Each release has a `## vX.Y.Z (YYYY-MM-DD)` section. The release workflow copies the section of the
 tagged version into the GitHub release notes, and OK-Manager shows it as the update notes.
 
-## Unreleased · 0.1.67 fork
+## Unreleased · 0.1.68 fork
 
 - Run a selected list of official-launcher daily tasks once with `--run-projects`, in the requested order, without editing the saved queue or its schedule.
 - Keep the startup safeguard for unreadable settings. A persistent lock or corrupt file stops loading before defaults can overwrite it.
@@ -13,6 +13,13 @@ tagged version into the GitHub release notes, and OK-Manager shows it as the upd
 - Keep the previous report index when writers compete. Reopening reports retries a blocked update.
 - Check submodule revisions after a failed update, even when Git hides submodule changes in the parent repository.
 - Reports distinguish queue success, cancellation and verified reward claims. When a launch time is recorded, the run must finish after launch and within the same game day for the claim to count.
+
+## v0.1.68 (2026-12-31)
+
+- Added OK-HBR for the Chinese PC version of Heaven Burns Red. Install or update it from GitHub or MirrorChyan. The queue defaults to one-click dailies.
+- Before the first run, open the game through the Bilibili launcher, reach the home screen and let OK-HBR connect once. Keep the game visible in the foreground at 16:9 in its session.
+- Fixed a startup issue that could overwrite saved settings with defaults when OK-Manager could not read `state.json` (#160).
+- Fixed opening the NKAS interface by using its `start_nkas.bat` launcher (#164).
 
 ## v0.1.67 (2026-12-30)
 - The Task plans page has a new **Advanced mode** switch. It is off by default for everyone, including existing users who already had several plans. With it off you only choose one daily start time. At that time, or when catching up, OK-Manager runs the project queue as it is then: its projects, order, tasks and parallel settings.

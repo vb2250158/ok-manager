@@ -1,0 +1,55 @@
+{
+  "id": "ok-hbr",
+  "name": "OK-HBR（炽焰天穹自动化）",
+  "description": "炽焰天穹国服 PC 端助手，支持一键日常与梦幻螺旋。首次使用请从 B 站启动器进入游戏主页，让助手连接一次。运行时在所在桌面保持游戏前台显示，画面比例为 16:9。",
+  "nameI18n": {
+    "en": "OK-HBR (Heaven Burns Red)",
+    "zh-Hant": "OK-HBR（熾焰天穹自動化）"
+  },
+  "descriptionI18n": {
+    "en": "Dailies and Dream Spiral for the Chinese PC client. First reach the home screen via the Bilibili launcher and let OK-HBR connect once. Keep the game in the foreground at 16:9 in its session.",
+    "zh-Hant": "熾焰天穹國服 PC 端助手，支援一鍵日常與夢幻螺旋。首次使用請從 B 站啟動器進入遊戲首頁，讓助手連線一次。執行時在所在桌面保持遊戲前景顯示，畫面比例為 16:9。"
+  },
+  "category": "游戏自动化",
+  "icon": "icons/ok-hbr.png",
+  "homepageUrl": "https://github.com/HSLix/ok-hbr",
+  "officialWebsiteUrl": "https://ok-script.com/ok-hbr/",
+  "shareLinks": {
+    "quark": "https://pan.quark.cn/s/333d6608dddd"
+  },
+  "sources": [
+    {
+      "type": "MirrorChyan",
+      "resourceId": "ok-hbr",
+      "channel": "stable",
+      "os": "win",
+      "packageExtension": ".zip",
+      "installerType": "Archive",
+      "stripTopLevelDirectory": true
+    },
+    {
+      "type": "GitHubRelease",
+      "repo": "HSLix/ok-hbr",
+      "assetPattern": "ok-hbr-win32-release-full-*.zip|ok-hbr-win32-release-?.*.zip|ok-hbr-win32-release-??.*.zip",
+      "includePrereleases": false,
+      "installerType": "Archive",
+      "stripTopLevelDirectory": true
+    }
+  ],
+  "installDirectory": "installed/ok-hbr",
+  "executable": "ok-hbr.exe",
+  "arguments": "",
+  "queueArguments": "-t DailyRoutineTask -e",
+  "queueFailurePattern": "\\bTaskExecutor:\\s*一[键鍵]日常\\s+exception stopped\\b",
+  "queueWaitForExitOnFailure": true,
+  "workingDirectory": "",
+  "outputEncoding": "utf-8",
+  "isOkScript": true,
+  "gameWindow": {
+    "process": "HeavenBurnsRed.exe",
+    "title": "HeavenBurnsRed"
+  },
+  "requiresAdmin": true,
+  "supportsChildSession": true,
+  "defaultSessionMode": "ChildSession"
+}

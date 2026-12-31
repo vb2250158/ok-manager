@@ -197,6 +197,10 @@ public sealed partial class PyAppifyUpdateService
 
     /// <summary>Reads app.json; the current profile inherits unset keys from the first, as in the launcher.</summary>
     public static AppInfo ReadAppJson(PyAppifyApp app)
+        => ReadGitProfile(app) ?? throw new InvalidOperationException("app.json 中没有 git_url，无法增量更新。");
+
+    // A portable release can have a valid profile but no Git update source.
+    internal static AppInfo? ReadGitProfile(PyAppifyApp app)
     {
         var root = JsonNode.Parse(File.ReadAllText(app.AppJsonPath))
                    ?? throw new InvalidOperationException("app.json 为空。");
@@ -214,8 +218,7 @@ public sealed partial class PyAppifyUpdateService
         }
 
         var gitUrl = Get("git_url");
-        if (string.IsNullOrWhiteSpace(gitUrl))
-            throw new InvalidOperationException("app.json 中没有 git_url，无法增量更新。");
+        if (string.IsNullOrWhiteSpace(gitUrl)) return null;
 
         return new AppInfo(
             (string?)root["current_version"],

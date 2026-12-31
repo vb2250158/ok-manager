@@ -46,7 +46,8 @@ public sealed class OkScriptCatalogTests : IDisposable
             "ok-spa",
             "ok-star-resonance",
             "ok-onmyoji",
-            "ok-duet-night-abyss"
+            "ok-duet-night-abyss",
+            "ok-hbr"
         };
 
         var catalog = LoadCatalog();
@@ -80,6 +81,8 @@ public sealed class OkScriptCatalogTests : IDisposable
     [InlineData("ok-star-resonance", new[] { "ok-star-resonance-win32-China-setup.exe", "ok-star-resonance-win32-Global-setup.exe", "ok-star-resonance-win32.zip" }, "ok-star-resonance-win32-China-setup.exe")]
     [InlineData("ok-onmyoji", new[] { "ok-Onmyoji-win32-China-setup.exe", "ok-Onmyoji-win32-Global-setup.exe", "ok-Onmyoji-win32-online-setup.exe" }, "ok-Onmyoji-win32-China-setup.exe")]
     [InlineData("ok-duet-night-abyss", new[] { "ok-dna-win32-China-setup.exe", "ok-dna-win32-Global-setup.exe", "ok-dna-win32.zip" }, "ok-dna-win32-China-setup.exe")]
+    [InlineData("ok-hbr", new[] { "ok-hbr-win32-release-setup-1.0.3.exe", "SHA256SUMS.txt", "ok-hbr-win32-release-patch-1.0.1-1.0.3.zip", "ok-hbr-win32-release-1.0.3.zip" }, "ok-hbr-win32-release-1.0.3.zip")]
+    [InlineData("ok-hbr", new[] { "ok-hbr-win32-release-setup-12.0.0.exe", "ok-hbr-win32-release-12.0.0.zip" }, "ok-hbr-win32-release-12.0.0.zip")]
     public void GitHubAssetPattern_SelectsExpectedReleaseAsset(string id, string[] assetNames, string expectedAsset)
     {
         var manifest = LoadCatalog().Single(m => m.Id == id);
@@ -104,6 +107,7 @@ public sealed class OkScriptCatalogTests : IDisposable
                 "ok-sp" => "Standard",
                 "ok-sp-xicheng-z" => "Windows",
                 "ok-spa" => "Global",
+                "ok-hbr" => "release",
                 _ => "China"
             };
             var primary = $"{name}-win32-{primaryProfile}";
@@ -134,6 +138,7 @@ public sealed class OkScriptCatalogTests : IDisposable
     [InlineData("ok-sp-xicheng-z", "Xicheng-Z_ok-sp", ".zip", InstallerType.Archive)]
     [InlineData("ok-spa", "yiboTvT_ok-spa", ".zip", InstallerType.Archive)]
     [InlineData("ok-onmyoji", "ok-Onmyoji", ".exe", InstallerType.Nsis)]
+    [InlineData("ok-hbr", "ok-hbr", ".zip", InstallerType.Archive)]
     public void MirrorChyanEnabledOkScriptProjects_OfferMirrorChyanThenGitHub(
         string id,
         string expectedRid,
@@ -244,6 +249,128 @@ public sealed class OkScriptCatalogTests : IDisposable
         Assert.Equal("new launcher", File.ReadAllText(paths.ResolveExecutablePath(manifest)));
         Assert.Equal("v0.11.1", File.ReadAllText(Path.Combine(appDir, "working", "main.py")));
         Assert.Equal("user data", File.ReadAllText(Path.Combine(appDir, "working", "configs", "user.json")));
+    }
+
+    [Fact]
+    public void OkHbr_ManifestMatchesUpstreamPackage()
+    {
+        var manifest = LoadCatalog().Single(m => m.Id == "ok-hbr");
+        var sources = manifest.GetDownloadSources();
+
+        // MirrorChyan serves the setup for win/x64 and the portable ZIP for os=win without arch;
+        // without os the resource is not found.
+        Assert.Equal("win", sources[0].Os);
+        Assert.Null(sources[0].Arch);
+        Assert.True(sources[0].StripTopLevelDirectory);
+        Assert.Equal("HSLix/ok-hbr", sources[1].Repo);
+        Assert.False(sources[1].IncludePrereleases);
+        Assert.True(sources[1].StripTopLevelDirectory);
+        Assert.Equal("installed/ok-hbr", manifest.InstallDirectory);
+        Assert.Equal("ok-hbr.exe", manifest.Executable);
+        Assert.True(manifest.RequiresAdmin);
+        Assert.Empty(manifest.Arguments);
+        var queue = ManifestService.CreateQueueRunManifest(manifest);
+        Assert.Equal("-t DailyRoutineTask -e", queue.Arguments);
+        Assert.Matches(queue.FailureLogPattern!, "TaskExecutor:一键日常 exception stopped");
+        Assert.True(queue.QueueWaitForExitOnFailure);
+        Assert.Equal("HeavenBurnsRed.exe", manifest.GameWindow!.Process);
+        // The Bilibili launcher uses the same process name; only the game window carries this title.
+        Assert.True(manifest.GameWindow.Matches("HeavenBurnsRed.exe", "HeavenBurnsRed"));
+        Assert.False(manifest.GameWindow.Matches("HeavenBurnsRed.exe", "炽焰天穹 启动器"));
+        Assert.Null(manifest.ShareLinks!.Baidu);
+        Assert.StartsWith("https://pan.quark.cn/s/", manifest.ShareLinks.Quark);
+    }
+
+    [Theory]
+    [InlineData(DownloadSourceType.GitHubRelease)]
+    [InlineData(DownloadSourceType.MirrorChyan)]
+    public async Task OkHbr_PortableZip_InstallsKeepsUserFilesAndUpdatesByFullArchive(DownloadSourceType sourceType)
+    {
+        // The portable ZIP has neither a Git URL nor PyAppify package metadata.
+        var catalog = LoadCatalog().Single(m => m.Id == "ok-hbr");
+        var manifest = ManifestService.CreateEffectiveManifest(catalog, sourceType, null);
+        Assert.Equal(sourceType, manifest.Source.Type);
+        var paths = new AppPaths(_tempRoot);
+        var installDir = paths.ResolveInstallDirectory(manifest);
+        var appDir = Path.Combine(installDir, "data", "apps", "ok-hbr");
+        Directory.CreateDirectory(Path.Combine(appDir, "working", "configs"));
+        File.WriteAllText(Path.Combine(appDir, "working", "configs", "user.json"), "user data");
+        File.WriteAllText(Path.Combine(appDir, "working", "main.py"), "v1.0.1");
+
+        var package = Path.Combine(_tempRoot, "ok-hbr-win32-release-1.0.3" + manifest.Source.PackageExtension);
+        using (var archive = System.IO.Compression.ZipFile.Open(package, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            foreach (var (name, content) in new[]
+                     {
+                         ("ok-hbr/ok-hbr.exe", "launcher"),
+                         ("ok-hbr/ok-hbr.cmd", "@echo off"),
+                         ("ok-hbr/data/apps/ok-hbr/app.json",
+                             """{"name":"ok-hbr","current_version":"v1.0.3","current_profile":"release","profiles":[{"name":"release","main_script":"main.py","admin":true,"git_url":"","requirements":"requirements.txt","pip_args":"--no-deps"}]}"""),
+                         ("ok-hbr/data/apps/ok-hbr/pyappify-portable.json", "{}"),
+                         ("ok-hbr/data/apps/ok-hbr/python/python.exe", ""),
+                         ("ok-hbr/data/apps/ok-hbr/working/config.py",
+                             """config = {"onetime_tasks": [["title_entry", "TitleEntryTask"], ["daily_routine", "DailyRoutineTask"]]}"""),
+                         ("ok-hbr/data/apps/ok-hbr/working/main.py", "v1.0.3")
+                     })
+            {
+                using var writer = new StreamWriter(archive.CreateEntry(name).Open());
+                writer.Write(content);
+            }
+        }
+
+        using var logs = new LogHubService(paths);
+        using (var installer = new InstallerService(paths, logs))
+            await installer.InstallLocalPackageAsync(manifest, package, installDir);
+
+        Assert.Equal("launcher", File.ReadAllText(paths.ResolveExecutablePath(manifest)));
+        Assert.Equal("v1.0.3", File.ReadAllText(Path.Combine(appDir, "working", "main.py")));
+        Assert.Equal("user data", File.ReadAllText(Path.Combine(appDir, "working", "configs", "user.json")));
+
+        var app = PyAppifyUpdateService.FindApp(installDir)!;
+        Assert.True(app.IsPortable);
+        Assert.False(app.IsPackage);
+        Assert.Equal("v1.0.3", app.ReadInstalledVersion());
+
+        using var github = new GitHubReleaseService();
+        using var mirror = new MirrorChyanService(() => null);
+        var resolver = new ReleaseResolverService(github, mirror, new GitCheckoutService(logs), new PyAppifyUpdateService(logs), paths);
+        Assert.Null(resolver.FindIncrementalApp(manifest));
+        Assert.Null(resolver.FindUpdatableApp(manifest));
+        Assert.Null(resolver.FindGitUpdatableApp(manifest));
+
+        var local = ManifestService.CreateEffectiveManifest(catalog, DownloadSourceType.Local, installDir);
+        Assert.Null(resolver.FindIncrementalApp(local));
+        Assert.Equal("v1.0.3", resolver.TryReadLocalInstalledVersion(local));
+
+        var tasks = OkScriptTaskService.LoadTasks(installDir);
+        var daily = OkScriptTaskService.SelectDefaultTask(tasks, queueArguments: manifest.QueueArguments);
+        Assert.Equal("DailyRoutineTask", daily!.ClassName);
+        var launch = paths.ResolveLaunch(manifest, OkScriptTaskService.BuildTaskArguments(daily, headless: false));
+        Assert.Equal(app.PythonExe, launch.ExecutablePath);
+        Assert.Equal(app.WorkingDir, launch.WorkingDirectory);
+        Assert.Contains("main.py", launch.Arguments);
+        Assert.EndsWith("-t 2 -e", launch.Arguments);
+        Assert.Equal("1", launch.EnvironmentVariables!["OK_DISABLE_PYAPPIFY"]);
+    }
+
+    [Fact]
+    public void PlainPortableZip_WithInheritedGitUrl_StillUsesGit()
+    {
+        var catalog = LoadCatalog().Single(m => m.Id == "ok-ap");
+        var manifest = ManifestService.CreateEffectiveManifest(catalog, DownloadSourceType.GitHubRelease, null);
+        var paths = new AppPaths(_tempRoot);
+        var appDir = Path.Combine(paths.ResolveInstallDirectory(manifest), "data", "apps", "ok-ap");
+        Directory.CreateDirectory(Path.Combine(appDir, "working"));
+        File.WriteAllText(paths.ResolveExecutablePath(manifest), "");
+        File.WriteAllText(Path.Combine(appDir, "pyappify-portable.json"), "{}");
+        File.WriteAllText(Path.Combine(appDir, "app.json"),
+            """{"current_profile":"Global","profiles":[{"name":"China","git_url":"https://example.invalid/ok-ap.git"},{"name":"Global"}]}""");
+
+        using var logs = new LogHubService(paths);
+        using var github = new GitHubReleaseService();
+        using var mirror = new MirrorChyanService(() => null);
+        var resolver = new ReleaseResolverService(github, mirror, new GitCheckoutService(logs), new PyAppifyUpdateService(logs), paths);
+        Assert.NotNull(resolver.FindIncrementalApp(manifest));
     }
 
     public void Dispose()
