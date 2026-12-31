@@ -1,5 +1,5 @@
-using System.Diagnostics;
 using System.Globalization;
+using System.IO.Compression;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 using ScriptManager.Core.Localization;
@@ -278,38 +278,8 @@ public static class LogExportService
     {
         TryDeleteFile(outputArchivePath);
 
-        var tarExe = OperatingSystem.IsWindows()
-            ? Path.Combine(Environment.SystemDirectory, "tar.exe")
-            : "tar";
-        if (OperatingSystem.IsWindows() && !File.Exists(tarExe))
-            tarExe = "tar.exe";
-
-        var psi = new ProcessStartInfo
-        {
-            FileName = tarExe,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        psi.ArgumentList.Add("-a");
-        psi.ArgumentList.Add("-cf");
-        psi.ArgumentList.Add(outputArchivePath);
-        psi.ArgumentList.Add("-C");
-        psi.ArgumentList.Add(stagingRoot);
-        psi.ArgumentList.Add("logs");
-
-        using var proc = Process.Start(psi)
-            ?? throw new InvalidOperationException("Failed to start tar.exe to create .zip archive.");
-
-        var stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit();
-
-        if (proc.ExitCode != 0 || !File.Exists(outputArchivePath))
-        {
-            throw new InvalidOperationException(
-                $"Creating .zip archive failed (exit {proc.ExitCode}): {stderr.Trim()}");
-        }
+        // Windows installations without tar.exe must still be able to export diagnostics.
+        ZipFile.CreateFromDirectory(stagingRoot, outputArchivePath);
     }
 
     private static void CopyNotificationLog(string sourcePath, string destinationPath)

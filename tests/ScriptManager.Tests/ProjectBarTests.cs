@@ -171,6 +171,73 @@ public sealed class ProjectBarTests : IDisposable
     }
 
     [Fact]
+    public async Task QueueSkipsOnlyProjectsSharingTheUnverifiedCheckout()
+    {
+        ScriptItemViewModel Project(string id, string folder)
+        {
+            var manifest = new ScriptManifest
+            {
+                Id = id, Name = id, InstallDirectory = Path.Combine(_paths.BaseDirectory, folder), Executable = "sample.exe",
+                Source = new DownloadSource { Type = DownloadSourceType.GitCheckout }
+            };
+            Directory.CreateDirectory(Path.Combine(_paths.ResolveInstallDirectory(manifest), ".git"));
+            File.WriteAllText(_paths.ResolveExecutablePath(manifest), "");
+            return new ScriptItemViewModel(manifest, new InstalledScriptState { QueueTask = "" }, _paths);
+        }
+
+        var first = Project("failure", "checkout");
+        var alias = Project("same", Path.Combine("CHECKOUT", ".") + Path.DirectorySeparatorChar);
+        var other = Project("other", "checkout-other");
+        var pending = new List<ScriptItemViewModel> { first, alias, other };
+        var failures = new QueueGitFailures();
+        Assert.All(pending, item => Assert.NotEqual(QueueEnvironment.None, failures.EnvironmentsFor(item)));
+
+        var cause = new GitCheckoutRecoveryException("unverified", new InvalidOperationException());
+        Assert.True(failures.Record(QueueGitFailures.CheckoutFor(first), InstallResult.Failed(cause.Message, cause, CancellationToken.None)));
+        Assert.False(failures.Record(QueueGitFailures.CheckoutFor(other), InstallResult.Failed("safe fallback")));
+        Assert.Contains(cause.Message, failures.ErrorFor(first));
+        Assert.Equal(failures.ErrorFor(first), failures.ErrorFor(alias));
+        Assert.Null(failures.ErrorFor(other));
+
+        await ParallelQueue.RunAsync<ScriptItemViewModel>(QueueEnvironment.All, () => pending,
+            failures.EnvironmentsFor, item =>
+            {
+                Assert.Same(other, item);
+                Assert.True(pending.Remove(item));
+                return Task.CompletedTask;
+            }, () => true, _ => throw new InvalidOperationException(), CancellationToken.None);
+
+        Assert.Equal([first, alias], pending);
+        Assert.NotNull(failures.ErrorFor(alias, explicitRun: true));
+
+        var next = new QueueGitFailures(item => item == first);
+        Assert.Null(next.ErrorFor(alias));
+        Assert.NotNull(next.ErrorFor(first));
+        Assert.Null(next.ErrorFor(first, explicitRun: true));
+        Assert.Equal(QueueEnvironment.None, next.EnvironmentsFor(first));
+        Directory.Delete(Path.Combine(other.InstallDirectory, ".git"));
+        Assert.NotNull(next.ErrorFor(other, explicitRun: true));
+    }
+
+    [Fact]
+    public void QueueFailureMappingRetainsRecoveryAndCancellationRules()
+    {
+        using var stopped = new CancellationTokenSource();
+        stopped.Cancel();
+        var recovery = new GitCheckoutRecoveryException("unverified", new InvalidOperationException());
+        var cancelled = InstallResult.Failed("cancelled", new OperationCanceledException("cancelled", recovery), stopped.Token);
+        Assert.True(cancelled.Cancelled);
+        Assert.True(cancelled.SkipQueueRun);
+        var unconfirmed = InstallResult.Failed("unknown", new QueueInstallExitUnconfirmedException(recovery), stopped.Token);
+        Assert.True(unconfirmed.Cancelled);
+        Assert.True(unconfirmed.SkipQueueRun);
+        Assert.True(InstallResult.Failed("stalled", new QueueInstallStalledException(), CancellationToken.None).SkipQueueRun);
+        var ordinary = new InvalidOperationException();
+        Assert.True(InstallResult.Failed("repair", ordinary, CancellationToken.None, repairing: true).SkipQueueRun);
+        Assert.False(InstallResult.Failed("ordinary", ordinary, CancellationToken.None).SkipQueueRun);
+    }
+
+    [Fact]
     public async Task EmulatorOnlyWarningFollowsDiscoveredTargetsWithoutBlockingOtherProjects()
     {
         var desktop = new ScriptItemViewModel(_manifest, new InstalledScriptState { QueueTask = "" }, _paths);

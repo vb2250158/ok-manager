@@ -27,6 +27,24 @@ public class LogExportServiceTests : IDisposable
     }
 
     [Fact]
+    public void ExportLatestLogs_WritesReadableZipWithUnicodePathsAndContents()
+    {
+        var paths = new AppPaths(Path.Combine(_tempRoot, "脚本 管家"));
+        paths.EnsureDirectoriesExist();
+        const string name = "项目-20261205.log";
+        const string text = "启动失败，请查看运行报告。";
+        File.WriteAllText(Path.Combine(paths.LogsDirectory, name), text);
+
+        var result = LogExportService.ExportLatestLogs(paths, downloadsDirectoryOverride: _tempRoot);
+
+        using var zip = System.IO.Compression.ZipFile.OpenRead(result.ArchivePath);
+        var entry = zip.GetEntry("logs/" + name);
+        Assert.NotNull(entry);
+        using var reader = new StreamReader(entry.Open());
+        Assert.Equal(text, reader.ReadToEnd());
+    }
+
+    [Fact]
     public void ExportLatestLogs_IncludesOnlyLatestDayLogsAndReports()
     {
         var paths = new AppPaths(Path.Combine(_tempRoot, "app"));

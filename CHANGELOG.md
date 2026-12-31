@@ -5,6 +5,7 @@ tagged version into the GitHub release notes, and OK-Manager shows it as the upd
 
 ## Unreleased · 0.1.68 fork
 
+- Export diagnostic logs as a ZIP even when Windows lacks tar.exe. Keep local videos and temporary files out of exports. Projects using a checkout whose recovery could not be verified stay blocked for that queue, while unrelated projects continue.
 - Run a selected list of official-launcher daily tasks once with `--run-projects`, in the requested order, without editing the saved queue or its schedule.
 - Keep the startup safeguard for unreadable settings. A persistent lock or corrupt file stops loading before defaults can overwrite it.
 - For newly launched Azur Promilia clients with foreground handoff enabled, wait for two consecutive checks when the foreground window briefly disappears. These checks leave focus alone.
