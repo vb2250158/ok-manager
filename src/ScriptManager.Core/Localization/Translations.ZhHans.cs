@@ -355,6 +355,7 @@ internal static partial class Translations
         ["Reports_Expand"] = "展开详情",
         ["Reports_Collapse"] = "收起",
         ["Reports_QueueRun"] = "队列运行",
+        ["Reports_MultiProjectRun"] = "多项运行",
         ["Reports_SingleRun"] = "单项运行",
         ["Reports_QueueRunTitle"] = "队列运行 · {0} 个项目",
         ["Reports_OutcomeSucceeded"] = "执行完成",

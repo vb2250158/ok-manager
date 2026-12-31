@@ -97,13 +97,14 @@ public sealed partial class RunHistoryEntryViewModel : ViewModelBase
 
     public string ExpandButtonText => IsExpanded ? Loc.Get("Reports_Collapse") : Loc.Get("Reports_Expand");
 
-    public string RunTypeText => Entry.IsQueueRun ? Loc.Get("Reports_QueueRun") : Loc.Get("Reports_SingleRun");
+    public string RunTypeText => Loc.Get(Entry.IsQueueRun ? "Reports_QueueRun" :
+        RunHistoryEvidence.HasMultipleProjects(Entry) ? "Reports_MultiProjectRun" : "Reports_SingleRun");
 
     public string TitleText => Entry.IsQueueRun
         ? Loc.Format("Reports_QueueRunTitle", Entry.Items.Count)
         : Entry.Items.Count == 1
             ? Entry.Items[0].ScriptName
-            : Loc.Get("Reports_SingleRun");
+            : RunTypeText;
 
     public string AppsPreviewText => Entry.Items.Count == 0
         ? string.Empty

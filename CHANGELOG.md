@@ -19,6 +19,7 @@ tagged version into the GitHub release notes, and OK-Manager shows it as the upd
 - Compatible NTE helpers can identify a new game client started by the official launcher for a daily run on the main desktop. Optional cleanup requests a normal game exit only after verifying the character’s claim, the end of capture and the same idle window. The launcher stays open.
 - Main-desktop reports for games using an official launcher show available Windows commit headroom at startup, the lowest sample and the final sample. A low reading is advisory and does not stop the run.
 - When a project already added to the manager has a missing or duplicate card, `--run-projects` reports that step as a failure and continues in order. The failed step does not count as a launch. Unknown or removed projects still invalidate the request.
+- Reports and completion notifications now identify a manual run with multiple distinct projects. Multiple accounts or targets for the same project keep the single-project label.
 
 ## v0.1.68 (2026-12-31)
 

@@ -355,6 +355,7 @@ internal static partial class Translations
         ["Reports_Expand"] = "展開詳情",
         ["Reports_Collapse"] = "收合",
         ["Reports_QueueRun"] = "佇列執行",
+        ["Reports_MultiProjectRun"] = "多項執行",
         ["Reports_SingleRun"] = "單項執行",
         ["Reports_QueueRunTitle"] = "佇列執行 · {0} 個專案",
         ["Reports_OutcomeSucceeded"] = "執行完成",

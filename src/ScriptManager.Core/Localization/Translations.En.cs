@@ -355,6 +355,7 @@ internal static partial class Translations
         ["Reports_Expand"] = "Expand",
         ["Reports_Collapse"] = "Collapse",
         ["Reports_QueueRun"] = "Queue Run",
+        ["Reports_MultiProjectRun"] = "Multi-Project Run",
         ["Reports_SingleRun"] = "Single Run",
         ["Reports_QueueRunTitle"] = "Queue Run · {0} project(s)",
         ["Reports_OutcomeSucceeded"] = "Run complete",

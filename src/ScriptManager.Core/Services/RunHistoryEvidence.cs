@@ -17,6 +17,11 @@ public enum RunClaimStatus
 /// </summary>
 public static class RunHistoryEvidence
 {
+    // One project can report several accounts or targets. Names and row counts do not identify projects.
+    public static bool HasMultipleProjects(RunHistoryEntry entry) =>
+        entry.Items.Select(item => item.ScriptId?.Trim()).Where(id => !string.IsNullOrEmpty(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any();
+
     public static bool IsClaimed(RunHistoryItem item) => GetClaimStatus(item) == RunClaimStatus.Verified;
 
     // A receipt at the end can count as a launch, but no claim can follow it.

@@ -2,6 +2,7 @@ using ScriptManager.App.ViewModels;
 using ScriptManager.Core.Localization;
 using ScriptManager.Core.Models;
 using ScriptManager.Core.Services;
+using ScriptManager.Core.Services.Notifications;
 
 namespace ScriptManager.Tests;
 
@@ -14,6 +15,45 @@ public sealed class ReportsViewModelTests
         RunCount = 2, Status = RunHistoryItemStatus.Succeeded, Completed = true, ScreenshotMatched = true,
         ClaimReason = "verified", PostClaimFile = "claimed.jpg"
     };
+
+    [Theory]
+    [InlineData("second", true)]
+    [InlineData(" FIRST ", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void MultipleProjectsRequireTwoDistinctKnownIds(string? secondId, bool multiple)
+    {
+        var entry = new RunHistoryEntry
+        {
+            Items =
+            [
+                new() { ScriptId = "first", ScriptName = "Sample", TargetName = "A" },
+                new() { ScriptId = secondId!, ScriptName = "Sample", TargetName = "B" }
+            ]
+        };
+        var before = System.Text.Json.JsonSerializer.Serialize(entry);
+        var vm = new RunHistoryEntryViewModel(entry);
+        var label = Loc.Get(multiple ? "Reports_MultiProjectRun" : "Reports_SingleRun");
+        Assert.Equal(label, vm.RunTypeText);
+        Assert.Equal(label, vm.TitleText);
+        var message = NotificationComposer.Compose(entry, includeReports: false);
+        Assert.Contains(multiple ? label : "Sample", message.Title);
+        Assert.Equal(before, System.Text.Json.JsonSerializer.Serialize(entry));
+    }
+
+    [Fact]
+    public void QueueAndSingleProjectKeepTheirExistingHeadings()
+    {
+        var entry = new RunHistoryEntry { Items = [new() { ScriptId = "a", ScriptName = "Sample" }] };
+        var single = new RunHistoryEntryViewModel(entry);
+        Assert.Equal("Sample", single.TitleText);
+        Assert.Equal(Loc.Get("Reports_SingleRun"), single.RunTypeText);
+        entry.Items.Add(new() { ScriptId = "b", ScriptName = "Other" });
+        entry.IsQueueRun = true;
+        var queue = new RunHistoryEntryViewModel(entry);
+        Assert.Equal(Loc.Get("Reports_QueueRun"), queue.RunTypeText);
+        Assert.Equal(Loc.Format("Reports_QueueRunTitle", 2), queue.TitleText);
+    }
 
     public sealed class AccountProgress : IAsyncLifetime
     {

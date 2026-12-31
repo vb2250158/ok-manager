@@ -17,7 +17,9 @@ public static partial class NotificationComposer
         var outcomeText = OutcomeText(entry.Outcome);
         var subject = entry.IsQueueRun
             ? Loc.Format("Reports_QueueRunTitle", entry.Items.Count)
-            : entry.Items.FirstOrDefault()?.ScriptName ?? Loc.Get("Reports_SingleRun");
+            : RunHistoryEvidence.HasMultipleProjects(entry)
+                ? Loc.Get("Reports_MultiProjectRun")
+                : entry.Items.FirstOrDefault()?.ScriptName ?? Loc.Get("Reports_SingleRun");
         var title = $"{Loc.AppName}: {subject} · {outcomeText}";
         var duration = FormatDuration(entry.EndedAt - entry.StartedAt);
         var period = $"{entry.StartedAt.ToLocalTime():yyyy-MM-dd HH:mm} – {entry.EndedAt.ToLocalTime():HH:mm} ({duration})";
