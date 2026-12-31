@@ -60,6 +60,61 @@ public sealed class OfficialLauncherTests : IDisposable
     }
 
     [Fact]
+    public void SilverRecoveryReloadsTheActiveBindingWithoutChangingEitherCleanupSwitch()
+    {
+        var paths = new AppPaths(_root.FullName);
+        var manifest = new ScriptManifest
+        {
+            Id = "ok-spa", IsOkScript = true, Executable = Local("python.exe"),
+            Source = new() { Type = DownloadSourceType.GitCheckout }
+        }.ForOfficialClient();
+        var helper = Path.Combine(Directory.CreateDirectory(Local("custom/attach-only")).FullName, "ok-spa.py");
+        File.WriteAllText(helper, "");
+        var file = Path.Combine(Directory.CreateDirectory(Local("custom/official-launchers")).FullName, "ok-spa.json");
+        var launcher = Local("cn/Launcher.exe");
+        var ui = Local("cn/1.2.3.4/SilverPalaceLauncherCN.exe");
+        var json = new Dictionary<string, object>
+        {
+            ["launcherPath"] = launcher,
+            ["clientPath"] = Local("game/SilverPalaceClient-Win64-Shipping.exe"),
+            ["uiLauncherPath"] = ui,
+            ["uiLauncherSha256"] = new string('a', 64),
+            ["closeStartedClient"] = true,
+            ["closeOwnedLauncher"] = true,
+            ["timeoutSeconds"] = 210
+        };
+
+        void Check(bool cleanup, bool recover)
+        {
+            var contents = JsonSerializer.Serialize(json);
+            File.WriteAllText(file, contents);
+            var launch = paths.ResolveSessionLaunch(manifest, "-t 1");
+            Assert.Null(launch.Error);
+            Assert.Equal(manifest.Executable, launch.ExecutablePath);
+            Assert.Contains(helper, launch.Arguments);
+            var actual = Assert.IsType<OfficialLauncherProfile>(launch.OfficialLauncher);
+            Assert.Equal(launcher, actual.LauncherPath);
+            Assert.Equal(ui, actual.UiLauncherPath);
+            Assert.Equal(210, actual.TimeoutSeconds);
+            Assert.Equal(cleanup, SilverSession.Enabled(manifest.Id, actual, mainDesktop: true));
+            Assert.Equal(recover, SilverRecovery.Enabled(manifest.Id, actual, mainDesktop: true));
+            Assert.False(SilverRecovery.Enabled(manifest.Id, actual, mainDesktop: false));
+            Assert.Equal(contents, File.ReadAllText(file));
+        }
+
+        Check(cleanup: true, recover: false);
+        json["recoverWaitingSilverLauncher"] = true;
+        Check(cleanup: true, recover: true);
+        json["closeOwnedLauncher"] = false;
+        Check(cleanup: false, recover: true);
+        json["closeOwnedLauncher"] = true;
+        json["closeStartedClient"] = false;
+        Check(cleanup: false, recover: true);
+        json.Remove("recoverWaitingSilverLauncher");
+        Check(cleanup: false, recover: false);
+    }
+
+    [Fact]
     public void WutheringWavesVersionedUiCanOnlyBeObservedBelowTheOfficialRoot()
     {
         var ui = Local("game/3.2.0.2/launcher_main.exe");

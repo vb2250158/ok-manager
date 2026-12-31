@@ -33,6 +33,8 @@ public static partial class OfficialLauncher
         internal volatile nint Launcher;
         internal volatile SilverStage Stage;
         internal Process? Root { get; init; }
+        internal SilverRecovery? Recovery { get; init; }
+        internal Func<long> Clock { get; init; } = () => Environment.TickCount64;
         internal Window? Closing { private get; init; }
         private Window? _waiting;
 
@@ -87,7 +89,8 @@ public static partial class OfficialLauncher
 
     internal static bool SilverBusy(string name, bool progress) => progress || name is
         "更新" or "立即更新" or "开始更新" or "更新游戏" or "预下载" or "下载" or "暂停下载" or "继续下载" or
-        "恢复下载" or "正在下载" or "正在更新" or "暂停更新" or "继续更新" or "等待下载" or "检查更新中";
+        "恢复下载" or "正在下载" or "正在更新" or "暂停更新" or "继续更新" or "等待下载" or "检查更新中" or
+        "下载中" or "更新中" or "等待更新" or "正在校验" or "正在安装" or "正在解压" or "正在检查资源完整性";
 
     // Release only the launcher's own session. A reused window has no root handle here.
     internal sealed record SilverSession(OfficialLauncherProfile Profile, Window Host)
@@ -135,14 +138,15 @@ public static partial class OfficialLauncher
         internal static bool ConflictingProcess(string image, bool child) =>
             child && !image.Equals("SilverPalaceMonitorCN.exe", StringComparison.OrdinalIgnoreCase) ||
             image.Equals("SilverPalaceLauncherCN.exe", StringComparison.OrdinalIgnoreCase) ||
+            image.Equals("SilverPalaceClient.exe", StringComparison.OrdinalIgnoreCase) ||
             image.Equals("Wuthering Waves.exe", StringComparison.OrdinalIgnoreCase) ||
             Games.Values.Any(game => image.Equals(game.Client, StringComparison.OrdinalIgnoreCase));
 
-        private bool OtherActivity()
+        internal bool OtherActivity(bool exited = false)
         {
             using var self = Process.GetCurrentProcess();
             var parents = ProcessAncestry.SnapshotParentIds();
-            if (!parents.ContainsKey(Host.Pid)) return true;
+            if (parents.ContainsKey(Host.Pid) == exited) return true;
             var processes = Process.GetProcesses();
             try
             {

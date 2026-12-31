@@ -19,9 +19,11 @@ public static partial class OfficialLauncher
         internal KuroAnchor? Kuro { get; init; }
         internal bool BlankHoyoShell { get; init; }
         internal HoyoControl? Control { get; init; }
+        internal System.Windows.Rect? ApBounds { get; init; }
         internal bool ClientRunning { get; init; }
         internal Func<bool>? TryOpenEndfield { get; init; }
         internal SilverStage SilverWait { get; init; } = SilverStage.Button;
+        internal SilverWaitFrame? WaitingFrame { get; init; }
     }
 
     /// <summary>Runs on the same Windows session as the helper. Only the helper receives the verified window.</summary>
@@ -54,9 +56,11 @@ public static partial class OfficialLauncher
         // A busy thread pool can deliver CancelAfter late. Check the same deadline before physical input.
         var kuro = CanRecoverKuroUpdate(id, profile) ? new KuroUpdate() : null;
         if (id is "zzz-od" or "m7a") hoyo ??= new HoyoProgress();
+        var ap = id.Equals("ok-ap", StringComparison.OrdinalIgnoreCase) ? new ApProgress() : null;
         long? deadline = kuro != null || profile.WeGameVisual != null || profile.EndfieldPage != null ||
-            hoyo != null ||
-            (id == "ok-nte" && profile.UiLauncherSha256 != null)
+            hoyo != null || ap != null ||
+            (id == "ok-nte" && profile.UiLauncherSha256 != null) ||
+            (id == "ok-spa" && profile.RecoverWaitingSilverLauncher)
             ? Environment.TickCount64 + profile.TimeoutSeconds * 1000L : null;
         if (hoyo != null) hoyo.Deadline = deadline;
         timeout.CancelAfter(TimeSpan.FromSeconds(profile.TimeoutSeconds));
@@ -68,10 +72,13 @@ public static partial class OfficialLauncher
         var nte = RequiresNtePair(profile) ? new NteProgress() : null;
         var nteGeneration = mainDesktop && nte != null ? DesktopInputs.SoleRun() : null;
         var isSilver = id.Equals("ok-spa", StringComparison.OrdinalIgnoreCase);
-        using var silverRoot = SilverSession.Enabled(id, profile, mainDesktop) ? new Process() : null;
+        var releaseSilver = SilverSession.Enabled(id, profile, mainDesktop);
+        var recoverSilver = SilverRecovery.Enabled(id, profile, mainDesktop);
+        using var silverRoot = releaseSilver || recoverSilver ? new Process() : null;
         var silver = isSilver ? new SilverProgress
         {
             Root = silverRoot,
+            Recovery = recoverSilver ? SilverRecovery.Create(profile, silverRoot!, deadline, waitToken, report) : null,
             Closing = Volatile.Read(ref _silverExit)?.ForRun(profile, Environment.TickCount64)
         } : null;
         var endfield = profile.EndfieldPage == null ? null : new EndfieldRecovery(message =>
@@ -105,6 +112,8 @@ public static partial class OfficialLauncher
             }
             Observation Observe()
             {
+                if (ap != null) return ap.Observe(() => InspectWithToken(profile, waitToken, deadline),
+                    () => ap.Poll(profile), waitToken, deadline);
                 if (hoyo != null && (startedHere || hoyo.Seen))
                 {
                     var client = FindBoundClient(profile, out var running);
@@ -175,7 +184,7 @@ public static partial class OfficialLauncher
             if (recheck && verified) handoff!.StartedAp = window;
             if (!profile.CloseStartedClient) return null;
             return new CloseRequest(window, verified, profile.WeGameVisual != null,
-                verified ? SilverSession.Capture(silverRoot, profile, origin!.Host) : null);
+                verified && releaseSilver ? SilverSession.Capture(silverRoot, profile, origin!.Host) : null);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -190,7 +199,8 @@ public static partial class OfficialLauncher
                 throw new TimeoutException(Localization.Loc.Format("WG_TimeoutFmt", Volatile.Read(ref reason)));
             if (profile.EndfieldPage != null)
                 throw new TimeoutException(Localization.Loc.Format("EF_TimeoutFmt", Volatile.Read(ref reason)));
-            throw new TimeoutException($"{Volatile.Read(ref reason)}超时，已跳过该项。");
+            var fallback = $"{Volatile.Read(ref reason)}超时，已跳过该项。";
+            throw new TimeoutException(ap?.Timeout(fallback, Localization.Loc.CurrentLanguage) ?? fallback);
         }
     }
 
@@ -225,6 +235,10 @@ public static partial class OfficialLauncher
                 current = new(Step.Wait, Reason: "等待官方启动器完成自更新") { SilverWait = SilverStage.Update };
             }
             token.ThrowIfCancellationRequested();
+            if (silver != null && sent.Contains(Step.Update) && current.Step == Step.Launch)
+                current = new(Step.Wait) { SilverWait = SilverStage.Update };
+            if (silver?.Recovery is { } recovery)
+                current = recovery.Observe(current, silver.Clock());
             // The updater can briefly hide its window while the original launcher still exists.
             if (nte?.UpdateSent == true && current.Step == Step.Launch)
                 current = new(Step.Wait, Reason: Localization.Loc.Get("NTE_UpdateSent"));
@@ -334,6 +348,7 @@ public static partial class OfficialLauncher
             try
             {
                 var state = InspectControls(profile, launcher);
+                if (silver != null && state.Step == Step.Update) state = state with { LauncherOwner = launcher };
                 if (state.BlankHoyoShell && profile.HoyoVisual is { } hyp)
                     return InspectHoyoVisual(profile, launcher, hyp, token, deadline);
                 if (profile.HoyoVisual != null) return PreserveHoyoSelection(profile, launcher, state);
@@ -388,7 +403,8 @@ public static partial class OfficialLauncher
         };
     }
 
-    private static Window? FindWindow(string expectedPath, string? title, out bool running)
+    private static Window? FindWindow(string expectedPath, string? title, out bool running,
+        Action<Window>? seen = null)
     {
         using var self = Process.GetCurrentProcess();
         running = false;
@@ -406,6 +422,7 @@ public static partial class OfficialLauncher
                         continue;
                     running = true;
                     var hwnd = process.MainWindowHandle;
+                    seen?.Invoke(new(process.Id, hwnd, process.StartTime.ToFileTimeUtc(), fullPath));
                     if (hwnd == 0 || !IsWindowVisible(hwnd) || GetWindowThreadProcessId(hwnd, out var pid) == 0 || pid != process.Id ||
                         (!string.IsNullOrWhiteSpace(title) && !process.MainWindowTitle.Contains(title, StringComparison.OrdinalIgnoreCase)))
                         continue;
@@ -477,6 +494,7 @@ public static partial class OfficialLauncher
             root.Current.IsOffscreen || !root.Current.IsEnabled)
             return new(Step.Wait);
         AutomationElement? kuroStart = null;
+        AutomationElement? apStart = null;
         var activePage = profile.SelectedGame == null;
         AutomationElement? hoyoAction = null;
         var otherPage = false;
@@ -489,6 +507,7 @@ public static partial class OfficialLauncher
         SilverButton? silverButton = null;
         var silverUpdateVisible = false;
         var silverWaiting = false;
+        SilverWaitFrame? waitingFrame = null;
         var nte = RequiresNtePair(profile) ? new List<AutomationElement>() : null;
         List<System.Windows.Rect>? nteExtras = null;
         var nteConflict = false;
@@ -520,7 +539,8 @@ public static partial class OfficialLauncher
                 }
             }
             if (offscreen) continue;
-            if (releaseOnly && SilverBusy(name, control.ControlType == ControlType.ProgressBar))
+            if (silver && SilverBusy(name, control.ControlType == ControlType.ProgressBar) &&
+                (releaseOnly || name != profile.UpdateButton || control.ControlType == ControlType.ProgressBar))
                 return new(Step.Wait) { SilverWait = SilverStage.Update };
             if (control.IsPassword || name is "扫码登录" or "手机号登录" or "短信验证码" or "密码登录" or
                 "输入验证码" or "立即登录" or "重新登录")
@@ -551,9 +571,16 @@ public static partial class OfficialLauncher
                 }
             }
             if (silver && name == profile.UpdateButton) silverUpdateVisible = true;
-            if (silver && name is "等待中" or "等待" && control.ProcessId == window.Pid && control.IsEnabled &&
-                control.ClassName == "qctrl_components::QctrlLabel" && root.Current.ClassName == "SilverPlaceLauncher")
+            if (silver && name is "等待中" or "等待")
+            {
+                var bounds = control.BoundingRectangle;
+                waitingFrame = !silverWaiting && name == "等待中" && control.ProcessId == window.Pid &&
+                    control.IsEnabled && control.ControlType == ControlType.Text &&
+                    control.ClassName == "qctrl_components::QctrlLabel" && root.Current.ClassName == "SilverPlaceLauncher" &&
+                    root.Current.FrameworkId == "Qt" && bounds.Width > 0 && bounds.Height > 0
+                    ? new(window, bounds, controls.Count) : null;
                 silverWaiting = true;
+            }
             // A WebView modal leaves the covered main action enabled. Never invoke it through the dialog.
             if (kuro != null && (name == "提示" || name.Contains("检查到游戏版本存在更新") ||
                 (name == "更新" && control.ControlType == ControlType.Button &&
@@ -592,13 +619,18 @@ public static partial class OfficialLauncher
             }
             if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern)) continue;
             if (kuro != null && name == profile.StartButton) kuroStart = target;
+            if (name == profile.StartButton &&
+                Path.GetFileName(profile.ClientPath).Equals("AzurPromilia.exe", StringComparison.OrdinalIgnoreCase))
+                apStart = target;
             if (name == profile.StartButton) hoyo?.Add(target);
             if (profile.SelectedGame != null) hoyoAction = target;
             (name == profile.UpdateButton ? updates : starts).Add(((InvokePattern)pattern).Invoke);
         }
         if (kuro != null && !login && !kuro.Ready(GameGpuPreferenceService.QueryImagePath))
             return new(Step.Select, Reason: "等待库洛启动器选中鸣潮");
-        if (silverWaiting && !login && !silverUpdateVisible) return SilverWaiting(window);
+        if (silverWaiting && !login)
+            return silverUpdateVisible ? new(Step.Wait) { SilverWait = SilverStage.Update }
+                : SilverWaiting(window) with { WaitingFrame = silverButton == null ? waitingFrame : null };
         if (silverButton != null && !login)
             return silverUpdateVisible
                 ? new(Step.Wait, Reason: "等待白银之城启动器完成更新") { SilverWait = SilverStage.Update }
@@ -629,7 +661,8 @@ public static partial class OfficialLauncher
         return choice.Step == Step.Start ? choice with
         {
             LauncherOwner = window,
-            Kuro = kuroStart == null ? null : CaptureKuro(profile, window, kuroStart)
+            Kuro = kuroStart == null ? null : CaptureKuro(profile, window, kuroStart),
+            ApBounds = apStart == null ? null : ReadApBounds(apStart)
         } : choice;
     }
 

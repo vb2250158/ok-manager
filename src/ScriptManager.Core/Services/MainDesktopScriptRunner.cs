@@ -203,22 +203,38 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
             using var watchCts = CancellationTokenSource.CreateLinkedTokenSource(active.Cts.Token);
             var drained = false;
             var releaseJob = active.Job;
+            string? incident = null;
             if (active.Job is { } watchedJob)
                 _ = gameTracker.Watch(watchedJob, watchCts.Token);
 
             try
             {
                 active.Cts.Token.ThrowIfCancellationRequested();
-                await process.WaitForProcessExitOnlyAsync(active.Cts.Token).ConfigureAwait(false);
+                async Task ObserveCrashAsync(Task pending)
+                {
+                    if (close?.Nte?.CrashRecovery(nteClaim) is not { } crash ||
+                        await crash.ObserveAsync(pending, active.Cts.Token).ConfigureAwait(false) is not { } detail) return;
+                    detail = crash.Describe(detail);
+                    _logs.LogWarning(manifest.Id, detail, "运行器");
+                    if (!crash.Attempted) return;
+                    incident = detail;
+                    nteClaim = null; // Recovery never authorizes closing the game or crediting the run.
+                }
+
+                var exited = process.WaitForProcessExitOnlyAsync(active.Cts.Token);
+                if (nteClaim != null) await ObserveCrashAsync(exited).ConfigureAwait(false);
+                await exited.ConfigureAwait(false);
 
                 if (active.Job is { ActiveProcessCount: > 0 } job)
                 {
                     _logs.LogInfo(manifest.Id, $"启动器已退出（退出码 {process.ExitCode}），等待其子进程结束...", "运行器");
-                    var leftRunning = await job.WaitForScriptProcessesExitAsync(
+                    var descendants = job.WaitForScriptProcessesExitAsync(
                         gameTracker,
                         waiting => _logs.LogInfo(manifest.Id, $"仍在等待脚本进程退出：{ProcessJobExtensions.DescribeProcesses(waiting)}", "运行器"),
                         active.Cts.Token,
-                        m9aProcessId: manifest.AppAdapter == ScriptAppAdapter.M9a ? process.Id : null).ConfigureAwait(false);
+                        m9aProcessId: manifest.AppAdapter == ScriptAppAdapter.M9a ? process.Id : null);
+                    if (nteClaim != null) await ObserveCrashAsync(descendants).ConfigureAwait(false);
+                    var leftRunning = await descendants.ConfigureAwait(false);
                     if (leftRunning.Count > 0)
                     {
                         releaseJob = null;
@@ -261,7 +277,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                 recorder = null;
             }
             else nteClaim = null;
-            return new ScriptRunResult(manifest.Id, exitCode, WasCancelled: false)
+            return new ScriptRunResult(manifest.Id, exitCode, WasCancelled: false, ErrorMessage: incident)
             {
                 AssistantStartedAt = started,
                 ClientIdle = close?.Idle == true,

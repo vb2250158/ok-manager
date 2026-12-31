@@ -38,6 +38,9 @@ public static partial class OfficialLauncher
         private const string Returned = "OK_MANAGER_WORKER_RETURNED ok-nte";
         private bool _returned, _invalid;
         private ReleaseProof? _final;
+        private NteCrashDialog? _crash;
+        internal NteCrashDialog? CrashRecovery(NteClaim? claim) =>
+            CanRelease && claim != null ? _crash ??= new(origin, client, generation) : null;
 
         internal static void Clear(ProcessStartInfo helper)
         {

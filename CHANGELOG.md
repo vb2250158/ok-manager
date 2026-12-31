@@ -20,6 +20,9 @@ tagged version into the GitHub release notes, and OK-Manager shows it as the upd
 - Main-desktop reports for games using an official launcher show available Windows commit headroom at startup, the lowest sample and the final sample. A low reading is advisory and does not stop the run.
 - When a project already added to the manager has a missing or duplicate card, `--run-projects` reports that step as a failure and continues in order. The failed step does not count as a launch. Unknown or removed projects still invalidate the request.
 - Reports and completion notifications now identify a manual run with multiple distinct projects. Multiple accounts or targets for the same project keep the single-project label.
+- Silver Palace can now reopen an older official launcher stuck on “Waiting” after confirming that the original process has exited. This option is off by default.
+- Azur Promilia reports how far startup progressed before a timeout. After a start request or a client sighting, the manager watches the game without sending another request.
+- With both NTE cleanup options enabled, the manager can dismiss the verified CrashCapture startup error once during a managed daily run. The failed run stays unverified.
 
 ## v0.1.68 (2026-12-31)
 
