@@ -713,7 +713,9 @@ internal static partial class Translations
         ["Main_QueueStopped"] = "队列已停止。",
         ["Main_QueueFilteredTarget"] = "按本次命令行条件跳过 {0}。",
         ["Main_ProjectList"] = "本次指定 {0} 个项目",
-        ["Main_ProjectListMissing"] = "未找到唯一的项目「{0}」，本次未启动。",
+        ["Main_ProjectListMissing"] = "项目「{0}」未添加或已移除，本次未启动。",
+        ["Main_ProjectCardMissing"] = "「{0}」未启动，未加载项目卡片。请检查项目清单。",
+        ["Main_ProjectCardDuplicate"] = "「{0}」未启动，同一 ID 有多张卡片。请检查重复项。",
         ["Main_ProjectListInvalid"] = "「{0}」未运行，请核对主桌面、每日任务、安装目录和唯一启用的账号。",
         ["Main_QueueFilteredCount"] = "本次按条件跳过 {0} 个目标。",
         ["Reports_Incomplete"] = "未结束",

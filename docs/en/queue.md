@@ -40,7 +40,9 @@ Verify that both the installed program and any running instance support the comm
 .\ScriptManager.App.exe --run-projects "okww,ok-nte" --skip-if-done
 ```
 
-Projects run one at a time in the order given, including cards outside the queue. Each needs a saved task, an official launcher, the main desktop as its sole target and a matching local daily task with one enabled account. An empty task string selects the configured default workflow. March 7th requires the current account. Empty lists and unknown or duplicate IDs are rejected. Busy managers and missing or ambiguous cards prevent dispatch. A binding or project failure is recorded and the next step continues. Stop Queue cancels the remaining steps.
+Projects run one at a time in the order given, including cards outside the queue. Each needs a saved task, an official launcher, the main desktop as its sole target and a matching local daily task with one enabled account. An empty task string selects the configured default workflow. March 7th requires the current account. An empty list, an unknown or repeated ID, or a project that was never added or has been removed invalidates the entire request. A busy manager or unavailable history required by a filter also prevents dispatch.
+
+For an added project with no loaded card or multiple cards for its ID, the manager records the failure at that step without counting an attempt, then continues. Correct the manifest or duplicate and retry that ID alone. A binding or project failure also affects only its own step. Stop Queue cancels the remaining steps.
 
 Manual reports and attempt counts are retained. Membership, card order, plans and queue progress stay unchanged. No post-queue power action or automatic exit applies. Independent schedules remain in effect. The filters above work the same way. Omit projects already claimed manually if their evidence is outside the manager. Check the original logs and reports when delivery is uncertain. An acknowledgement alone cannot establish execution or a reward.
 

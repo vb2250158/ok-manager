@@ -102,12 +102,98 @@ public sealed class ProjectQueueSelectionTests : IDisposable
     }
 
     [Fact]
-    public void MissingOrAmbiguousCardFailsBeforeAnyStep()
+    public void NeverAddedOrExplicitlyRemovedProjectStillRejectsEntireRequest()
     {
         var card = Card("okww");
-        Assert.Throws<InvalidOperationException>(() => Select("okww,ok-ap", card));
-        Assert.Throws<InvalidOperationException>(() => Select("okww", card, card));
-        Assert.Throws<InvalidOperationException>(() => Select("okww"));
+        Assert.Contains("ok-ap", Assert.Throws<InvalidOperationException>(() => Select("okww,ok-ap", card)).Message);
+        var removed = Card("ok-ap");
+        _state.RemoveCatalogProject(removed.Id);
+        Assert.Contains(removed.Id, Assert.Throws<InvalidOperationException>(() => Select("okww,ok-ap", card, removed)).Message);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(3, true)]
+    [InlineData(7, false)]
+    public async Task UnavailableAddedCardFailsAtItsStepWithoutDispatchingOrBorrowingAnotherCard(int index, bool ambiguous)
+    {
+        string[] ids = ["okww", "ok-nte", "zzz-od", "ok-spa", "ok-ap", "m7a", "ok-end-field", "custom-ok-nikke-cn"];
+        var cards = ids.Select(id => Card(id, id == "m7a" ? "routine" : "")).ToList();
+        var bad = cards[index];
+        if (ambiguous) cards.Add(bad);
+        else cards.RemoveAt(index);
+        var before = JsonSerializer.Serialize(_state);
+        var selection = Select(string.Join(",", ids), cards.ToArray());
+        Assert.False(ProjectQueueSelection.TracksQueueProgress(false, selection));
+        var projects = selection.Cards.ToDictionary(card => card.Id, StringComparer.OrdinalIgnoreCase);
+        Assert.False(projects.ContainsKey(bad.Id));
+        var order = new List<string>();
+        var started = new List<string>();
+        var failed = new List<string>();
+        await new PlanDispatcher(projectFailed: (p, ex) =>
+        {
+            Assert.IsType<InvalidOperationException>(ex);
+            Assert.Contains(bad.Id, ex.Message);
+            Assert.DoesNotContain(_root.FullName, ex.Message);
+            order.Add(p.Id);
+            failed.Add(p.Id);
+        }).RunAsync([selection.Flow], p => projects[p.Id].SelectedEmulatorInstanceKeys, p =>
+        {
+            selection.Validate(projects[p.Id]);
+            order.Add(p.Id);
+            started.Add(p.Id);
+            return Task.CompletedTask;
+        }, CancellationToken.None, p => projects[p.Id].SelectedSessionMode,
+        p => { selection.RequireCard(p.Id); return null; });
+        Assert.Equal(ids, order);
+        Assert.Equal(ids.Where(id => id != bad.Id), started);
+        Assert.Equal([bad.Id], failed);
+        Assert.Equal(before, JsonSerializer.Serialize(_state));
+    }
+
+    [Fact]
+    public async Task UnrelatedConflictDoesNotBlockSelectionAndStopAfterFailureStopsLaterSteps()
+    {
+        var first = Card("okww");
+        var other = Card("ok-spa");
+        var last = Card("ok-nte");
+        _state.AddedProjectIds.Add("ok-ap");
+        var selection = Select("okww,ok-ap,ok-nte", first, last, other, other);
+        Assert.Equal(2, selection.Cards.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase).Count);
+        using var stop = new CancellationTokenSource();
+        var output = new List<string>();
+        await new PlanDispatcher(projectFailed: (p, _) => { output.Add("failed-" + p.Id); stop.Cancel(); })
+            .RunAsync([selection.Flow], _ => [], p =>
+            {
+                output.Add(p.Id);
+                return Task.CompletedTask;
+            }, stop.Token, checkout: p => { selection.RequireCard(p.Id); return null; });
+        Assert.Equal(["okww", "failed-ok-ap"], output);
+    }
+
+    [Fact]
+    public void ACardLoadedLateCannotReplaceAnUnavailableStepOrResolveAnAmbiguousOne()
+    {
+        var card = Card("ok-ap");
+        var cards = new List<ScriptItemViewModel>();
+        Assert.True(QueueRunOptions.TryParse(["--run-projects", card.Id], out var request));
+        var missing = new ProjectQueueSelection(request!, cards, _state, _paths);
+        cards.Add(card);
+        cards.Add(card);
+        var multiple = new ProjectQueueSelection(request!, cards, _state, _paths);
+        cards.RemoveAt(0);
+        var first = Assert.Throws<InvalidOperationException>(() => missing.RequireCard(card.Id));
+        var second = Assert.Throws<InvalidOperationException>(() => multiple.RequireCard(card.Id));
+        Assert.NotEqual(first.Message, second.Message);
+        Assert.Throws<InvalidOperationException>(() => missing.Validate(card));
+        Assert.Throws<InvalidOperationException>(() => multiple.Validate(card));
+        var current = new ProjectQueueSelection(request!, cards, _state, _paths);
+        current.Validate(card);
+        cards.Add(card);
+        Assert.Throws<InvalidOperationException>(() => current.Validate(card));
+        cards.RemoveAt(0);
+        _state.AddedProjectIds.Clear();
+        Assert.Throws<InvalidOperationException>(() => current.Validate(card));
     }
 
     [Theory]

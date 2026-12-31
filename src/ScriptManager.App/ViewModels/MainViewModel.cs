@@ -1238,8 +1238,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         }
         var single = only is not null;
         var trackQueue = ProjectQueueSelection.TracksQueueProgress(single, selection);
-        var scheduledIds = flows?.SelectMany(flow => flow.Projects).Select(p => p.Id)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var scheduledIds = (selection?.Cards.Select(s => s.Id) ?? flows?.SelectMany(flow => flow.Projects).Select(p => p.Id))
+            ?.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var parallel = single || flows is not null ? QueueEnvironment.None : AppState.Scheduling.ActiveParallelEnvironments;
         if (single && (!only!.CanStart || !only.HasValidTask || !only.HasRunTarget)) return;
         PowerCountdownVm.CancelIfActive();
@@ -1259,7 +1259,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         else
         {
             var rawQueued = ScriptsVm.Scripts.Where(item => scheduledIds?.Contains(item.Id) ?? item.IsInQueue).ToList();
-            if (rawQueued.Count == 0) return;
+            if (rawQueued.Count == 0 && selection is null) return;
             initialQueued = flows is null ? GetRemainingQueuedScripts(visited, usedChildSession: false) : rawQueued;
             if (parallel == QueueEnvironment.None && !initialQueued.SequenceEqual(rawQueued))
             {
@@ -1305,7 +1305,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         var generation = ++_queueGeneration;
         StatusBarText = single
             ? Loc.Get("Scripts_QueueBadgeRunning")
-            : Loc.Format("Main_QueueRunningCount", initialQueued.Count);
+            : Loc.Format("Main_QueueRunningCount", selection?.Flow.Steps.Count ?? initialQueued.Count);
         _queueCts = new CancellationTokenSource();
         var ct = _queueCts.Token;
         var failed = false;
@@ -1384,7 +1384,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             var repaired = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (flows is null) await RunPreQueueAutoUpdatesAsync(initialQueued, blockedUpdates, repaired, ct);
             if (!single)
-                QueueVm.QueueStatusText = Loc.Format("Main_QueueRunningCount", initialQueued.Count);
+                QueueVm.QueueStatusText = Loc.Format("Main_QueueRunningCount", selection?.Flow.Steps.Count ?? initialQueued.Count);
 
             IReadOnlyList<ScriptItemViewModel> PendingInCardOrder() =>
                 ScriptsVm.Scripts.Where(s => (scheduledIds?.Contains(s.Id) ?? s.IsInQueue) && !visited.Contains(s.Id)).ToList();
@@ -1842,7 +1842,9 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             void ProjectFailed(PlannedProject project, Exception error)
             {
                 failed = true;
-                var item = ScriptsVm.Scripts.FirstOrDefault(s => s.Id.Equals(project.Id, StringComparison.OrdinalIgnoreCase));
+                if (selection is not null) visited.Add(project.Id);
+                var item = (selection?.Cards ?? ScriptsVm.Scripts)
+                    .FirstOrDefault(s => s.Id.Equals(project.Id, StringComparison.OrdinalIgnoreCase));
                 if (item is not null)
                 {
                     SetQueueStatus(item, QueueItemStatus.Failed);
@@ -1878,7 +1880,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     if (batchSlot is { } acceptedSlot) scheduledLog?.Accepted(acceptedSlot);
                     try
                     {
-                        var projects = ScriptsVm.Scripts.ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
+                        var projects = (selection?.Cards ?? ScriptsVm.Scripts)
+                            .ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
                         // A project removed after the slot was selected must only fail its own dispatch.
                         var items = batch.SelectMany(flow => flow.Projects).Where(p => projects.ContainsKey(p.Id))
                             .Select(p => projects[p.Id]).Distinct().ToList();
@@ -1917,7 +1920,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                                 visited.Add(item.Id);
                                 try { await RunProjectAsync(item, p.Option, devices[p.Id], desktops[p.Id], batchSlot); }
                                 finally { ShowParallelProgress(); }
-                            }, ct, p => desktops[p.Id], p => projects[p.Id] is { UsesGit: true } script
+                            }, ct, p => desktops[p.Id], p => (selection?.RequireCard(p.Id) ?? projects[p.Id]) is { UsesGit: true } script
                                 ? new GitQueueAccess(script.Manifest.InstallDirectory, script.AutoUpdateBeforeQueue)
                                 : null);
                     }

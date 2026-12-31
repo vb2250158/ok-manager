@@ -713,7 +713,9 @@ internal static partial class Translations
         ["Main_QueueStopped"] = "Queue stopped.",
         ["Main_QueueFilteredTarget"] = "Skipped {0} by command-line filter.",
         ["Main_ProjectList"] = "Selected projects ({0})",
-        ["Main_ProjectListMissing"] = "No unique project matches “{0}”. Nothing started.",
+        ["Main_ProjectListMissing"] = "Project “{0}” was never added or has been removed. Nothing started.",
+        ["Main_ProjectCardMissing"] = "“{0}” did not start. Its card did not load. Check the project manifest.",
+        ["Main_ProjectCardDuplicate"] = "“{0}” did not start. Check for multiple cards with this ID.",
         ["Main_ProjectListInvalid"] = "“{0}” did not run. Check the main desktop, daily task, install directory and single enabled account.",
         ["Main_QueueFilteredCount"] = "Targets skipped by command-line filter: {0}.",
         ["Reports_Incomplete"] = "Incomplete",

@@ -10,6 +10,7 @@ public sealed class ProjectQueueSelection
 {
     private sealed record Selection(ScriptItemViewModel Card, string Task, string Directory, string? Account);
     private readonly Dictionary<string, Selection> _selected = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _unavailable = new(StringComparer.OrdinalIgnoreCase);
     private readonly IEnumerable<ScriptItemViewModel> _cards;
     private readonly AppPaths _paths;
     private readonly AppState _state;
@@ -18,6 +19,13 @@ public sealed class ProjectQueueSelection
         !single && selection is null;
 
     public PlanFlow Flow { get; }
+    public IEnumerable<ScriptItemViewModel> Cards => _selected.Values.Select(s => s.Card);
+
+    // Called inside the dispatcher's per-project failure boundary, before reserving a checkout.
+    public ScriptItemViewModel RequireCard(string id) =>
+        _unavailable.TryGetValue(id, out var reason)
+            ? throw new InvalidOperationException(reason)
+            : _selected[id].Card;
 
     public ProjectQueueSelection(QueueRunOptions request, IEnumerable<ScriptItemViewModel> cards,
         AppState state, AppPaths paths)
@@ -30,8 +38,17 @@ public sealed class ProjectQueueSelection
         var steps = new List<IReadOnlyList<PlannedProject>>();
         foreach (var id in ids)
         {
-            if (lookup[id].Count() != 1)
+            // A removed project invalidates the request. Missing manifests can leave an added
+            // project without a card. Keep its step for reporting, never substitute a later card.
+            if (!state.AddedProjectIds.Contains(id, StringComparer.OrdinalIgnoreCase))
                 throw new InvalidOperationException(Loc.Format("Main_ProjectListMissing", id));
+            if (lookup[id].Count() != 1)
+            {
+                var key = lookup.Contains(id) ? "Main_ProjectCardDuplicate" : "Main_ProjectCardMissing";
+                _unavailable.Add(id, Loc.Format(key, id));
+                steps.Add([new(id, null)]);
+                continue;
+            }
             var card = lookup[id].Single();
             var task = card.RunTaskStateValue;
             _selected.Add(id, new(card, task, card.InstallDirectory, AccountFor(card)));
@@ -54,7 +71,8 @@ public sealed class ProjectQueueSelection
     public void Validate(ScriptItemViewModel card)
     {
         if (!_selected.TryGetValue(card.Id, out var selected) || !ReferenceEquals(card, selected.Card) ||
-            !_cards.Contains(card) ||
+            !_state.AddedProjectIds.Contains(card.Id, StringComparer.OrdinalIgnoreCase) ||
+            !_cards.Contains(card) || _cards.Count(s => s.Id.Equals(card.Id, StringComparison.OrdinalIgnoreCase)) != 1 ||
             selected.Account is null || card.RunTaskStateValue != selected.Task ||
             card.InstallDirectory != selected.Directory || AccountFor(card) != selected.Account)
             throw new InvalidOperationException(Loc.Format("Main_ProjectListInvalid", card.Name));
