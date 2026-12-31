@@ -16,6 +16,38 @@ public sealed record ScheduledBatch(DateTime Slot, IReadOnlyList<ScheduleGroup> 
     /// <summary>The planned time of each plan, where it can differ from <see cref="Slot"/>.</summary>
     public IReadOnlyDictionary<ScheduleGroup, DateTime>? Slots { get; init; }
 
+    // Keep the original slots live for the next poll or normal catch-up. An explicit
+    // stop or an occupied manual queue must consume the full batch as before.
+    public ScheduledBatch? WithoutHistory(DateTime now, ScheduledAvailability availability)
+    {
+        if (availability == ScheduledAvailability.Busy || UsesQueue || !Groups.Any(g => g.SkipCompleted))
+            return this;
+        var ready = Groups.Where(g => !g.SkipCompleted).ToList();
+
+        // BuildFlows deduplicates equal timeline tasks in a slot, even after a failed
+        // attempt. Splitting overlapping plans would lose that guarantee on recovery.
+        IEnumerable<(DateTime, PlannedProject)> Keys(ScheduleGroup group)
+        {
+            if (group.Mode != PlanMode.Timeline) yield break;
+            var slot = SlotOf(group);
+            foreach (var step in TimelineSteps(group, slot))
+            foreach (var (id, option) in step.Projects)
+                yield return (slot, new(id, option));
+        }
+        var held = Groups.Where(g => g.SkipCompleted).SelectMany(Keys).ToHashSet();
+        while (ready.FirstOrDefault(g => Keys(g).Any(held.Contains)) is { } overlap)
+        {
+            ready.Remove(overlap);
+            held.UnionWith(Keys(overlap));
+        }
+        if (ready.Count == 0) return null;
+        return new(ready.Max(SlotOf), ready)
+        {
+            Slots = ready.ToDictionary(g => g, SlotOf),
+            IsCatchUp = ready.Any(g => SlotOf(g).AddMinutes(1) <= now)
+        };
+    }
+
     public ScheduledAvailability Availability(DateTime now, bool queueBusy, IEnumerable<ScriptRunState> scripts)
     {
         if (queueBusy) return ScheduledAvailability.Busy;
@@ -95,6 +127,9 @@ public sealed record ScheduledBatch(DateTime Slot, IReadOnlyList<ScheduleGroup> 
         return (id, slot) => done[today].Contains(id) || done[Day(new DateTimeOffset(slot))].Contains(id);
     }
 
+    private static IEnumerable<PlanTasks> TimelineSteps(ScheduleGroup plan, DateTime slot) =>
+        plan.ActiveTimes().Where(t => IsDue(t, slot)).Select(t => t.Tasks);
+
     public IReadOnlyList<PlanFlow> BuildFlows(Func<string, bool> completedToday, Func<string, bool> available) =>
         BuildFlows((id, _) => completedToday(id), available);
 
@@ -112,8 +147,7 @@ public sealed record ScheduledBatch(DateTime Slot, IReadOnlyList<ScheduleGroup> 
             IEnumerable<PlanTasks> steps = plan.Mode switch
             {
                 PlanMode.Sequence => plan.Steps,
-                PlanMode.Timeline => plan.ActiveTimes().Where(t => IsDue(t, slot))
-                    .Select(t => t.Tasks),
+                PlanMode.Timeline => TimelineSteps(plan, slot),
                 _ => plan.ProjectIds.Select(id => new PlanTasks { Projects = { [id] = null } })
             };
             var simultaneous = new List<PlannedProject>();

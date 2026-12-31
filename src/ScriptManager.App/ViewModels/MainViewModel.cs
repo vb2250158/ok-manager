@@ -527,7 +527,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         {
             var snapshotAt = DateTimeOffset.Now;
             var history = await Task.Run(_runHistoryStore.ReadCleanupHistory);
-            DailyResetSchedule.PreserveQueueProgress(history, snapshotAt, AppState, ProjectResetHour);
+            DailyResetSchedule.PreserveQueueProgress(_runHistoryStore.ForDispatch(history, snapshotAt),
+                snapshotAt, AppState, ProjectResetHour);
             await StateStore.SaveAsync(AppState);
         };
         ReportsVm.HistoryUpdated += entries =>
@@ -1163,8 +1164,19 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         {
             await InitializeAsync(); // A second instance can connect before the first window opens.
             await _historyReady;
+            bool Busy() => options.ProjectIds is null ? !QueueVm.CanStartQueue : ProjectSelectionBusy;
             if (_disposed) return;
-            if (options.ProjectIds is null ? !QueueVm.CanStartQueue : ProjectSelectionBusy)
+            // A running window can have a stale display. Check current durable history
+            // before any filtered run, then check occupancy again after the read.
+            if (options.Filtered && !Busy() && !await ReportsVm.RefreshSnapshotAsync())
+            {
+                if (_disposed) return;
+                StatusBarText = Loc.Get("Reports_ProgressUnavailable");
+                _logHub.LogWarning("system", StatusBarText, "队列");
+                return;
+            }
+            if (_disposed) return;
+            if (Busy())
             {
                 _logHub.LogInfo("system", "队列为空或已有任务运行，未重复启动。", "队列");
                 return;
@@ -1186,8 +1198,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         finally { _commandPending = false; }
     }
 
+    private IEnumerable<RunHistoryEntry> DispatchHistory(DateTimeOffset now) =>
+        _runHistoryStore.ForDispatch(_history, now).Concat(_pendingQueueHistory);
+
     private IEnumerable<RunHistoryItem> AttemptHistory() =>
-        _history.Concat(_pendingQueueHistory).SelectMany(entry => entry.Items);
+        DispatchHistory(DateTimeOffset.Now).SelectMany(entry => entry.Items);
 
     private DailyClaimResult VerifyClaim(RunHistoryItem item, DailyAttemptScope scope) =>
         DailyClaimVerifier.Verify(item, scope.AccountKey, scope.GameDay, scope.ResetHour, Paths);
@@ -2111,7 +2126,9 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             }
 
             var scheduling = AppState.Scheduling;
-            var finalRun = trackQueue && GroupSchedulePlanner.AllowPower(AppState, scheduledSlot, DateTime.Now);
+            var finalRun = trackQueue && (ReportsVm.HasHistorySnapshot || scheduledSlot is null ||
+                GroupSchedulePlanner.FindDue(scheduling, DateTime.Now) is null) &&
+                GroupSchedulePlanner.AllowPower(AppState, scheduledSlot, DateTime.Now);
             var powerAction = scheduling.PowerAction;
             var powerActionScheduled = finalRun && scheduling.ShouldStartPowerCountdown(isAutomatic, wasCancelled, runItems.Count);
             var shouldExitOnSuccess = finalRun && scheduling.ShouldExitAppAfterQueue(
@@ -2837,7 +2854,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private int ProjectResetHour(string id) => DailyClaimVerifier.ResolveResetHour(Paths, id, AppState.DailyResetHour);
 
     private HashSet<string> CompletedProjects(DateTimeOffset now) =>
-        GroupSchedulePlanner.SuccessfulProjects(_history.Concat(_pendingQueueHistory), now, AppState, ProjectResetHour);
+        GroupSchedulePlanner.SuccessfulProjects(DispatchHistory(now), now, AppState, ProjectResetHour);
 
     private async Task StartPlansAsync(IReadOnlyList<PlanFlow> flows, DateTime? slot, string label)
     {
@@ -2965,10 +2982,18 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             var availability = batch.Availability(now,
                 stopping || QueueVm.IsSingleRunActive || (append is null && QueueVm.IsQueueRunning),
                 append is null ? ScriptsVm.Scripts.Select(x => x.RunState) : []);
-            HashSet<string>? today = null;
-            IReadOnlySet<string> CompletedAt(DateTime slot) => slot.AddMinutes(1) > now
+            if (!ReportsVm.HasHistorySnapshot && !batch.UsesQueue && batch.Groups.Any(g => g.SkipCompleted))
+            {
+                // Do not put any await before MarkFired. Other groups keep their position.
+                if (availability != ScheduledAvailability.Busy && !_readingHistory)
+                    _ = RecoverHistoryAsync();
+                batch = batch.WithoutHistory(now, availability);
+                if (batch == null) return Task.CompletedTask;
+            }
+            HashSet<string>? today = ReportsVm.HasHistorySnapshot ? null : [];
+            IReadOnlySet<string> CompletedAt(DateTime slot) => slot.AddMinutes(1) > now || !ReportsVm.HasHistorySnapshot
                 ? today ??= CompletedProjects(timestamp)
-                : GroupSchedulePlanner.SuccessfulProjects(_history.Concat(_pendingQueueHistory), timestamp,
+                : GroupSchedulePlanner.SuccessfulProjects(DispatchHistory(timestamp), timestamp,
                     AppState, ProjectResetHour, new DateTimeOffset(slot));
             var decisions = batch.Decide(availability, CompletedAt, known.Contains,
                 id => (today ??= CompletedProjects(timestamp)).Contains(id),
@@ -3010,6 +3035,21 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
         void Warn(Exception ex) =>
             _logHub.LogWarning("system", $"定时运行检查异常: {ex.Message}", Loc.Get("Common_System"));
+    }
+
+    private bool _readingHistory;
+
+    private async Task RecoverHistoryAsync()
+    {
+        _readingHistory = true;
+        try
+        {
+            // Re-evaluate the current clock and live state. Never replay an old decision.
+            if (await ReportsVm.RefreshSnapshotAsync() && !_disposed)
+                _ = _scheduleHandoff.PollAsync();
+        }
+        catch (Exception ex) { _logHub.LogWarning("system", ex.Message, Loc.Get("Sched_Title")); }
+        finally { _readingHistory = false; }
     }
 
     private void ReleasePreRunKeepAwake()

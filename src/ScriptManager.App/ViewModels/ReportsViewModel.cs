@@ -221,27 +221,38 @@ public sealed partial class ReportsViewModel : ViewModelBase
             var now = DateTimeOffset.Now;
             var result = await Task.Run(() => _store.CleanAsync(range, now));
             if (CleanupCompleted is not null) await CleanupCompleted();
-            await RefreshAsync();
-            StatusMessage = Loc.Format("Reports_CleanResult", result.Entries, result.Folders, result.Failed);
+            if (await RefreshSnapshotAsync())
+                StatusMessage = Loc.Format("Reports_CleanResult", result.Entries, result.Folders, result.Failed);
         }
         catch (Exception ex) { StatusMessage = Loc.Format("Reports_CleanError", ex.Message); }
     }
 
     public void RefreshLocalization() => Regroup();
 
+    internal bool HasHistorySnapshot { get; private set; }
+
     [RelayCommand]
-    public async Task RefreshAsync()
+    public async Task RefreshAsync() => await RefreshSnapshotAsync();
+
+    internal async Task<bool> RefreshSnapshotAsync()
     {
         var version = Interlocked.Increment(ref _refreshVersion);
-        var entries = await Task.Run(() => _store.Load()).ConfigureAwait(false);
-        await Dispatcher.UIThread.InvokeAsync(() =>
+        var entries = await _store.TryLoadAsync().ConfigureAwait(false);
+        return await Dispatcher.UIThread.InvokeAsync(() =>
         {
             // An earlier refresh must not restore deleted runs or overwrite a newly saved run.
-            if (version != Volatile.Read(ref _refreshVersion)) return;
+            if (version != Volatile.Read(ref _refreshVersion)) return false;
+            HasHistorySnapshot = entries != null;
+            if (entries == null)
+            {
+                StatusMessage = Loc.Get("Reports_ProgressUnavailable");
+                return false; // Keep the last display and never publish a fabricated empty history.
+            }
             _cachedEntries = entries.ToList();
             RebuildGroups();
             StatusMessage = string.Empty;
             HistoryUpdated?.Invoke(_cachedEntries);
+            return true;
         });
     }
 

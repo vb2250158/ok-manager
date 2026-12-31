@@ -1,4 +1,3 @@
-using System.Text.Json;
 using ScriptManager.Core.Models;
 
 namespace ScriptManager.Core.Services;
@@ -52,10 +51,7 @@ public sealed partial class RunHistoryStoreService
     }
 
     // Never turn a transient read error into an empty progress snapshot before deleting history.
-    public List<RunHistoryEntry> ReadCleanupHistory() => File.Exists(HistoryFilePath)
-        ? JsonSerializer.Deserialize<List<RunHistoryEntry>>(File.ReadAllText(HistoryFilePath), JsonOptions)
-            ?? throw new JsonException()
-        : [];
+    public List<RunHistoryEntry> ReadCleanupHistory() => ReadStoredEntries();
 
     public async Task<(int Entries, int Folders, int Failed)> CleanAsync(ReportRange range, DateTimeOffset now)
     {
@@ -106,6 +102,8 @@ public sealed partial class RunHistoryStoreService
             keep.AddRange(entries.Where(e => (range == ReportRange.All || !IsRecent(e, cutoff)) &&
                 e.Items.Any(i => i.ReportPath is { } p && failedPaths.Contains(p))));
             if (keep.Count != entries.Count) WriteStoredEntries(keep);
+            if (range == ReportRange.All)
+                lock (_unsaved) _unsaved.Clear();
             QueueIndex(keep);
             return (entries.Count - keep.Count, deleted, failedPaths.Count);
         }

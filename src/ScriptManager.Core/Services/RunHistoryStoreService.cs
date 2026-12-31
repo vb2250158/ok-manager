@@ -133,6 +133,37 @@ public sealed partial class RunHistoryStoreService
     public Task AddAsync(RunHistoryEntry entry, DateTimeOffset? now = null, TimeSpan? maxAge = null)
         => AddSnapshotAsync(entry.Snapshot(), now, maxAge);
 
+    // Keep failed writes available to this process only. Never publish them as
+    // durable history, resend a notification, or replace the original report.
+    private readonly Dictionary<string, RunHistoryEntry> _unsaved = new(StringComparer.OrdinalIgnoreCase);
+
+    public IReadOnlyList<RunHistoryEntry> ForDispatch(IReadOnlyList<RunHistoryEntry> history, DateTimeOffset now)
+    {
+        lock (_unsaved)
+        {
+            if (_unsaved.Count == 0) return history;
+            var cutoff = now.AddDays(-RetentionDays);
+            var committed = history.Where(e => !e.IsIncomplete).SelectMany(e => e.Items)
+                .Select(i => (i.AttemptId, i.ScriptId, i.TargetKey, i.AccountKey, i.EndedAt)).ToHashSet();
+            var result = history.ToList();
+            foreach (var entry in _unsaved.Values.ToArray())
+            {
+                if (!IsRecent(entry, cutoff) || entry.Items.Where(i => i.AttemptId != null)
+                    .All(i => committed.Contains((i.AttemptId, i.ScriptId, i.TargetKey, i.AccountKey, i.EndedAt))))
+                {
+                    _unsaved.Remove(entry.Id);
+                    continue;
+                }
+                // A durable checkpoint may still be older than the live final result.
+                var previous = result.FindIndex(e => e.IsIncomplete && e.Id == entry.Id);
+                if (previous < 0) result.Add(entry);
+                else if (!entry.IsIncomplete || entry.Items.Count > result[previous].Items.Count)
+                    result[previous] = entry;
+            }
+            return result;
+        }
+    }
+
     private async Task AddSnapshotAsync(RunHistoryEntry entry, DateTimeOffset? now, TimeSpan? maxAge)
     {
         var current = now ?? DateTimeOffset.Now;
@@ -165,6 +196,17 @@ public sealed partial class RunHistoryStoreService
                     RunReportWriter.AttachOutcome(_paths, rows.First());
             }
             QueueIndex(entries);
+        }
+        catch
+        {
+            lock (_unsaved)
+            {
+                if (!string.IsNullOrWhiteSpace(entry.Id) && entry.Items.Any(i => i.AttemptId != null) &&
+                    (!_unsaved.TryGetValue(entry.Id, out var previous) || !entry.IsIncomplete ||
+                     previous.IsIncomplete && entry.Items.Count > previous.Items.Count))
+                    _unsaved[entry.Id] = entry;
+            }
+            throw;
         }
         finally
         {
@@ -264,19 +306,37 @@ public sealed partial class RunHistoryStoreService
     private static bool IsRecent(RunHistoryEntry entry, DateTimeOffset cutoff) =>
         entry.StartedAt >= cutoff || entry.Items.Any(item => item.StartedAt >= cutoff);
 
+    // A fresh installation may have no file. Cleanup writes [] and never removes it.
+    private volatile bool _observedHistory;
+
     private List<RunHistoryEntry> ReadStoredEntries()
     {
-        if (!File.Exists(HistoryFilePath))
-            return new List<RunHistoryEntry>();
-
         try
         {
-            var json = File.ReadAllText(HistoryFilePath, Encoding.UTF8);
-            return JsonSerializer.Deserialize<List<RunHistoryEntry>>(json, JsonOptions) ?? new List<RunHistoryEntry>();
+            using var file = File.Open(HistoryFilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            _observedHistory = true;
+            var entries = JsonSerializer.Deserialize<List<RunHistoryEntry>>(file, JsonOptions);
+            if (entries is null || entries.Any(e => e?.Items == null || e.Items.Any(i => i == null)))
+                throw new JsonException();
+            return entries;
         }
-        catch
+        catch (IOException ex) when (!_observedHistory && ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new List<RunHistoryEntry>();
+            return [];
+        }
+    }
+
+    /// <summary>Null means the snapshot could not be read. Never infer an empty queue from it.</summary>
+    public async Task<IReadOnlyList<RunHistoryEntry>?> TryLoadAsync()
+    {
+        for (var retry = false; ; retry = true)
+        {
+            try { return await Task.Run(() => Load()).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+            {
+                if (retry) return null;
+                await Task.Delay(100).ConfigureAwait(false);
+            }
         }
     }
 
@@ -288,6 +348,7 @@ public sealed partial class RunHistoryStoreService
         var json = JsonSerializer.Serialize(entries, JsonOptions);
         File.WriteAllText(temp, json, new UTF8Encoding(false));
         File.Move(temp, HistoryFilePath, overwrite: true);
+        _observedHistory = true;
     }
 
     // Called in durable write order. Only one background writer runs, and a burst of
