@@ -11,7 +11,7 @@
 | 运行次数、重跑、跳过与定时 | [命令行参数](../queue.md#命令行重跑与跳过) · [任务计划](../queue.md#任务计划) · [登录自启](../queue.md#托盘与开机自启动) |
 | 逐账号结论、核对缺项、当天回归 | [验收表](../automation-workflow.md) · [回归场景](../automation-workflow.md#当天回归) |
 | 领后截图、回放、视频、取证中断 | [单次报告](../run-evidence.md#查看单次报告) · [缺采分段](../run-evidence.md#中间缺采时分段核查) · [本机自动保存](../run-evidence.md#在本机自动保存) |
-| 角色身份、已领与待领、模板校准 | [每日领取校验](../claim-verification.md) · [离线复验](../claim-verification.md#离线回归) |
+| 角色身份、已领与待领、模板校准 | [每日领取校验](../claim-verification.md) · [当日原报告只读复验](../claim-verification.md#当日原报告只读复验) · [离线复验](../claim-verification.md#离线回归) |
 | 排查旧入口或安装残留 | [迁移检查](../migration-from-yeyugamer.md#迁移检查) |
 
 改规则时只更新归属文件。移动原件时检查联接、引用和目录导航。技能无法读取时先找回维护仓库，不从生成页面、旧提示词或历史产物推定执行权限。
