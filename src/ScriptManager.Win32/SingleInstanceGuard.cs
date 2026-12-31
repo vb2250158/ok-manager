@@ -22,14 +22,17 @@ public sealed class SingleInstanceGuard : IDisposable
     // The legacy listener acknowledges every string. A separate verb AND response
     // prevent it from starting an unfiltered queue or claiming to accept filters.
     private const string FilteredQueuePrefix = "RUN_FILTERED_QUEUE ";
+    private const string ProjectsPrefix = "RUN_PROJECTS_V1 ";
     private static byte AckFor(string command) =>
+        command.StartsWith(ProjectsPrefix, StringComparison.Ordinal) ? (byte)0x08 :
         command.StartsWith(FilteredQueuePrefix, StringComparison.Ordinal) ? (byte)0x07 : AckByte;
 
     public static string ActivationCommand(QueueRunOptions? request)
     {
         if (request is null) return ActivateCommand;
-        if (!request.Filtered) return ActivateAndRunQueueCommand;
-        return FilteredQueuePrefix + "--run-queue" +
+        if (request.ProjectIds is null && !request.Filtered) return ActivateAndRunQueueCommand;
+        var verb = request.ProjectIds is { } ids ? ProjectsPrefix + "--run-projects " + ids : FilteredQueuePrefix + "--run-queue";
+        return verb +
                (request.SkipIfDone ? " --skip-if-done" : "") +
                (request.SkipIfRan is { } count ? FormattableString.Invariant($" --skip-if-ran {count}") : "");
     }
@@ -37,9 +40,13 @@ public sealed class SingleInstanceGuard : IDisposable
     public static QueueRunOptions? ReadQueueRequest(string command)
     {
         if (command.Equals(ActivateAndRunQueueCommand, StringComparison.OrdinalIgnoreCase)) return new();
-        if (!command.StartsWith(FilteredQueuePrefix, StringComparison.Ordinal)) return null;
-        var args = command[FilteredQueuePrefix.Length..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return QueueRunOptions.TryParse(args, out var request) && request is { Filtered: true } ? request : null;
+        var projects = command.StartsWith(ProjectsPrefix, StringComparison.Ordinal);
+        if (!projects && !command.StartsWith(FilteredQueuePrefix, StringComparison.Ordinal)) return null;
+        var prefix = projects ? ProjectsPrefix : FilteredQueuePrefix;
+        var args = command[prefix.Length..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (!QueueRunOptions.TryParse(args, out var request) || request is null) return null;
+        if (projects) return request.ProjectIds is not null ? request : null;
+        return request is { ProjectIds: null, Filtered: true } ? request : null;
     }
 
     private readonly Mutex _mutex;

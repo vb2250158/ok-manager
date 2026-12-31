@@ -5,6 +5,7 @@ tagged version into the GitHub release notes, and OK-Manager shows it as the upd
 
 ## Unreleased · 0.1.67 fork
 
+- Run a selected list of official-launcher daily tasks once with `--run-projects`, in the requested order, without editing the saved queue or its schedule.
 - Keep the startup safeguard for unreadable settings. A persistent lock or corrupt file stops loading before defaults can overwrite it.
 - For newly launched Azur Promilia clients with foreground handoff enabled, wait for two consecutive checks when the foreground window briefly disappears. These checks leave focus alone.
 - Add optional HoYoPlay calibration for Zenless Zone Zero CN. Verify the selected game, a single start button and an unchecked DX12 box. Calibration is off by default.

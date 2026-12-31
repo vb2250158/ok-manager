@@ -710,6 +710,9 @@ internal static partial class Translations
         ["Main_QueueTimeoutMsg"] = "Ran over {0} minutes; terminated and skipped.",
         ["Main_QueueStopped"] = "Queue stopped.",
         ["Main_QueueFilteredTarget"] = "Skipped {0} by command-line filter.",
+        ["Main_ProjectList"] = "Selected projects ({0})",
+        ["Main_ProjectListMissing"] = "No unique project matches “{0}”. Nothing started.",
+        ["Main_ProjectListInvalid"] = "“{0}” did not run. Check the main desktop, daily task, install directory and single enabled account.",
         ["Main_QueueFilteredCount"] = "Targets skipped by command-line filter: {0}.",
         ["Reports_Incomplete"] = "Incomplete",
         ["Reports_CheckpointSummary"] = "Saved records for {0} targets. No final result yet.",

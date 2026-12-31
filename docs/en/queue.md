@@ -32,6 +32,18 @@ The manager saves progress in the background after each target. If the app exits
 
 Invalid filters return `2`. When a manager is already open, `0` acknowledges delivery only. A busy or empty queue cannot start another run. Queue commands leave the existing manager window in the background. On `1`, check the running version and logs for a missing or incompatible acknowledgement. A fresh launch stays open. Exit codes never confirm a reward. Always invoke a version that supports these options, as older executables may ignore unknown arguments.
 
+### Run selected projects once
+
+Verify that both the installed program and any running instance support the command, especially after an update. List only the projects to run this time. Quote the comma-separated IDs. Never combine this with `--run-queue` because older versions can interpret that argument as a full queue request.
+
+```powershell
+.\ScriptManager.App.exe --run-projects "okww,ok-nte" --skip-if-done
+```
+
+Projects run one at a time in the order given, including cards outside the queue. Each needs a saved task, an official launcher, the main desktop as its sole target and a matching local daily task with one enabled account. An empty task string selects the configured default workflow. March 7th requires the current account. Empty lists and unknown or duplicate IDs are rejected. Busy managers and missing or ambiguous cards prevent dispatch. A binding or project failure is recorded and the next step continues. Stop Queue cancels the remaining steps.
+
+Manual reports and attempt counts are retained. Membership, card order, plans and queue progress stay unchanged. No post-queue power action or automatic exit applies. Independent schedules remain in effect. The filters above work the same way. Omit projects already claimed manually if their evidence is outside the manager. Check the original logs and reports when delivery is uncertain. An acknowledgement alone cannot establish execution or a reward.
+
 ### MaaNikki (Infinity Nikki)
 
 Open MaaNikki and save your PC game window and task settings first. The main desktop is the default. You can also select a child session. The queue starts the selected MXU instance and exits after its tasks finish. To open the UI for configuration only, disable automatic execution on launch in MaaNikki. Existing custom projects still work. Avoid queuing both entries. OK-Manager reads MaaNikki.exe output as UTF-8 when the encoding field is blank.

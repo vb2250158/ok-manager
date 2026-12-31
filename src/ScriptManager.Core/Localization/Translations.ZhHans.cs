@@ -710,6 +710,9 @@ internal static partial class Translations
         ["Main_QueueTimeoutMsg"] = "运行超过 {0} 分钟，已终止并跳过。",
         ["Main_QueueStopped"] = "队列已停止。",
         ["Main_QueueFilteredTarget"] = "按本次命令行条件跳过 {0}。",
+        ["Main_ProjectList"] = "本次指定 {0} 个项目",
+        ["Main_ProjectListMissing"] = "未找到唯一的项目「{0}」，本次未启动。",
+        ["Main_ProjectListInvalid"] = "「{0}」未运行，请核对主桌面、每日任务、安装目录和唯一启用的账号。",
         ["Main_QueueFilteredCount"] = "本次按条件跳过 {0} 个目标。",
         ["Reports_Incomplete"] = "未结束",
         ["Reports_CheckpointSummary"] = "已保存 {0} 个目标的记录，尚无整轮结果。",

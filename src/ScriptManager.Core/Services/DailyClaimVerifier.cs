@@ -43,6 +43,17 @@ public static class DailyClaimVerifier
         return Binding(profile, targetKey, march7thAccountKey)?.AccountKey;
     }
 
+    /// <summary>Only a configured daily task with a single enabled main-desktop binding is eligible.</summary>
+    public static string? ResolveDailyDesktopAccount(AppPaths paths, string scriptId, string task, string? marchAccount)
+    {
+        if (scriptId == March7thQueueArguments.ScriptId && marchAccount != March7thQueueArguments.Current)
+            return null;
+        var profile = Load(paths, scriptId);
+        if (profile?.DailyTasks?.Contains(task, StringComparer.Ordinal) != true) return null;
+        var target = QueueAttempt.KeyFor(ExecutionTarget.Desktop(ExecutionSessionMode.MainDesktop));
+        return Binding(profile, target, marchAccount)?.AccountKey;
+    }
+
     private static bool IsMarchAccount(string? key) => key is { Length: 16 } && key.All(char.IsAsciiHexDigitUpper);
 
     private static ClaimBinding? Binding(DailyClaimProfile? profile, string target, string? nativeKey)
