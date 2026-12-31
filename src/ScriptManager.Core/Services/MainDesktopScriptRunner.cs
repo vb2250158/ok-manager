@@ -75,9 +75,39 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
             return new ScriptRunResult(manifest.Id, -1, false, $"Script '{manifest.Id}' is already running.") { PreflightFailed = true };
         }
 
+        OfficialLauncher.SilverRestart? restart = null;
+        RunFrameRecorder? firstRecorder = null;
         try
         {
             using var input = OfficialLauncher.EnterDesktopRun();
+            var result = await RunHelperAsync(null).ConfigureAwait(false);
+            if (restart == null || firstRecorder == null) return result;
+            // The original cancellation registration and job have drained. Retain the
+            // active slot, timeout, first start receipt and report across this single handoff.
+            active.ReleaseHelper();
+            active.Cts.Token.ThrowIfCancellationRequested();
+            return await RunHelperAsync(restart).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (active.Cts.IsCancellationRequested)
+        {
+            return new ScriptRunResult(manifest.Id, -1, WasCancelled: true)
+                { PreflightFailed = started == null, AssistantStartedAt = started };
+        }
+        catch (Exception ex)
+        {
+            _logs.LogError(manifest.Id, $"启动失败: {ex.Message}", "运行器");
+            return new ScriptRunResult(manifest.Id, -1, WasCancelled: false, ErrorMessage: ex.Message)
+                { PreflightFailed = started == null, AssistantStartedAt = started, DesktopStartNotAttempted = !startAttempted };
+        }
+        finally
+        {
+            if (recorder is not null) await recorder.DisposeAsync().ConfigureAwait(false);
+            _active.TryRemove(new KeyValuePair<string, ActiveProcess>(manifest.Id, active));
+            active.Dispose();
+        }
+
+        async Task<ScriptRunResult> RunHelperAsync(OfficialLauncher.SilverRestart? resume)
+        {
             var psi = new ProcessStartInfo
             {
                 FileName = exePath,
@@ -115,15 +145,19 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
             }
 
             var handoff = new OfficialLauncher.DesktopHandoff(launch.OfficialLauncher);
-            var close = await OfficialLauncher.PrepareHelperAsync(manifest.Id, launch.OfficialLauncher, psi,
-                active.Cts.Token, message => _logs.LogInfo(manifest.Id, message, "Runner"), mainDesktop: true, handoff: handoff, hoyo: hoyo)
-                .ConfigureAwait(false);
+            void Report(string message) => _logs.LogInfo(manifest.Id, message, "Runner");
+            var close = resume == null
+                ? await OfficialLauncher.PrepareHelperAsync(manifest.Id, launch.OfficialLauncher, psi,
+                    active.Cts.Token, Report, mainDesktop: true, handoff: handoff, hoyo: hoyo).ConfigureAwait(false)
+                : await resume.RestartAsync(psi, active.Cts.Token, Report).ConfigureAwait(false);
             if (handoff.Requested is { } profile)
             {
                 var outcome = await OfficialLauncher.HandoffAsync(profile, CaptureWindowIdentity.FromHelper(psi),
                     () => Volatile.Read(ref _managerWindow), active.Cts.Token, handoff.StartedAp).ConfigureAwait(false);
                 _logs.LogInfo(manifest.Id, Localization.Loc.Get($"Handoff_{outcome}"), "Runner");
             }
+            var silver = resume != null ? null : OfficialLauncher.SilverRestart.Arm(manifest, launch.OfficialLauncher,
+                handoff.SilverOrigin, close?.OwnedSilver, _paths, _capturer != null ? capture : null, psi);
             var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
             active.Process = process;
 
@@ -131,6 +165,10 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
             {
                 process.OutputDataReceived += (_, e) =>
                 {
+                    silver?.Observe(e.Data);
+                    // Never write the private continuity proof into a report or a log.
+                    if (manifest.Id == "ok-spa" && e.Data?.Contains(OfficialLauncher.SilverUpdateReply.Marker,
+                        StringComparison.Ordinal) == true) return;
                     recorder?.ObserveOutput(e.Data);
                     close?.ObserveOutput(e.Data);
                     if (e.Data is not null)
@@ -138,6 +176,8 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                 };
                 process.ErrorDataReceived += (_, e) =>
                 {
+                    if (manifest.Id == "ok-spa" && e.Data?.Contains(OfficialLauncher.SilverUpdateReply.Marker,
+                        StringComparison.Ordinal) == true) return;
                     if (e.Data is not null)
                         _logs.Log(manifest.Id, LogLevelKind.StdErr, "stderr", e.Data);
                 };
@@ -148,14 +188,19 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
             var nteClaim = manifest.IsQueueRun ? handoff.StartedNte?.Arm(_paths, manifest.DispatchScope, psi,
                 _capturer != null ? capture : null) : null;
             active.Cts.Token.ThrowIfCancellationRequested();
+            resume?.Resume(psi, active.Cts.Token);
+            active.Cts.Token.ThrowIfCancellationRequested();
             // A throw or a false return from Start is no longer proof of non-dispatch.
             startAttempted = true;
             if (!process.Start())
             {
                 return new ScriptRunResult(manifest.Id, -1, false, "Process.Start returned false.") { PreflightFailed = true };
             }
-            started = ScriptRunResult.ProcessStartedAt(process);
-            manifest.AssistantStarted?.Invoke(started.Value);
+            if (started == null)
+            {
+                started = ScriptRunResult.ProcessStartedAt(process);
+                manifest.AssistantStarted?.Invoke(started.Value);
+            }
 
             if (!needsElevation)
             {
@@ -184,6 +229,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                     () => active.Job is { } j ? j.GetProcessIds() : new[] { rootId },
                     warning => _logs.LogWarning(manifest.Id, warning, RunMonitor.LogSource),
                     officialHelper: launch.OfficialLauncher is null ? null : psi);
+                if (firstRecorder != null) recorder.ContinueAfter(firstRecorder);
                 recorder.Start();
             }
 
@@ -277,6 +323,19 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                 recorder = null;
             }
             else nteClaim = null;
+            if (silver != null && exitCode == OfficialLauncher.SilverUpdateReply.Exit && recorder != null)
+            {
+                await recorder.DisposeAsync().ConfigureAwait(false);
+                active.Cts.Token.ThrowIfCancellationRequested();
+                if (silver.Accept(exitCode, drained, recorder, releaseJob))
+                {
+                    capture!.BeforeRestart = recorder.LastGameSequence;
+                    firstRecorder = recorder;
+                    recorder = null;
+                    restart = silver;
+                }
+                else _logs.LogWarning(manifest.Id, "白银之城更新回执或录制不完整，未请求重新启动。", "运行器");
+            }
             return new ScriptRunResult(manifest.Id, exitCode, WasCancelled: false, ErrorMessage: incident)
             {
                 AssistantStartedAt = started,
@@ -285,23 +344,6 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                 NteClaim = nteClaim,
                 RequestClose = close == null || close.Nte != null && nteClaim == null ? null : close.CloseAsync
             };
-        }
-        catch (OperationCanceledException) when (active.Cts.IsCancellationRequested)
-        {
-            return new ScriptRunResult(manifest.Id, -1, WasCancelled: true)
-                { PreflightFailed = started == null, AssistantStartedAt = started };
-        }
-        catch (Exception ex)
-        {
-            _logs.LogError(manifest.Id, $"启动失败: {ex.Message}", "运行器");
-            return new ScriptRunResult(manifest.Id, -1, WasCancelled: false, ErrorMessage: ex.Message)
-                { PreflightFailed = started == null, AssistantStartedAt = started, DesktopStartNotAttempted = !startAttempted };
-        }
-        finally
-        {
-            if (recorder is not null) await recorder.DisposeAsync().ConfigureAwait(false);
-            _active.TryRemove(new KeyValuePair<string, ActiveProcess>(manifest.Id, active));
-            active.Dispose();
         }
     }
 
@@ -397,10 +439,17 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
             catch (ObjectDisposedException) { /* The run finished after the dictionary lookup. */ }
         }
 
-        public void Dispose()
+        public void ReleaseHelper()
         {
             Job?.Dispose();
+            Job = null;
             Process?.Dispose();
+            Process = null;
+        }
+
+        public void Dispose()
+        {
+            ReleaseHelper();
             Cts.Dispose();
         }
     }

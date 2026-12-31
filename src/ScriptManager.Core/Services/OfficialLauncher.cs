@@ -17,6 +17,7 @@ public sealed record OfficialLauncherProfile(
 {
     public bool CloseOwnedLauncher { get; init; }
     public bool RecoverWaitingSilverLauncher { get; init; }
+    public bool RestartAfterSilverUpdate { get; init; }
     public bool CloseVerifiedNteClient { get; init; }
     public HoyoVisual? HoyoVisual { get; init; }
 }

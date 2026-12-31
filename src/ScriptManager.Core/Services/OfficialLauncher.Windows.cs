@@ -43,6 +43,7 @@ public static partial class OfficialLauncher
         if (IsClient(helper.FileName)) throw new InvalidOperationException("助手路径指向游戏本体。");
         // ShellExecute (the unbound settings UI) rejects even reading its Environment dictionary.
         if (!helper.UseShellExecute && id.Equals("ok-nte", StringComparison.OrdinalIgnoreCase)) NteRelease.Clear(helper);
+        if (!helper.UseShellExecute) SilverUpdateReply.Clear(helper);
         if (profile == null) return null;
         if (Validate(id, profile) is { } error) throw new InvalidOperationException(error);
         if (helper.UseShellExecute)
@@ -178,6 +179,8 @@ public static partial class OfficialLauncher
                 return handoff.StartedNte.CanRelease
                     ? new CloseRequest(window, verifiedOrigin: true) { Nte = handoff.StartedNte } : null;
             }
+            if (startedHere && handoff != null && SilverRestart.Enabled(id, profile, mainDesktop))
+                handoff.SilverOrigin = origin;
             var recheck = handoff != null && CanObserveAp(id, profile, mainDesktop, startedHere, origin, window);
             if (!startedHere || (!profile.CloseStartedClient && !recheck) || !IsNewClient(id, origin, window)) return null;
             var verified = SupportsFailureRelease(id) && HasLaunchOrigin(origin!, window);
@@ -690,7 +693,7 @@ public static partial class OfficialLauncher
         private Window? _window;
         private readonly bool _verifiedOrigin;
         private readonly bool _weGameVisual;
-        private readonly SilverSession? _silver;
+        internal SilverSession? OwnedSilver { get; }
         private volatile ReleaseProof? _proof;
         private ReleaseProof? _accepted;
         internal NteRelease? Nte { get; init; }
@@ -700,7 +703,7 @@ public static partial class OfficialLauncher
             _window = window;
             _verifiedOrigin = verifiedOrigin;
             _weGameVisual = weGameVisual;
-            _silver = verifiedOrigin ? silver : null;
+            OwnedSilver = verifiedOrigin ? silver : null;
         }
         private volatile bool _idle;
         public bool Idle => _idle;
@@ -739,7 +742,7 @@ public static partial class OfficialLauncher
                 return _weGameVisual ? ResolveWeGameClient(current) : current;
             }
             var exited = false;
-            var input = proof == null ? _silver?.Begin(expected) : null;
+            var input = proof == null ? OwnedSilver?.Begin(expected) : null;
             bool Fresh() => proof != null && ReferenceEquals(proof, _proof) &&
                 GetAsyncKeyState(1) >= 0 && GetAsyncKeyState(2) >= 0 && GetAsyncKeyState(4) >= 0 &&
                 proof.Matches(GetTickCount64(), InputTick(), GetForegroundWindow() == expected.Handle && !IsIconic(expected.Handle));
@@ -753,8 +756,8 @@ public static partial class OfficialLauncher
             var message = await CloseWindowAsync(expected, SameClient,
                 () => Nte == null ? Send() : Fresh() && Nte.Post(expected, Send),
                 ct => Task.Delay(200, ct), token, () => exited = OriginalProcessExited(expected)).ConfigureAwait(false);
-            if (exited && input is { } stamp && _silver != null)
-                message += await _silver.FinishAsync(stamp, token).ConfigureAwait(false);
+            if (exited && input is { } stamp && OwnedSilver != null)
+                message += await OwnedSilver.FinishAsync(stamp, token).ConfigureAwait(false);
             return message;
         }
     }

@@ -106,6 +106,8 @@ public sealed class RunCapture
     /// error is logged, so the report shows the screen at that moment).
     /// </summary>
     public Action? CaptureNow { get; set; }
+
+    internal int BeforeRestart { get; set; }
 }
 
 /// <summary>Run report settings; null options turn reports off.</summary>

@@ -84,14 +84,19 @@ public sealed class OfficialLauncherTests : IDisposable
             ["timeoutSeconds"] = 210
         };
 
-        void Check(bool cleanup, bool recover)
+        var arguments = OkScriptTaskService.AppendTaskArguments("-X utf8 -u \"main.py\"",
+            new(1, "daily", "AutoDailyTask"), new(1920, 1080));
+
+        void Check(bool cleanup, bool recover, bool restart = false)
         {
             var contents = JsonSerializer.Serialize(json);
             File.WriteAllText(file, contents);
-            var launch = paths.ResolveSessionLaunch(manifest, "-t 1");
+            var launch = paths.ResolveSessionLaunch(manifest, arguments);
             Assert.Null(launch.Error);
             Assert.Equal(manifest.Executable, launch.ExecutablePath);
             Assert.Contains(helper, launch.Arguments);
+            Assert.True(SilverRestart.DailyEntry(new(launch.ExecutablePath, launch.Arguments)
+                { UseShellExecute = false, RedirectStandardOutput = true }, helper));
             var actual = Assert.IsType<OfficialLauncherProfile>(launch.OfficialLauncher);
             Assert.Equal(launcher, actual.LauncherPath);
             Assert.Equal(ui, actual.UiLauncherPath);
@@ -99,18 +104,24 @@ public sealed class OfficialLauncherTests : IDisposable
             Assert.Equal(cleanup, SilverSession.Enabled(manifest.Id, actual, mainDesktop: true));
             Assert.Equal(recover, SilverRecovery.Enabled(manifest.Id, actual, mainDesktop: true));
             Assert.False(SilverRecovery.Enabled(manifest.Id, actual, mainDesktop: false));
+            Assert.Equal(restart, SilverRestart.Enabled(manifest.Id, actual, mainDesktop: true));
+            Assert.False(SilverRestart.Enabled(manifest.Id, actual, mainDesktop: false));
             Assert.Equal(contents, File.ReadAllText(file));
         }
 
         Check(cleanup: true, recover: false);
         json["recoverWaitingSilverLauncher"] = true;
         Check(cleanup: true, recover: true);
+        json["restartAfterSilverUpdate"] = true;
+        Check(cleanup: true, recover: true, restart: true);
         json["closeOwnedLauncher"] = false;
-        Check(cleanup: false, recover: true);
+        Check(cleanup: false, recover: true, restart: true);
         json["closeOwnedLauncher"] = true;
         json["closeStartedClient"] = false;
-        Check(cleanup: false, recover: true);
+        Check(cleanup: false, recover: true, restart: true);
         json.Remove("recoverWaitingSilverLauncher");
+        Check(cleanup: false, recover: false, restart: true);
+        json["restartAfterSilverUpdate"] = false;
         Check(cleanup: false, recover: false);
     }
 

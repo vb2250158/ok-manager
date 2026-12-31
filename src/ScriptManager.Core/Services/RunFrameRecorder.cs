@@ -132,6 +132,17 @@ public sealed class RunFrameRecorder : IAsyncDisposable
         _identity = identity;
     }
 
+    internal int LastGameSequence { get; private set; }
+    internal ulong LastGameTick { get; private set; }
+
+    // A second helper in one run must never overwrite an earlier JPEG or reuse a gap.
+    internal void ContinueAfter(RunFrameRecorder previous)
+    {
+        if (!previous.Drained || !ReferenceEquals(previous._capture, _capture) || _loop != null || _sequence != 0)
+            throw new InvalidOperationException("无法接续原录制。");
+        _sequence = previous._sequence;
+    }
+
     public void Start()
     {
         _capture.CaptureNow = () =>
@@ -265,6 +276,8 @@ public sealed class RunFrameRecorder : IAsyncDisposable
             _lastGame = result.Fingerprint;
             _capture.OnFrame?.Invoke(new RunFrame(
                 sequence, capturedAt, RunFrameKinds.Game, fileName, result.Width, result.Height, change, null));
+            LastGameSequence = sequence;
+            LastGameTick = (ulong)Environment.TickCount64;
             delivered = true;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested || _cts.IsCancellationRequested)

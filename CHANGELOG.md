@@ -21,6 +21,7 @@ tagged version into the GitHub release notes, and OK-Manager shows it as the upd
 - When a project already added to the manager has a missing or duplicate card, `--run-projects` reports that step as a failure and continues in order. The failed step does not count as a launch. Unknown or removed projects still invalidate the request.
 - Reports and completion notifications now identify a manual run with multiple distinct projects. Multiple accounts or targets for the same project keep the single-project label.
 - Silver Palace can now reopen an older official launcher stuck on “Waiting” after confirming that the original process has exited. This option is off by default.
+- A compatible Silver Palace helper can resume the same daily run once after an in-game update requires a restart. This main-desktop option is off by default.
 - Azur Promilia reports how far startup progressed before a timeout. After a start request or a client sighting, the manager watches the game without sending another request.
 - With both NTE cleanup options enabled, the manager can dismiss the verified CrashCapture startup error once during a managed daily run. The failed run stays unverified.
 

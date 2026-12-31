@@ -383,6 +383,12 @@ public sealed partial class RunMonitor : IDisposable
         var kept = _options.KeepAllFrames
             ? frames.Select(f => f.Sequence).ToHashSet()
             : SelectFramesToKeep(frames, issues, StartedAt, endedAt, result.WasCancelled, _options.Interval);
+        // Retain the update panel and the first sample of its successor even in a thinned report.
+        if (Capture.BeforeRestart > 0)
+        {
+            kept.Add(Capture.BeforeRestart);
+            if (frames.FirstOrDefault(f => f.Sequence > Capture.BeforeRestart) is { } next) kept.Add(next.Sequence);
+        }
         // Discard only the recorder's own numbered files. A bad pipe message must not delete a file
         // outside this attempt, even when the caller explicitly opted into thinning.
         if (!_options.KeepAllFrames)

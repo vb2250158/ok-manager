@@ -12,6 +12,7 @@ public static partial class OfficialLauncher
         internal OfficialLauncherProfile? Requested { get; private set; } =
             profile is { HandoffForeground: true } ? profile : null;
 
+        internal StartupOrigin? SilverOrigin { get; set; }
         internal Window? StartedAp { get; set; }
         internal NteRelease? StartedNte { get; set; }
         internal void ResourceReady() => Requested = null;
