@@ -232,7 +232,10 @@ public sealed class ScriptExecutionCoordinator
             var launch = _paths.ResolveSessionLaunch(manifest, argumentsOverride);
             var command = $"\"{launch.ExecutablePath}\" {launch.DisplayArguments}".TrimEnd();
             var dir = RunMonitor.NewReportDirectory(_paths, manifest.Id, DateTimeOffset.Now);
-            return new RunMonitor(manifest, mode, command, dir, options, _logs, _paths.ResolveInstallDirectory(manifest));
+            var monitor = new RunMonitor(manifest, mode, command, dir, options, _logs, _paths.ResolveInstallDirectory(manifest));
+            if (mode == ExecutionSessionMode.MainDesktop && launch.OfficialLauncher != null)
+                monitor.TrackCommit(OfficialLauncher.ReadCommit);
+            return monitor;
         }
         catch (Exception ex)
         {
@@ -248,6 +251,7 @@ public sealed class ScriptExecutionCoordinator
             var path = monitor.Finish(result);
             var issues = monitor.Issues;
             var summary = issues.Count == 0 ? "未发现问题" : $"发现 {issues.Count} 个问题";
+            if (monitor.CommitSummary is { } commit) summary += $"，{commit.Message}";
             _logs.LogInfo(manifest.Id, $"运行报告（{summary}）: {path}", RunMonitor.LogSource);
             if (_reportOptions?.Invoke() is { } options)
             {

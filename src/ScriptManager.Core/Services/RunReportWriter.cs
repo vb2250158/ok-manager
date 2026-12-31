@@ -126,6 +126,7 @@ public static partial class RunReportWriter
         // ---- log tail ----
         sb.Append("<section><h2>日志末尾</h2>");
         var tail = report.LogLines.TakeLast(TailLines).ToList();
+        if (report.CommitSummary is { } commit) tail.Add(commit);
         if (tail.Count == 0) sb.Append("<p class=\"muted\">没有日志。</p>");
         else AppendLog(sb, tail);
         sb.Append("</section></main></body></html>");

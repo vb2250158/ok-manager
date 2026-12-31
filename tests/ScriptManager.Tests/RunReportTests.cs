@@ -43,6 +43,78 @@ public sealed class RunReportTests : IDisposable
         => new(time.ToUniversalTime(), "demo", level, "stdout", message);
 
     [Fact]
+    public void CommitSamples_KeepTheFirstWarningAndLowestReadingWithoutFramesOrOutput()
+    {
+        var entries = new List<LogEntry>();
+        _logs.EntryLogged += entries.Add;
+        using var monitor = NewMonitor();
+        var readings = new Queue<int>([20713, 17928, 6399, 626, 3756]);
+        monitor.TrackCommit(() => new(readings.Dequeue(), 65375));
+        var time = monitor.StartedAt;
+        for (var i = 1; i <= 3; i++) monitor.CheckSilence(time.AddSeconds(i));
+        var path = monitor.Finish(new ScriptRunResult("demo", 3, false));
+        monitor.CheckSilence(time.AddMinutes(10));
+        Assert.Empty(readings);
+        Assert.Empty(monitor.Frames);
+        Assert.Equal(RunIssueKind.Failed, Assert.Single(monitor.Issues).Kind);
+        var warning = Assert.Single(entries);
+        Assert.Equal(LogLevelKind.Warning, warning.Level);
+        Assert.Equal(RunMonitor.LogSource, warning.Source);
+        Assert.Contains("剩余 6399 MiB", warning.Message);
+        var html = File.ReadAllText(path);
+        Assert.Contains("失败：退出码 3", html);
+        Assert.DoesNotContain("系统可用提交量", html[..html.IndexOf("日志末尾", StringComparison.Ordinal)]);
+        Assert.Equal(2, html.Split("系统可用提交量").Length);
+        Assert.Contains("起始 20713，采样最低 626，结束 3756", html);
+        Assert.Contains($"首次偏低 {time.AddSeconds(2):HH:mm:ss}（剩余 6399，上限 65375）", html);
+    }
+
+    [Fact]
+    public void CommitSamples_KeepMissingEndpointsDistinctAndDoNotChangeSuccess()
+    {
+        using var monitor = NewMonitor();
+        var count = 0;
+        monitor.TrackCommit(() => ++count switch
+        {
+            1 => null,
+            2 => new(1200, 6000),
+            _ => throw new IOException()
+        });
+        monitor.CheckSilence(monitor.StartedAt.AddSeconds(5));
+        var path = monitor.Finish(new ScriptRunResult("demo", 0, false));
+        Assert.Empty(monitor.Issues);
+        Assert.Equal(3, count);
+        Assert.Contains("起始 未采到，采样最低 1200，结束 未采到", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void CommitSamples_KeepDispatchAdvisorySingleAndSurviveFullLog()
+    {
+        using var monitor = NewMonitor();
+        var entries = new List<LogEntry>();
+        _logs.EntryLogged += entries.Add;
+        monitor.TrackCommit(() => new(100, 1000));
+        var line = Line(monitor.StartedAt, LogLevelKind.Info, "progress");
+        for (var i = 0; i < 20000; i++) monitor.AddLog(line);
+        monitor.CheckSilence(monitor.StartedAt.AddSeconds(5));
+        var path = monitor.Finish(new ScriptRunResult("demo", 0, false));
+        Assert.Empty(entries);
+        Assert.Empty(monitor.Issues);
+        Assert.Contains("起始 100，采样最低 100，结束 100，首次偏低", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void CommitSamples_NeverInventReadingsWhenUnavailable()
+    {
+        using var monitor = NewMonitor();
+        monitor.TrackCommit(() => throw new InvalidOperationException());
+        var path = monitor.Finish(new ScriptRunResult("demo", 0, false));
+        Assert.Null(monitor.CommitSummary);
+        Assert.Empty(monitor.Issues);
+        Assert.DoesNotContain("系统可用提交量", File.ReadAllText(path));
+    }
+
+    [Fact]
     public void StillGameScreen_IsFlaggedAfterStuckTime_AndClosedWhenItMoves()
     {
         using var monitor = NewMonitor();

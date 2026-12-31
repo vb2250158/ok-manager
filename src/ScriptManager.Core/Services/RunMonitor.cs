@@ -61,6 +61,10 @@ public sealed partial class RunMonitor : IDisposable
     private DateTimeOffset? _lastScreenActivityAt;
     private int _lastCapture;
     private bool _finished;
+    private Func<OfficialLauncher.CommitSample?>? _readCommit;
+    private double? _startMiB, _minMiB;
+    private string? _firstLow;
+    internal LogEntry? CommitSummary { get; private set; }
 
     public RunMonitor(
         ScriptManifest manifest,
@@ -247,9 +251,45 @@ public sealed partial class RunMonitor : IDisposable
         lock (_gate) _lastOutputAt ??= DateTimeOffset.Now;
     }
 
+    // Use the existing monitor cadence, including runs with no frames or stdout.
+    internal void TrackCommit(Func<OfficialLauncher.CommitSample?> read)
+    {
+        lock (_gate)
+        {
+            _readCommit = read;
+            _startMiB = SampleCommit(StartedAt)?.FreeMiB;
+        }
+    }
+
+    private OfficialLauncher.CommitSample? SampleCommit(DateTimeOffset at)
+    {
+        OfficialLauncher.CommitSample? sample;
+        try { sample = _readCommit?.Invoke(); }
+        catch (Exception) { return null; }
+        if (sample is not { } value) return null;
+        _minMiB = Math.Min(_minMiB ?? value.FreeMiB, value.FreeMiB);
+        if (value.Low) _firstLow ??= $"首次偏低 {at:HH:mm:ss}（剩余 {value.FreeMiB:F0}，上限 {value.LimitMiB:F0}）";
+        return value;
+    }
+
+    private void CheckCommit(DateTimeOffset at)
+    {
+        string? warning;
+        lock (_gate)
+        {
+            if (_finished || _readCommit == null) return;
+            // Dispatch already warns if the game starts below the threshold.
+            var alreadyLow = _firstLow != null;
+            var sample = SampleCommit(at);
+            warning = alreadyLow ? null : sample?.Warning;
+        }
+        if (warning != null) _logs.LogWarning(Manifest.Id, warning, LogSource);
+    }
+
     /// <summary>Flags prolonged silence without recent screen activity.</summary>
     public void CheckSilence(DateTimeOffset now)
     {
+        CheckCommit(now);
         // Read outside the monitor lock so the file system cannot block log and frame delivery.
         var progress = _maaProgress?.ReadLatest(now);
         string? warning = null;
@@ -327,6 +367,15 @@ public sealed partial class RunMonitor : IDisposable
             frames = _frames.ToList();
             issues = _issues.ToList();
             lines = _logLines.ToList();
+            var endMiB = SampleCommit(endedAt)?.FreeMiB;
+            if (_minMiB is { } min)
+            {
+                static string MiB(double? value) => value?.ToString("F0") ?? "未采到";
+                var message = $"系统可用提交量（MiB） 起始 {MiB(_startMiB)}，采样最低 {min:F0}，结束 {MiB(endMiB)}" +
+                    (_firstLow == null ? "" : $"，{_firstLow}");
+                CommitSummary = new(endedAt, Manifest.Id, _firstLow == null ? LogLevelKind.Info : LogLevelKind.Warning,
+                    LogSource, message);
+            }
         }
 
         Dispose();
@@ -344,6 +393,7 @@ public sealed partial class RunMonitor : IDisposable
             frames.Where(f => kept.Contains(f.Sequence)).ToList(), issues, lines)
         {
             ReportId = ReportId,
+            CommitSummary = CommitSummary,
             CaptureCount = _lastCapture,
             OmittedFrameCount = frames.Select(f => f.Sequence).Distinct().Count() - kept.Count
         };
@@ -701,4 +751,5 @@ public sealed record RunReport(
     public Guid ReportId { get; init; } = Guid.NewGuid();
     public int CaptureCount { get; init; }
     public int OmittedFrameCount { get; init; }
+    internal LogEntry? CommitSummary { get; init; }
 }

@@ -17,6 +17,7 @@ tagged version into the GitHub release notes, and OK-Manager shows it as the upd
 - The shared HoYoPlay launcher rechecks Start and Update and avoids reopening during updates. Main desktop history records launcher actions separately from helper startup.
 - When run history is unreadable, commands with skip options report the issue and stop. Plans that skip successful projects keep their scheduled time for normal catch-up. Independent plans continue.
 - Compatible NTE helpers can identify a new game client started by the official launcher for a daily run on the main desktop. Optional cleanup requests a normal game exit only after verifying the character’s claim, the end of capture and the same idle window. The launcher stays open.
+- Main-desktop reports for games using an official launcher show available Windows commit headroom at startup, the lowest sample and the final sample. A low reading is advisory and does not stop the run.
 
 ## v0.1.68 (2026-12-31)
 

@@ -93,24 +93,33 @@ public static partial class OfficialLauncher
     [DllImport("psapi.dll")]
     private static extern bool GetPerformanceInfo(out PerformanceInfo info, uint size);
 
-    // One advisory sample per managed game. Commit headroom is independent of free physical RAM.
-    public static string? CommitWarning(string id)
+    // This is system commit headroom, not physical RAM or a per-game memory quota.
+    internal readonly record struct CommitSample(double FreeMiB, double LimitMiB)
     {
-        if (!Supports(id)) return null;
+        public bool Low => FreeMiB <= LimitMiB * .10;
+        public string? Warning => !Low ? null :
+            $"系统可用提交量偏低，剩余 {FreeMiB:F0} MiB（总上限 {LimitMiB:F0} MiB），继续本项。";
+    }
+
+    public static string? CommitWarning(string id) => Supports(id) ? ReadCommit()?.Warning : null;
+
+    internal static CommitSample? ReadCommit()
+    {
         try
         {
             return GetPerformanceInfo(out var info, (uint)Marshal.SizeOf<PerformanceInfo>())
-                ? CommitWarning(info.CommitTotal, info.CommitLimit, info.PageSize) : null;
+                ? FromPages(info.CommitTotal, info.CommitLimit, info.PageSize) : null;
         }
         catch (Exception) { return null; }
     }
 
-    internal static string? CommitWarning(ulong total, ulong limit, ulong pageSize)
+    internal static string? CommitWarning(ulong total, ulong limit, ulong pageSize) =>
+        FromPages(total, limit, pageSize)?.Warning;
+
+    private static CommitSample? FromPages(ulong total, ulong limit, ulong pageSize)
     {
         if (limit == 0 || pageSize == 0) return null;
         var left = limit > total ? limit - total : 0;
-        if ((double)left / limit > .10) return null;
-        return $"系统可用提交量偏低，剩余 {left * (double)pageSize / 1048576:F0} MiB" +
-               $"（总上限 {limit * (double)pageSize / 1048576:F0} MiB），继续本项。";
+        return new(left * (double)pageSize / 1048576, limit * (double)pageSize / 1048576);
     }
 }
