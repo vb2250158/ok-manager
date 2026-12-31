@@ -14,6 +14,85 @@ public sealed class OfficialLauncherHandoffTests
     private static readonly DesktopSample Active = new(Client, true, Client.Handle);
 
     [Fact]
+    public void OnlyTheCurrentMainDesktopApLaunchCanOptInToAZeroForegroundRecheck()
+    {
+        var client = Client with { Image = Path.GetFullPath("game/AzurPromilia.exe") };
+        var profile = new OfficialLauncherProfile(Host.Image, client.Image, StartButton: "启动游戏", HandoffForeground: true);
+        var origin = new StartupOrigin(Host, 700);
+        Assert.True(CanObserveAp("ok-ap", profile, true, true, origin, client));
+        Assert.False(CanObserveAp("ok-spa", profile, true, true, origin, client));
+        Assert.False(CanObserveAp("ok-ap", profile, false, true, origin, client));
+        Assert.False(CanObserveAp("ok-ap", profile, true, false, origin, client));
+        Assert.False(CanObserveAp("ok-ap", profile, true, true, null, client));
+        Assert.False(CanObserveAp("ok-ap", profile with { HandoffForeground = false }, true, true, origin, client));
+        Assert.False(CanObserveAp("ok-ap", profile, true, true, origin, client with { Created = 600 }));
+        Assert.False(CanObserveAp("ok-ap", profile, true, true, origin, client with { Image = Path.GetFullPath("other/AzurPromilia.exe") }));
+        Assert.False(CanObserveAp("ok-ap", profile, true, true,
+            origin with { Host = Host with { Image = Path.GetFullPath("other/launcher.exe") } }, client));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ZeroDuringApHandoffOnlyObservesAndRequiresTwoFreshForegroundSamples(int stage)
+    {
+        var zero = new DesktopSample(Client, true, 0);
+        async Task Replay(Handoff expected, params DesktopSample[] tail)
+        {
+            var queue = new Queue<DesktopSample>(Enumerable.Repeat(Ready, stage).Append(zero).Concat(tail));
+            int sent = 0, pauses = 0;
+            var result = await HandoffAsync(Expected, queue.Dequeue, target =>
+            {
+                Assert.Equal(Client.Handle, target);
+                sent++;
+            }, (ms, _) =>
+            {
+                Assert.Equal(stage > 0 && pauses == 0 ? 100 : 150, ms);
+                pauses++;
+                return Task.CompletedTask;
+            }, default, Client);
+            Assert.Equal(expected, result);
+            Assert.Empty(queue);
+            Assert.Equal(stage == 2 ? 1 : 0, sent);
+            Assert.Equal(stage + tail.Length, pauses);
+        }
+        await Replay(Handoff.AlreadyForeground, Active, Active);
+        await Replay(Handoff.AlreadyForeground, zero, zero, Active, Active);
+        await Replay(Handoff.NotConfirmed, zero, zero, zero, zero);
+        await Replay(Handoff.NotConfirmed, zero, Active, zero, Active);
+        await Replay(Handoff.LeftAlone, zero with { Foreground = 666 });
+        await Replay(Handoff.LeftAlone, Ready);
+        await Replay(Handoff.LeftAlone, Active, zero with { Usable = false });
+    }
+
+    [Fact]
+    public async Task NeverActivateAfterZeroOrAdoptAReplacedWindow()
+    {
+        var zero = new DesktopSample(Client, true, 0);
+        static void Reject(nint _) => throw new Exception("unexpected activation");
+        static Task Wait(int _, CancellationToken __) => Task.CompletedTask;
+        Assert.Equal(Handoff.LeftAlone, await HandoffAsync(Expected, () => zero, Reject,
+            (_, _) => throw new Exception("unexpected retry without provenance"), default));
+        Assert.Equal(Handoff.LeftAlone, await HandoffAsync(Expected, () => zero with { Foreground = 666 }, Reject,
+            (_, _) => throw new Exception("another app owns the foreground"), default, Client));
+        foreach (var other in new[] { Client with { Pid = 42 }, Client with { Handle = 46 },
+                      Client with { Created = 48 }, Client with { Image = Path.GetFullPath("other/Client.exe") } })
+        {
+            var samples = new Queue<DesktopSample>([zero, Active, Active with { Client = other }]);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                HandoffAsync(Expected, samples.Dequeue, Reject, Wait, default, Client));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                HandoffAsync(Expected, () => Ready, Reject, Wait, default, other));
+        }
+        using var stop = new CancellationTokenSource();
+        int reads = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => HandoffAsync(Expected,
+            () => { reads++; return zero; }, Reject, (_, _) => { stop.Cancel(); return Task.CompletedTask; }, stop.Token, Client));
+        Assert.Equal(1, reads);
+    }
+
+    [Fact]
     public void ExistingBindingsDoNotRequestForeground()
     {
         var profile = JsonSerializer.Deserialize<OfficialLauncherProfile>(

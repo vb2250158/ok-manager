@@ -679,7 +679,7 @@ internal static partial class Translations
         ["Main_InstallFailedStatus"] = "{0}: Installation failed.",
         ["Main_RunningInMode"] = "Running in {0}...",
         ["Main_StartedInMode"] = "Started \"{0}\" ({1}).",
-        ["Main_ManuallyStopped"] = "Stopped manually.",
+        ["Main_ManuallyStopped"] = "Run cancelled.",
         ["Main_ErrorFmt"] = "Error: {0}",
         ["Handoff_AlreadyForeground"] = "The game is already in the foreground.",
         ["Handoff_LeftAlone"] = "Foreground left unchanged. The helper will check whether the game is ready.",
@@ -720,6 +720,20 @@ internal static partial class Translations
         ["Main_ChildRepairDone"] = "Child session environment repaired.",
         ["Main_ChildConnecting"] = "Connecting loopback RDP child session and starting agent...",
         ["Main_ChildConnected"] = "Child session connected; agent is ready.",
+        ["HY_Binding"] = "Check the CN Zenless Zone Zero launcher and page calibration.",
+        ["HY_Version"] = "The HoYoPlay launcher changed. Check the official version.",
+        ["HY_Window"] = "Waiting for the configured HoYoPlay window",
+        ["HY_Size"] = "Waiting for the calibrated window size and scale",
+        ["HY_Selected"] = "Select the CN Zenless Zone Zero page in HoYoPlay",
+        ["HY_Start"] = "Could not verify the Zenless Zone Zero page and a single Start Game button",
+        ["HY_Dx12"] = "Could not verify that DX12 is unchecked. The setting was left unchanged",
+        ["HY_Changed"] = "Launcher or keyboard and mouse activity changed. No click sent.",
+        ["HY_Idle"] = "Waiting for an available launcher and an idle desktop",
+        ["HY_Visible"] = "Waiting for HoYoPlay to be fully visible in front",
+        ["HY_Client"] = "Waiting for HoYoPlay to open Zenless Zone Zero",
+        ["HY_Capture"] = "Could not read the launcher window. No click sent.",
+        ["HY_Stale"] = "The launcher check timed out. No click sent.",
+        ["HY_TimeoutFmt"] = "Zenless Zone Zero launch timed out. Skipped this task. {0}.",
         ["NTE_Client"] = "Clicked Start Game, but the NTE game window did not appear.",
         ["NTE_Changed"] = "Could not verify that the NTE launcher button was safe to click.",
         ["NTE_UpdateSent"] = "Clicked Update. Check the update progress before starting NTE.",
@@ -747,9 +761,16 @@ internal static partial class Translations
         ["WG_Window"] = "Waiting for the official WeGame page",
         ["WG_Size"] = "Waiting for the verified WeGame size and scale",
         ["WG_Selected"] = "Waiting for the NIKKE home page and QQ channel",
-        ["WG_Controls"] = "The WeGame control layout or position has changed.",
+        ["WG_Controls"] = "The WeGame button structure or position changed.",
         ["WG_Attention"] = "Could not verify a single Start button, or WeGame shows a login or update prompt.",
         ["WG_Stale"] = "WeGame took too long to verify. No click sent.",
+        ["WG_UpdateCheck"] = "Checking the WeGame update button and download size",
+        ["WG_Updating"] = "Waiting for the WeGame page to finish updating",
+        ["WG_UpdateSent"] = "Update requested. Check its progress in WeGame",
+        ["WG_ResourceRestart"] = "Update verified. The original client exited. Waiting for WeGame",
+        ["WG_ResourceReady"] = "Resources checked. Waiting for the helper to start",
+        ["WG_ResourceInput"] = "Desktop input is still in use. Wait for the resource check to release it and try again.",
+        ["WG_ResourceStop"] = "Could not verify resource progress or client. Helper not started",
         ["WG_Start"] = "Waiting for an enabled WeGame start button",
         ["WG_Changed"] = "WeGame or desktop input changed. No click sent.",
         ["WG_Idle"] = "Waiting for WeGame and an idle desktop",
@@ -1004,9 +1025,9 @@ internal static partial class Translations
         ["Sched_PowerExecutingLog"] = "Running power action: {0}.",
         ["Sched_PowerFailed"] = "{0} failed: {1}",
         ["Sched_SkippedBusyLog"] = "{0} Skipped because the queue was busy at the time of the check.",
-        ["Sched_SkippedPriorLog"] = "{0} Skipped. Projects succeeded on the planned or current game day.",
+        ["Sched_SkippedPriorLog"] = "{0} Skipped. The queue recorded success on the planned or current game day.",
         ["Sched_SkippedEmptyLog"] = "Scheduled run at {0} skipped: the queue is empty.",
-        ["Sched_SkippedDoneLog"] = "Scheduled run at {0} skipped: every queued project has already finished today.",
+        ["Sched_SkippedDoneLog"] = "{0} Skipped. The queue recorded success today.",
         ["Sched_TriggeredLog"] = "{0} Requested a scheduled queue start.",
     };
 }

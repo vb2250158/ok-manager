@@ -72,7 +72,10 @@ public static partial class OfficialLauncher
             StringComparison.OrdinalIgnoreCase) ? WeGameTerms.Verified : WeGameTerms.Changed;
     }
 
-    internal static string? CheckWeGamePixels(WeGameVisual page, byte[] bgr)
+    internal static string? CheckWeGamePixels(WeGameVisual page, byte[] bgr) =>
+        CheckWeGamePixels(page, bgr, null);
+
+    internal static string? CheckWeGamePixels(WeGameVisual page, byte[] bgr, WeGameOffer? offer)
     {
         if (!IsWeGameVisual(page) || bgr.Length != page.Width * page.Height * 3) return Loc.Get("WG_Size");
         int Index(int x, int y) => (y * page.Width + x) * 3;
@@ -106,6 +109,26 @@ public static partial class OfficialLauncher
         if (blue < 75 || title.Count(b => b == 1) is < 2000 or > 4000 ||
             home.Count(b => b == 1) is < 180 or > 550 || channel.Count(b => b == 1) is < 200 or > 500 ||
             !Matches([.. title, .. home, .. channel], page.SelectionSha256)) return Loc.Get("WG_Selected");
+
+        if (offer != null)
+        {
+            if (!offer.Valid || CheckWeGameTerms(page, bgr) != WeGameTerms.Absent ||
+                WeGamePoint.CentrePanel(bgr)) return Loc.Get("WG_UpdateCheck");
+            var glyph = Mask(offer.Label, 180);
+            if (glyph.Count(v => v == 1) is < 500 or > 1100 || !Matches(glyph, offer.Mask) ||
+                !WeGamePoint.SingleGlyph(bgr, offer.Label)) return Loc.Get("WG_UpdateCheck");
+            // The size adds dark strokes. Check the orange rails above and
+            // below the whole caption instead of weakening the Start mask.
+            int enabled = 0;
+            for (var y = 970; y < 1030; y++)
+                for (var x = 1430; x < 1750; x++)
+                {
+                    if (y is >= 983 and < 1023) continue;
+                    var i = Index(x, y);
+                    if (bgr[i] < 170 && bgr[i + 1] is > 140 and < 230 && bgr[i + 2] > 240) enabled++;
+                }
+            return enabled >= 320 * 20 * 95 / 100 ? null : Loc.Get("WG_UpdateCheck");
+        }
 
         // Hover animates the icon to the left of the label, not the label itself.
         var label = Mask(WeGameLabel, 180);
@@ -266,7 +289,7 @@ public static partial class OfficialLauncher
     }
 
     private static string? ReadWeGamePair(WeGameSequence sequence, WeGameVisual page, Window host, Rectangle rect,
-        Func<bool> visible, Func<bool> unchanged, CancellationToken token)
+        Func<bool> visible, Func<bool> unchanged, CancellationToken token, WeGameOffer? offer)
     {
         using var dpi = new PhysicalPixels();
         if (!dpi.Ready || !visible()) return Loc.Get("WG_Visible");
@@ -278,13 +301,15 @@ public static partial class OfficialLauncher
         {
             token.ThrowIfCancellationRequested();
             if (!visible()) return Loc.Get("WG_Visible");
-            if (sequence.Hovered && page.CheckedTermsSha256 != null)
+            if (sequence.Hovered && (offer != null || page.CheckedTermsSha256 != null))
             {
-                var expected = WeGamePoint.PointAt(0);
+                var expected = offer?.PointAt(0) ?? WeGamePoint.PointAt(0);
                 expected.Offset(rect.Location);
                 if (!GetCursorPos(out var actual) || actual != expected) return Loc.Get("WG_Changed");
             }
-            if (CheckWeGameFrame(page, pixels, sequence.Hovered, token) is { } issue) return issue;
+            var issue = offer == null ? CheckWeGameFrame(page, pixels, sequence.Hovered, token)
+                : CheckUpdateFrame(page, pixels, offer, token);
+            if (issue != null) return issue;
         }
         finally { Array.Clear(pixels); }
 
@@ -299,13 +324,13 @@ public static partial class OfficialLauncher
         }
         WeGamePoint.Sample Read(int index)
         {
-            var p = WeGamePoint.PointAt(index);
+            var p = offer?.PointAt(index) ?? WeGamePoint.PointAt(index);
             p.Offset(rect.Location);
             if (!Same()) return new(changed);
             if (GetAncestor(WindowFromPoint(p), 2) != host.Handle) return new(ControlFault.PointRoot);
-            var nodes = WeGamePoint.ReadNodes(p, host.Pid, Same, token, out var foreign);
+            var nodes = WeGamePoint.ReadNodes(p, host.Pid, Same, token, out var foreign, offer);
             if (!Same()) return new(changed);
-            var sample = WeGamePoint.Inspect(host.Pid, rect, nodes);
+            var sample = WeGamePoint.Inspect(host.Pid, rect, nodes, offer);
             if (sample.Hit != null) return sample;
             return foreign ? new(ControlFault.NodeProcess) : changed != ControlFault.None ? new(changed) : sample;
         }
@@ -320,6 +345,8 @@ public static partial class OfficialLauncher
         internal Action<string>? Report { get; init; }
         private Window? _owner;
         private Window? _previousBackground;
+        internal WeGameUpdateFlow Update { get; } = new();
+        internal Func<Window, bool>? ReentryValid { get; init; }
 
         // Only used after the verified Start action. A background observation
         // must never count towards the two ready samples or confer ownership.
@@ -361,13 +388,16 @@ public static partial class OfficialLauncher
             return ObserveWeGameClient(verified, client,
                 pid => ProcessAncestry.SnapshotParentIds().GetValueOrDefault(pid), HasLaunchOrigin);
         }
-        if (browser == null || owner == null) return new(Step.Wait, Reason: Loc.Get("WG_Window"));
+        if (browser == null || owner == null || !shortcut.Update.SameWindow(browser))
+            return shortcut.Update.Wait();
+        WeGameOffer? offer = null;
+        var initial = true; var busy = false;
         var sequence = new WeGameSequence();
         string? CheckText(Rectangle area, Func<bool> visible, Func<bool> unchanged)
         {
             try
             {
-                var issue = ObserveWeGamePage(ct => ReadWeGamePair(sequence, page, browser, area, visible, unchanged, ct), token);
+                var issue = ObserveWeGamePage(ct => ReadWeGamePair(sequence, page, browser, area, visible, unchanged, ct, offer), token);
                 if (issue != null) sequence.ReportFailure(shortcut.Report, token);
                 return issue;
             }
@@ -377,7 +407,32 @@ public static partial class OfficialLauncher
         {
             if (!sequence.Complete)
             {
-                if (WeGameImageIssue(page, pixels) is { } issue) return issue;
+                if (offer != null) return CheckWeGamePixels(page, pixels, offer);
+                if (WeGameImageIssue(page, pixels) is { } issue)
+                {
+                    if (initial && shortcut.ReentryValid == null && profile.UpdateButton == "更新")
+                    {
+                        try
+                        {
+                            var detected = ObserveWeGamePage(ct =>
+                            {
+                                var copy = pixels.ToArray();
+                                try { return ReadWeGameOffer(copy, ct); }
+                                finally { Array.Clear(copy); }
+                            }, token, 750);
+                            busy = detected.Busy;
+                            if (busy) return Loc.Get("WG_Updating");
+                            if (!shortcut.Update.Pending && detected.Offer != null &&
+                                CheckWeGamePixels(page, pixels, detected.Offer) == null)
+                            {
+                                offer = detected.Offer;
+                                return null; // Discard the Start target. Re-read at the measured update label.
+                            }
+                        }
+                        catch (TimeoutException) { token.ThrowIfCancellationRequested(); return Loc.Get("WG_Stale"); }
+                    }
+                    return issue;
+                }
                 return page.CheckedTermsSha256 != null && sequence.CardReappeared(CheckWeGameTerms(page, pixels))
                     ? Loc.Get("WG_Attention") : null;
             }
@@ -388,15 +443,21 @@ public static partial class OfficialLauncher
                 return ObserveWeGamePage(ct =>
                 {
                     var copy = pixels.ToArray();
-                    try { return CheckWeGameFrame(page, copy, true, ct); }
+                    try { return offer == null ? CheckWeGameFrame(page, copy, true, ct) : CheckUpdateFrame(page, copy, offer, ct); }
                     finally { Array.Clear(copy); }
                 }, token, 750);
             }
             catch (TimeoutException) { token.ThrowIfCancellationRequested(); return Loc.Get("WG_Stale"); }
         }
-        return InspectVisualPage(profile, browser, new("WG", "CefTopWindow", page.RootSha256, page.Width,
+        var visual = new VisualPage("WG", "CefTopWindow", page.RootSha256, page.Width,
             page.Height, page.Dpi, WeGameAction, owner, CheckPixels,
-            () => WeGameOwner(profile, browser) == owner, CheckText, deadline), token);
+            () => WeGameOwner(profile, browser) == owner && (shortcut.ReentryValid?.Invoke(browser) ?? true),
+            CheckText, deadline);
+        var result = InspectVisualPage(profile, browser, visual, token);
+        initial = false;
+        if (result.Step == Step.Start && offer != null)
+            result = InspectVisualPage(profile, browser, visual with { Target = offer.Target }, token);
+        return shortcut.Update.Observe(browser, result, offer != null, busy, token);
     }
 
 

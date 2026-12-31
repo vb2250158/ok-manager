@@ -330,6 +330,117 @@ public sealed class GitSourcesTests : IDisposable
         }
     }
 
+    [GitTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task GitUpdate_VerifiesIgnoredSubmodulesAfterPartialUpdate(bool failSecond, bool nested)
+    {
+        var dir = Path.Combine(_tempRoot, "checkout");
+        async Task Init(string path)
+        {
+            Directory.CreateDirectory(path);
+            await GitCli.CheckedAsync(path, ["init", "-q", "--template=", "--initial-branch=qa"]);
+            await GitCli.CheckedAsync(path, ["config", "core.hooksPath", ".git/no-hooks"]);
+            await GitCli.CheckedAsync(path, ["config", "submodule.recurse", "false"]);
+            await GitCli.CheckedAsync(path, ["config", "user.name", "Fixture"]);
+            await GitCli.CheckedAsync(path, ["config", "user.email", "fixture@example.invalid"]);
+        }
+        async Task<string> Commit(string path, string label)
+        {
+            File.WriteAllText(Path.Combine(path, "main.py"), label + "\n");
+            await GitCli.CheckedAsync(path, ["add", "-f", "main.py"]);
+            await GitCli.CheckedAsync(path, ["commit", "-q", "--no-gpg-sign", "-m", label]);
+            return await GitCli.CheckedAsync(path, ["rev-parse", "HEAD"]);
+        }
+
+        async Task AddLink(string parent, string name, string revision)
+        {
+            Task<string> Git(params string[] args) => GitCli.CheckedAsync(parent, args);
+            await Git("config", "-f", ".gitmodules", $"submodule.{name}.path", name);
+            await Git("config", "-f", ".gitmodules", $"submodule.{name}.url", "./" + name);
+            await Git("config", $"submodule.{name}.url", "./" + name);
+            await Git("config", $"submodule.{name}.ignore", "all");
+            await Git("add", "-f", ".gitmodules");
+            await Git("update-index", "--add", "--cacheinfo", "160000", revision, name);
+        }
+
+        await Init(dir);
+        var container = nested ? Path.Combine(dir, "wrapper") : dir;
+        if (nested) await Init(container);
+        // Both commits already exist locally. The failed checkout needs no fetch or network.
+        var links = new List<(string Path, string Old, string Next)>();
+        foreach (var name in new[] { "a first", "b" })
+        {
+            var path = Path.Combine(container, name);
+            await Init(path);
+            var before = await Commit(path, "before");
+            var after = await Commit(path, "after");
+            await GitCli.CheckedAsync(path, ["checkout", "-q", "--detach", before]);
+            await AddLink(container, name, before);
+            links.Add((path, before, after));
+        }
+        if (!failSecond)
+        {
+            // An intentionally uninitialized module is not a mismatched checkout.
+            await AddLink(container, "unused", links[0].Old);
+            await GitCli.CheckedAsync(container, ["config", "submodule.unused.update", "none"]);
+        }
+        var old = await Commit(container, "old");
+        foreach (var link in links)
+            await GitCli.CheckedAsync(container, ["update-index", "--cacheinfo", "160000", link.Next, Path.GetFileName(link.Path)]);
+        var next = await Commit(container, "new");
+        if (nested)
+        {
+            await GitCli.CheckedAsync(container, ["checkout", "-q", "--detach", old]);
+            await AddLink(dir, "wrapper", old);
+            old = await Commit(dir, "original");
+            await GitCli.CheckedAsync(dir, ["update-index", "--cacheinfo", "160000", next, "wrapper"]);
+            next = await Commit(dir, "updated");
+        }
+        await GitCli.CheckedAsync(dir, ["update-ref", "refs/tags/v2.0", next]);
+        await GitCli.CheckedAsync(dir, ["checkout", "-q", "--detach", old]);
+        File.WriteAllText(Path.Combine(links[0].Path, "notes.txt"), "untracked");
+        var venv = Directory.CreateDirectory(Path.Combine(dir, ".venv", "Scripts"));
+        File.WriteAllText(Path.Combine(venv.FullName, "python.exe"), "");
+        var indexLock = Path.Combine(links[1].Path, ".git", "index.lock");
+        if (failSecond) File.WriteAllText(indexLock, "other writer");
+
+        using var logs = new LogHubService(new AppPaths(_tempRoot));
+        var service = new GitCheckoutService(logs);
+        var manifest = new ScriptManifest
+        {
+            Id = "fixture", InstallDirectory = dir, Source = new DownloadSource { Type = DownloadSourceType.GitCheckout }
+        };
+        var error = await Record.ExceptionAsync(() => service.UpdateAsync(
+            manifest, new ReleaseInfo { TagName = "v2.0" }, null, CancellationToken.None));
+
+        Assert.Equal(links[0].Next, await GitCli.CheckedAsync(links[0].Path, ["rev-parse", "HEAD"]));
+        Assert.Equal(failSecond ? links[1].Old : links[1].Next,
+            await GitCli.CheckedAsync(links[1].Path, ["rev-parse", "HEAD"]));
+        Assert.Equal("untracked", File.ReadAllText(Path.Combine(links[0].Path, "notes.txt")));
+        Assert.Empty(await GitCli.CheckedAsync(dir, ["status", "--porcelain", "--untracked-files=no"]));
+        if (failSecond)
+        {
+            Assert.Equal("other writer", File.ReadAllText(indexLock));
+            var failure = Assert.IsType<GitCheckoutRecoveryException>(error);
+            var pending = Assert.IsType<GitRepair>(failure.Repair);
+            Assert.True(pending.Submodules && pending.ModuleUpdateStarted);
+            var repair = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                service.RepairAsync(manifest, pending, false, null, CancellationToken.None));
+            Assert.Equal(Loc.Get("Git_RepairModules"), repair.Message);
+            Assert.Equal(links[1].Old, await GitCli.CheckedAsync(links[1].Path, ["rev-parse", "HEAD"]));
+            Assert.Contains(Loc.Get("Git_RecoveryUnconfirmed"), error.Message);
+            Assert.DoesNotContain(Loc.Format("Git_PreviousCommit", old[..12]), error.Message);
+        }
+        else
+        {
+            Assert.Null(error);
+            Assert.False(GitCheckoutService.IsGitCheckout(Path.Combine(container, "unused")));
+        }
+        Assert.Equal(next, await GitCli.CheckedAsync(dir, ["rev-parse", "HEAD"]));
+    }
+
     private sealed class InlineProgress(Action<InstallProgressReport> report) : IProgress<InstallProgressReport>
     {
         public void Report(InstallProgressReport value) => report(value);
@@ -340,9 +451,8 @@ public sealed class GitSourcesTests : IDisposable
         try
         {
             // Git marks loose objects read-only on Windows.
-            var objects = Path.Combine(_tempRoot, "checkout", ".git", "objects");
-            if (Directory.Exists(objects))
-                foreach (var file in Directory.EnumerateFiles(objects, "*", SearchOption.AllDirectories))
+            foreach (var file in Directory.EnumerateFiles(_tempRoot, "*", SearchOption.AllDirectories))
+                if ((File.GetAttributes(file) & FileAttributes.ReadOnly) != 0)
                     File.SetAttributes(file, FileAttributes.Normal);
             Directory.Delete(_tempRoot, recursive: true);
         }

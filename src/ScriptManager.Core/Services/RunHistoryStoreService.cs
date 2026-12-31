@@ -246,7 +246,7 @@ public sealed partial class RunHistoryStoreService
             var baseText = item.Status switch
             {
                 RunHistoryItemStatus.Succeeded => totalIssues > 0 ? $"已完成，发现 {totalIssues} 个问题" : "已完成，未发现问题",
-                RunHistoryItemStatus.Cancelled => "已手动停止",
+                RunHistoryItemStatus.Cancelled => "执行已取消",
                 _ => string.IsNullOrWhiteSpace(item.ErrorMessage) ? $"执行失败（退出码 {item.ExitCode}）" : item.ErrorMessage
             };
             return (outcome, baseText);
@@ -422,7 +422,7 @@ public sealed partial class RunHistoryStoreService
             if (hasCode) exitCode = parsedCode;
 
             // Commands and logs can quote earlier runs. Only result markup describes this process.
-            var stopped = code == "—（已停止）" || StoppedResultRegex().IsMatch(html);
+            var stopped = code is "—（已停止）" or "—（已取消）" || StoppedResultRegex().IsMatch(html);
             var failed = FailedResultRegex().IsMatch(html);
             issueCount = IssueArticleRegex().Matches(html).Count;
 
@@ -492,7 +492,7 @@ public sealed partial class RunHistoryStoreService
     [GeneratedRegex("""<div class=["']verdict bad["']>|<span class=["']badge bad["']>运行失败</span>""", RegexOptions.CultureInvariant)]
     private static partial Regex FailedResultRegex();
 
-    [GeneratedRegex("""<div class=["']verdict warn["']>已手动停止</div>""", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""<div class=["']verdict warn["']>(?:已手动停止|执行已取消)</div>""", RegexOptions.CultureInvariant)]
     private static partial Regex StoppedResultRegex();
 
     [GeneratedRegex(@"<meta\b[^<>]*\bok-manager-report-id\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]

@@ -150,6 +150,16 @@ public sealed class AppPaths
                 return direct with { EnvironmentVariables = MergeEnvironment(direct.EnvironmentVariables, manifest.EnvironmentVariables) };
         }
 
+        // A built-in project may ship a batch launcher (e.g. NKAS start_nkas.bat): CreateProcess cannot
+        // execute batch files directly, so wrap them in cmd like custom scripts do.
+        var extension = Path.GetExtension(launcherPath);
+        if (string.Equals(extension, ".bat", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(extension, ".cmd", StringComparison.OrdinalIgnoreCase))
+        {
+            var batch = CustomScriptService.ResolveLaunch(launcherPath, effectiveArgs, ResolveWorkingDirectory(manifest));
+            return batch with { EnvironmentVariables = MergeEnvironment(batch.EnvironmentVariables, manifest.EnvironmentVariables) };
+        }
+
         var launch = new ResolvedScriptLaunch(
             launcherPath,
             effectiveArgs,

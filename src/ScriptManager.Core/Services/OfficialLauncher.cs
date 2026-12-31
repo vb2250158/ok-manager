@@ -16,6 +16,7 @@ public sealed record OfficialLauncherProfile(
     EndfieldPage? EndfieldPage = null, WeGameVisual? WeGameVisual = null)
 {
     public bool CloseOwnedLauncher { get; init; }
+    public HoyoVisual? HoyoVisual { get; init; }
 }
 
 public static partial class OfficialLauncher
@@ -165,6 +166,8 @@ public static partial class OfficialLauncher
         if (profile.WeGameVisual is { } weGame &&
             (profile.WeGameEntrySha256 == null || profile.StartButton != "启动" || !IsWeGameVisual(weGame)))
             return Localization.Loc.Get("WG_Binding");
+        if (profile.HoyoVisual is { } hyp && (id != "zzz-od" || !IsHoyoVisual(profile, hyp)))
+            return Localization.Loc.Get("HY_Binding");
         if (profile.EndfieldPage is { } page &&
             (id != "ok-end-field" || profile.Arguments is not ["--game=endfield", "--reason=4"] ||
              profile.StartButton != "开始游戏" || profile.UiLauncherPath is not { } view || !Matches(view, "Games.exe") ||

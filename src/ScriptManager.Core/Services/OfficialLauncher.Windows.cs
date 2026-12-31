@@ -16,6 +16,7 @@ public static partial class OfficialLauncher
         internal Window? WeGameBackground { get; init; }
         internal NtePair? Nte { get; init; }
         internal KuroAnchor? Kuro { get; init; }
+        internal bool BlankHoyoShell { get; init; }
         internal Func<bool>? TryOpenEndfield { get; init; }
         internal SilverStage SilverWait { get; init; } = SilverStage.Button;
     }
@@ -30,7 +31,8 @@ public static partial class OfficialLauncher
         PrepareHelperAsync(id, profile, helper, cancellationToken, report, mainDesktop: false);
 
     internal static async Task<CloseRequest?> PrepareHelperAsync(string id, OfficialLauncherProfile? profile,
-        ProcessStartInfo helper, CancellationToken cancellationToken, Action<string>? report, bool mainDesktop)
+        ProcessStartInfo helper, CancellationToken cancellationToken, Action<string>? report, bool mainDesktop,
+        DesktopHandoff? handoff = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IsClient(helper.FileName)) throw new InvalidOperationException("助手路径指向游戏本体。");
@@ -39,10 +41,15 @@ public static partial class OfficialLauncher
         if (helper.UseShellExecute)
             throw new InvalidOperationException("助手需要管理员权限，请以管理员身份运行 OK-Manager。");
 
+        using var probe = id == WeGameId ? OpenWeGameProbe(helper) : null;
+        if (probe != null && (!mainDesktop || profile.WeGameVisual == null)) throw ResourceStopped();
+        using var reservation = probe == null ? null : DesktopInputs.Enter(true);
+        var binding = probe == null ? null : ResourceBinding.Capture(probe.Name);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         // A busy thread pool can deliver CancelAfter late. Check the same deadline before physical input.
         var kuro = CanRecoverKuroUpdate(id, profile) ? new KuroUpdate() : null;
         long? deadline = kuro != null || profile.WeGameVisual != null || profile.EndfieldPage != null ||
+            profile.HoyoVisual != null ||
             (id == "ok-nte" && profile.UiLauncherSha256 != null)
             ? Environment.TickCount64 + profile.TimeoutSeconds * 1000L : null;
         timeout.CancelAfter(TimeSpan.FromSeconds(profile.TimeoutSeconds));
@@ -118,12 +125,32 @@ public static partial class OfficialLauncher
                 Volatile.Write(ref reason, "等待鸣潮启动更新或登录画面");
                 window = await InspectStartupAsync(profile, helper, origin, window, startup).ConfigureAwait(false);
             }
+            if (probe != null && binding != null)
+            {
+                if (startedHere != (origin != null) || shortcut == null) throw ResourceStopped();
+                // Initial launch has already met its original deadline. One
+                // bounded preparation phase, still linked to the queue stop.
+                CheckLaunchDeadline(waitToken, deadline, Environment.TickCount64);
+                const int preparation = 20 * 60 * 1000;
+                var expires = GetTickCount64() + preparation;
+                deadline = Environment.TickCount64 + preparation;
+                timeout.CancelAfter(preparation);
+                Volatile.Write(ref reason, Localization.Loc.Get("WG_ResourceStop"));
+                (window, origin) = await CheckWeGameResourcesAsync(profile, helper, probe.Name,
+                    window, origin, shortcut, report, deadline.Value, expires, waitToken, binding).ConfigureAwait(false);
+                handoff?.ResourceReady();
+                // A self-restarted game is attach-only, with no inherited close lease.
+                startedHere = origin != null;
+            }
             startup?.Check();
             endfield?.ClientReady();
             CheckLaunchDeadline(token, deadline, Environment.TickCount64);
             foreach (var (key, value) in ClientEnvironment(id, window)) helper.Environment[key] = value;
-            if (!startedHere || !profile.CloseStartedClient || !IsNewClient(id, origin, window)) return null;
+            var recheck = handoff != null && CanObserveAp(id, profile, mainDesktop, startedHere, origin, window);
+            if (!startedHere || (!profile.CloseStartedClient && !recheck) || !IsNewClient(id, origin, window)) return null;
             var verified = SupportsFailureRelease(id) && HasLaunchOrigin(origin!, window);
+            if (recheck && verified) handoff!.StartedAp = window;
+            if (!profile.CloseStartedClient) return null;
             return new CloseRequest(window, verified, profile.WeGameVisual != null,
                 verified ? SilverSession.Capture(silverRoot, profile, origin!.Host) : null);
         }
@@ -134,6 +161,8 @@ public static partial class OfficialLauncher
             if (nte != null)
                 throw new TimeoutException(NteTimeout(profile, Volatile.Read(ref startedHere),
                     Localization.Loc.CurrentLanguage, nte.UpdateSent));
+            if (profile.HoyoVisual != null)
+                throw new TimeoutException(Localization.Loc.Format("HY_TimeoutFmt", Volatile.Read(ref reason)));
             if (profile.WeGameVisual != null)
                 throw new TimeoutException(Localization.Loc.Format("WG_TimeoutFmt", Volatile.Read(ref reason)));
             if (profile.EndfieldPage != null)
@@ -241,6 +270,9 @@ public static partial class OfficialLauncher
         var uiRunning = false;
         if (profile.UiLauncherPath is { } ui)
             launcher = FindWindow(ui, null, out uiRunning) ?? launcher;
+        if (profile.HoyoVisual != null && ((launcher == null && (rootRunning || uiRunning)) ||
+            HasOtherHoyoHost(launcher?.Pid)))
+            return new(Step.Wait, Reason: Localization.Loc.Get("HY_Window"));
         if (launcher == null && silver?.AwaitExit(rootRunning || uiRunning, OriginalProcessExited) is { } pending)
             return pending;
         if (endfield != null)
@@ -260,6 +292,9 @@ public static partial class OfficialLauncher
             try
             {
                 var state = InspectControls(profile, launcher);
+                if (state.BlankHoyoShell && profile.HoyoVisual is { } hyp)
+                    return InspectHoyoVisual(profile, launcher, hyp, token, deadline);
+                if (profile.HoyoVisual != null) return PreserveHoyoSelection(profile, launcher, state);
                 if (state.Nte != null)
                     return PlanNteAction(profile, launcher, state, token, deadline);
                 // A real HYP shortcut can select a game in a window already showing another game.
@@ -282,6 +317,11 @@ public static partial class OfficialLauncher
         foreach (var argument in profile.Arguments ?? []) start.ArgumentList.Add(argument);
         void OpenRoot()
         {
+            if (profile.HoyoVisual is { } hyp)
+            {
+                static bool Running(string path) { FindWindow(path, null, out var found); return found; }
+                CheckHoyoOpen(profile, hyp, Running, () => HasOtherHoyoHost(null), token, deadline);
+            }
             if (silver?.Root is { } root && !rootRunning && !uiRunning)
             {
                 root.StartInfo = start;
@@ -410,9 +450,15 @@ public static partial class OfficialLauncher
         List<System.Windows.Rect>? nteExtras = null;
         var nteConflict = false;
         var controls = releaseOnly ? SilverReleaseFrame(root) : root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+        // The visual fallback can only replace an empty accessibility shell. A real page,
+        // actionable control or uncertain provider must remain on the ordinary UIA route.
+        var blankHoyo = profile.HoyoVisual != null && hoyo != null && controls.Count is > 0 and <= 7;
         foreach (AutomationElement element in controls)
         {
             var control = releaseOnly ? element.Cached : element.Current;
+            if (blankHoyo && !IsHoyoShellNode(window.Pid, control.ProcessId, control.ControlType.Id,
+                control.Name.Trim(), control.IsPassword, element.TryGetCurrentPattern(InvokePattern.Pattern, out _)))
+                blankHoyo = false;
             // A nested NTE update is a single physical action. Never also queue an Invoke on
             // either member, even if the launcher advertises only one (or no) Invoke pattern.
             var offscreen = control.IsOffscreen;
@@ -517,6 +563,8 @@ public static partial class OfficialLauncher
         if (!login && nte != null && (nte.Count > 0 || updates.Count == 0))
             return ChooseNteAction(window, nte.Count, starts.Count, updates.Count, nteConflict || !IsNteHost(profile, window),
                 () => ReadNtePair(root, window, nte[0], nte[1]), nteExtras);
+        if (blankHoyo && !activePage && !otherPage && !login && tabs.Count == 0 && starts.Count == 0 && updates.Count == 0)
+            return new(Step.Wait, Reason: Localization.Loc.Get("HY_Selected")) { BlankHoyoShell = true };
         if (activePage && !otherPage && !login && updates.Count == 0 && hoyo?.Count is 2 or 4 &&
             MatchHoyoButtons(profile, window, hoyo.Select(ReadHoyoButton).ToArray()) is { } pair)
             return new(Step.Start, starts[0], Reason: "等待米哈游游戏窗口出现", LauncherOwner: window, Pair: pair);

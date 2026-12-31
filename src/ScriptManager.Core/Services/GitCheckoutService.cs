@@ -409,6 +409,9 @@ public sealed partial class GitCheckoutService
         var status = await GitCheckedAsync(checkout, ["status", "--porcelain", "--untracked-files=no"], ct).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(status) || await CurrentBranchAsync(checkout, ct).ConfigureAwait(false) != branch)
             throw new InvalidOperationException(Loc.Get("Git_CheckoutChanged"));
+        // ignore=all can hide a different HEAD from the parent status.
+        if ((await SubmodulesAsync(checkout, ct).ConfigureAwait(false)).Any(row => row[0] is not (' ' or '-')))
+            throw new InvalidOperationException(Loc.Get("Git_CheckoutChanged"));
         return await CommitAsync(checkout, "HEAD", ct).ConfigureAwait(false);
     }
 

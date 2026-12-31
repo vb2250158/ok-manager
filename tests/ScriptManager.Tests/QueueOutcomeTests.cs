@@ -235,7 +235,7 @@ public sealed class QueueOutcomeTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task ReportDistinguishesQueueTimeoutFromUserStop(bool timedOut)
+    public async Task ReportDistinguishesQueueTimeoutFromCancellation(bool timedOut)
     {
         var runner = new Runner(_logs, [], false, true, ExecutionSessionMode.ChildSession, false);
         var coordinator = new ScriptExecutionCoordinator([runner], _logs, _paths,
@@ -245,8 +245,11 @@ public sealed class QueueOutcomeTests : IDisposable
         Assert.Equal(timedOut, result.TimedOut);
         Assert.Equal(!timedOut, result.WasCancelled);
         var report = File.ReadAllText(result.ReportPath!);
-        Assert.Contains(timedOut ? "运行超过 90 分钟" : "已手动停止", report);
-        Assert.Equal(!timedOut, report.Contains("已手动停止"));
+        Assert.Contains(timedOut ? "运行超过 90 分钟" : "执行已取消", report);
+        Assert.DoesNotContain("已手动停止", report);
+        Assert.DoesNotContain("—（已停止）", report);
+        Assert.Equal(!timedOut, report.Contains("—（已取消）"));
+        Assert.Equal(!timedOut, report.Contains("执行已取消"));
     }
 
     [Theory]

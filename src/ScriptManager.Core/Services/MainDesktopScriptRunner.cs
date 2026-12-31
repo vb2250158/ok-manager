@@ -66,6 +66,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
 
         try
         {
+            using var input = OfficialLauncher.EnterDesktopRun();
             var psi = new ProcessStartInfo
             {
                 FileName = exePath,
@@ -102,13 +103,14 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                 }
             }
 
+            var handoff = new OfficialLauncher.DesktopHandoff(launch.OfficialLauncher);
             var close = await OfficialLauncher.PrepareHelperAsync(manifest.Id, launch.OfficialLauncher, psi,
-                active.Cts.Token, message => _logs.LogInfo(manifest.Id, message, "Runner"), mainDesktop: true)
+                active.Cts.Token, message => _logs.LogInfo(manifest.Id, message, "Runner"), mainDesktop: true, handoff: handoff)
                 .ConfigureAwait(false);
-            if (launch.OfficialLauncher is { HandoffForeground: true } profile)
+            if (handoff.Requested is { } profile)
             {
                 var outcome = await OfficialLauncher.HandoffAsync(profile, CaptureWindowIdentity.FromHelper(psi),
-                    () => Volatile.Read(ref _managerWindow), active.Cts.Token).ConfigureAwait(false);
+                    () => Volatile.Read(ref _managerWindow), active.Cts.Token, handoff.StartedAp).ConfigureAwait(false);
                 _logs.LogInfo(manifest.Id, Localization.Loc.Get($"Handoff_{outcome}"), "Runner");
             }
             var process = new Process { StartInfo = psi, EnableRaisingEvents = true };

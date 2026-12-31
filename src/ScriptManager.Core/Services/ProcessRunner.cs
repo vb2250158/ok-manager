@@ -47,7 +47,8 @@ public static class ProcessRunner
         Action<string>? onLine = null,
         IReadOnlyDictionary<string, string>? environment = null,
         CancellationToken cancellationToken = default,
-        IQueueInstallProcess? queueInstall = null)
+        IQueueInstallProcess? queueInstall = null,
+        OfficialLauncher.ResourceChild? inputProbe = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -71,6 +72,12 @@ public static class ProcessRunner
             foreach (var (key, value) in environment)
                 psi.Environment[key] = value;
         }
+
+        // An input probe must release its own keys before exiting. Never route
+        // that isolated contract through the generic console-tool kill path.
+        if (inputProbe != null && consumeStdout != null && onLine != null && queueInstall == null)
+            return await inputProbe.RunAsync(psi, consumeStdout, onLine, cancellationToken).ConfigureAwait(false);
+        if (inputProbe != null) throw new ArgumentException(nameof(inputProbe));
 
         if (queueInstall is not null)
             return await queueInstall.RunAsync(psi, onLine, cancellationToken).ConfigureAwait(false);

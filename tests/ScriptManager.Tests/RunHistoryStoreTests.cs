@@ -370,6 +370,9 @@ public sealed class RunHistoryStoreTests : IAsyncLifetime
     [InlineData("0", "<div class='verdict bad'>失败</div>", "", RunHistoryItemStatus.Failed)]
     [InlineData("—（已停止）", "", "", RunHistoryItemStatus.Cancelled)]
     [InlineData("", "<div class=\"verdict warn\">已手动停止</div>", "运行失败", RunHistoryItemStatus.Cancelled)]
+    [InlineData("", "<div class=\"verdict warn\">执行已取消</div>", "运行失败", RunHistoryItemStatus.Cancelled)]
+    [InlineData("0", "", "上次执行已取消", RunHistoryItemStatus.Succeeded)]
+    [InlineData("—（已取消）", "", "", RunHistoryItemStatus.Cancelled)]
     public void LegacyProcessStatusUsesOnlyResultFields(string code, string fields, string log, RunHistoryItemStatus expected)
     {
         var entry = DiscoverLegacy($"{fields}<dt>退出码</dt><dd>{code}</dd><pre>{log}</pre>");
@@ -382,6 +385,7 @@ public sealed class RunHistoryStoreTests : IAsyncLifetime
 
     [Theory]
     [InlineData("<pre>已手动停止</pre>")]
+    [InlineData("<pre>执行已取消</pre>")]
     [InlineData("<div class=\"verdict good\">已完成</div>")]
     [InlineData("<meta name=\"ok-manager-report-id\" content=\"bad\"><dt>退出码</dt><dd>0</dd>")]
     public void LegacyReportCannotInventAnExitOrDowngradeDetachedEvidence(string fields)

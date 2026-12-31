@@ -8,7 +8,13 @@ public static partial class OfficialLauncher
 {
     // Only the Agent is compiled against the Windows OCR API. Load the static
     // recognizer from this installation, never a user-configurable path or entry point.
-    internal static Func<byte[], CancellationToken, bool> LoadWeGameOcr()
+    internal static Func<byte[], CancellationToken, bool> LoadWeGameOcr() =>
+        LoadLauncherOcr<Func<byte[], CancellationToken, bool>>("IsLaunchPage");
+
+    private static Func<byte[], CancellationToken, System.Drawing.Rectangle?> LoadHoyoOcr() =>
+        LoadLauncherOcr<Func<byte[], CancellationToken, System.Drawing.Rectangle?>>("FindHoyoStart");
+
+    private static T LoadLauncherOcr<T>(string method) where T : Delegate
     {
         if (!Environment.Is64BitProcess || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
             throw new PlatformNotSupportedException();
@@ -44,7 +50,7 @@ public static partial class OfficialLauncher
             throw new InvalidOperationException(Loc.Get("WG_Ocr"));
 
         return agent.GetType("ScriptManager.Agent.WeGameOcr", throwOnError: true)!
-            .GetMethod("IsLaunchPage", BindingFlags.Public | BindingFlags.Static)!
-            .CreateDelegate<Func<byte[], CancellationToken, bool>>();
+            .GetMethod(method, BindingFlags.Public | BindingFlags.Static)!
+            .CreateDelegate<T>();
     }
 }

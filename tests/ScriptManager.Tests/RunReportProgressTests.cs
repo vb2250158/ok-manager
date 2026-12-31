@@ -368,8 +368,8 @@ public sealed class RunReportProgressTests : IAsyncLifetime
     [Theory]
     [InlineData(ScheduleDecision.Busy, "队列忙，未派发")]
     [InlineData(ScheduleDecision.NoProjects, "无可用项目，未派发")]
-    [InlineData(ScheduleDecision.SucceededToday, "助手当天已成功，未派发")]
-    [InlineData(ScheduleDecision.SucceededForPlan, "计划日或当前游戏日已有成功记录，未派发")]
+    [InlineData(ScheduleDecision.SucceededToday, "当天已有队列成功记录，未派发")]
+    [InlineData(ScheduleDecision.SucceededForPlan, "计划日或当前游戏日已有队列成功记录，未派发")]
     [InlineData(ScheduleDecision.Requested, "已请求派发")]
     public async Task ADispatchDecisionIsNotAReceiptAndDoesNotOutliveTheProcess(ScheduleDecision decision, string label)
     {

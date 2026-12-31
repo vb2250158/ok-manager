@@ -3,6 +3,16 @@
 Each release has a `## vX.Y.Z (YYYY-MM-DD)` section. The release workflow copies the section of the
 tagged version into the GitHub release notes, and OK-Manager shows it as the update notes.
 
+## Unreleased · 0.1.67 fork
+
+- Keep the startup safeguard for unreadable settings. A persistent lock or corrupt file stops loading before defaults can overwrite it.
+- For newly launched Azur Promilia clients with foreground handoff enabled, wait for two consecutive checks when the foreground window briefly disappears. These checks leave focus alone.
+- Add optional HoYoPlay calibration for Zenless Zone Zero CN. Verify the selected game, a single start button and an unchecked DX12 box. Calibration is off by default.
+- Distinguish WeGame updates from game launches for NIKKE CN. Helpers without resource checks keep their existing flow. Upgrade helpers using the first resource check protocol to the matching second version. The separate NKAS interface opens through its batch launcher. Its queue command stays the same.
+- Keep the previous report index when writers compete. Reopening reports retries a blocked update.
+- Check submodule revisions after a failed update, even when Git hides submodule changes in the parent repository.
+- Reports distinguish queue success, cancellation and verified reward claims. When a launch time is recorded, the run must finish after launch and within the same game day for the claim to count.
+
 ## v0.1.67 (2026-12-30)
 - The Task plans page has a new **Advanced mode** switch. It is off by default for everyone, including existing users who already had several plans. With it off you only choose one daily start time. At that time, or when catching up, OK-Manager runs the project queue as it is then: its projects, order, tasks and parallel settings.
 - Your earlier plans, times and steps are all kept, but they do not run or wake the PC while advanced mode is off. To keep using them, turn on **Advanced mode** on the Task plans page. It then stays on after a restart, and switching back and forth loses neither set of settings.

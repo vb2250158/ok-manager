@@ -124,8 +124,14 @@ public sealed class M9aAndNkasTests : IDisposable
         Assert.Equal("NKAS_v1.2.0_full-cn.7z", GitHubReleaseService.SelectBestAsset(assets, sources[1].AssetPattern)!.Name);
 
         // Start opens the desktop app; the button run never stops on the idle log line.
-        Assert.Equal("nkas.exe", nkas.Executable);
+        Assert.Equal("start_nkas.bat", nkas.Executable);
         Assert.Null(nkas.CompletionLogPattern);
+
+        // A batch launcher cannot be started by CreateProcess directly: it goes through cmd /c.
+        var guiLaunch = _paths.ResolveLaunch(nkas);
+        Assert.Equal(Path.Combine(Environment.SystemDirectory, "cmd.exe"), guiLaunch.ExecutablePath);
+        Assert.StartsWith("/d /s /c", guiLaunch.Arguments);
+        Assert.Contains("start_nkas.bat", guiLaunch.Arguments);
 
         var queued = ManifestService.CreateQueueRunManifest(nkas);
         Assert.Equal("toolkit/python.exe", queued.Executable);

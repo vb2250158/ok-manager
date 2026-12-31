@@ -7,7 +7,7 @@ namespace ScriptManager.Core.Services.RunAdapters;
 
 /// <summary>
 /// Runs a project's <see cref="ScriptManifest.QueueUpdate"/> before a queue run. NKAS updates itself only from its
-/// launcher (nkas.exe → deploy/installer.py), while the queue starts main.py directly, so fixes never arrived (#50).
+/// launcher (start_nkas.bat → deploy/installer.py), while the queue starts main.py directly, so fixes never arrived (#50).
 /// A failed or timed-out update is logged and the queue run goes ahead on the installed version.
 /// </summary>
 public static class QueueUpdateRunner

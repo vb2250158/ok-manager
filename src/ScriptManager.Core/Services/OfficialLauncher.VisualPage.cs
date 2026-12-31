@@ -28,7 +28,7 @@ public static partial class OfficialLauncher
 
     // A CEF overlay can change without hiding the title or the start label. Recheck
     // the controls after the pointer settles, before reading the final pixels.
-    internal sealed class HoverCheck(Func<string?>? controls, Func<long> clock)
+    internal sealed class HoverCheck(Func<string?>? controls, Func<long> clock, string stale = "WG_Stale")
     {
         private long? _started;
         private long? _image;
@@ -52,7 +52,7 @@ public static partial class OfficialLauncher
                 var issue = controls();
                 token.ThrowIfCancellationRequested();
                 if (issue != null) return issue;
-                if (!Fresh) return Localization.Loc.Get("WG_Stale");
+                if (!Fresh) return Localization.Loc.Get(stale);
                 // A slow final ownership check must not revive a stale screenshot.
                 _image = clock();
             }
@@ -192,7 +192,8 @@ public static partial class OfficialLauncher
 
     private sealed record VisualPage(string Prefix, string WindowClass, string RootSha256, int Width, int Height,
         int Dpi, Rectangle Target, Window Owner, Func<byte[], string?> Match,
-        Func<bool>? OwnerValid = null, Func<Rectangle, Func<bool>, Func<bool>, string?>? ControlIssue = null, long? Deadline = null);
+        Func<bool>? OwnerValid = null, Func<Rectangle, Func<bool>, Func<bool>, string?>? ControlIssue = null,
+        long? Deadline = null, Func<Rectangle?>? DetectedTarget = null);
 
     private static Observation InspectEndfieldPage(OfficialLauncherProfile profile, Window host,
         EndfieldPage page, CancellationToken token, long? deadline) =>
@@ -300,6 +301,16 @@ public static partial class OfficialLauncher
         string? ControlIssue() => page.ControlIssue == null ? null :
             Visible() ? page.ControlIssue(rect, Visible, Still) : Message("Visible");
         if (Verify() is { } reason) return new(Step.Wait, Reason: reason);
+        if (page.DetectedTarget != null)
+        {
+            // The calibrated area only limits the search. Aim at the detected words,
+            // and require the same result on every subsequent frame, including hover.
+            if (page.DetectedTarget() is not { } hit || !area.Contains(hit) || hit.Width <= 10 || hit.Height <= 10)
+                return new(Step.Wait, Reason: Message("Start"));
+            target = new(profile, host, rect.X + hit.X, rect.Y + hit.Y, hit.Width, hit.Height);
+            if (!Visible()) return new(Step.Wait, Reason: Message("Visible"));
+        }
+        var stale = page.Prefix + "_Stale";
         return new(Step.Start, () =>
         {
             using var scope = new PhysicalPixels();
@@ -310,9 +321,9 @@ public static partial class OfficialLauncher
             {
                 token.ThrowIfCancellationRequested();
                 if (page.ControlIssue != null && Environment.TickCount64 - began >= 6000)
-                    throw new InvalidOperationException(Localization.Loc.Get("WG_Stale"));
+                    throw new InvalidOperationException(Localization.Loc.Get(stale));
             }
-            var hover = new HoverCheck(page.ControlIssue == null ? null : ControlIssue, () => Environment.TickCount64);
+            var hover = new HoverCheck(page.ControlIssue == null ? null : ControlIssue, () => Environment.TickCount64, stale);
             SilverButton? Read()
             {
                 if (page.ControlIssue == null) return Verify() == null ? target : null;
@@ -329,7 +340,7 @@ public static partial class OfficialLauncher
                 if (hover.Read(Verify, token) is { } problem) throw new InvalidOperationException(problem);
                 CheckTime();
                 if (Environment.TickCount64 - round >= 2000)
-                    throw new InvalidOperationException(Localization.Loc.Get("WG_Stale"));
+                    throw new InvalidOperationException(Localization.Loc.Get(stale));
                 return target;
             }
             ClickVerifiedSilver(target, Read, Pause, (x, y) =>
@@ -354,7 +365,7 @@ public static partial class OfficialLauncher
                     (page.ControlIssue != null && (!Quiet() || !Foreground())))
                     throw new InvalidOperationException(Message("Changed"));
                 CheckTime();
-                if (!hover.Fresh) throw new InvalidOperationException(Localization.Loc.Get("WG_Stale"));
+                if (!hover.Fresh) throw new InvalidOperationException(Localization.Loc.Get(stale));
                 CheckLaunchDeadline(token, page.Deadline, Environment.TickCount64);
                 mouse_event(2, 0, 0, 0, 0);
             }, () => mouse_event(4, 0, 0, 0, 0), token, Message("Changed"));

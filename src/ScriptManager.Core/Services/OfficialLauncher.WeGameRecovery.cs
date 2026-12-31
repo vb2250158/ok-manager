@@ -18,7 +18,7 @@ public static partial class OfficialLauncher
         internal static bool Enabled(OfficialLauncherProfile p, bool mainDesktop) =>
             mainDesktop && !p.HandoffForeground && p.WeGameVisual is { RecoverHiddenGameInput: true };
 
-        private static uint? Input()
+        internal static uint? Input()
         {
             var state = new InputInfo { Size = (uint)Marshal.SizeOf<InputInfo>() };
             return GetLastInputInfo(ref state) ? state.Tick : null;
@@ -169,7 +169,7 @@ public static partial class OfficialLauncher
             catch (Exception e) when (e is ArgumentException or InvalidOperationException or Win32Exception) { return null; }
         }
 
-        private static bool IsGameDesktop()
+        internal static bool IsGameDesktop()
         {
             using var self = Process.GetCurrentProcess();
             if (WTSGetActiveConsoleSessionId() != self.SessionId) return false;

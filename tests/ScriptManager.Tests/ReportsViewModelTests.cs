@@ -179,6 +179,45 @@ public sealed class ReportsViewModelTests
         Assert.Equal(Loc.Get(label), vm.ClaimText);
     }
 
+    [Theory]
+    [InlineData(null, true)] // Earlier reports had no assistant start field.
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(30, true)]
+    [InlineData(59, true)]
+    [InlineData(60, false)]
+    [InlineData(61, false)]
+    public void RecordedClaimHonorsExplicitReceiptBounds(int? seconds, bool expected)
+    {
+        var item = Verified();
+        item.StartedAt = new DateTimeOffset(new DateTime(2026, 4, 2, 12, 0, 0, DateTimeKind.Local));
+        item.ResetHour = 4;
+        item.EndedAt = item.StartedAt.AddMinutes(1);
+        item.AssistantStartedAt = seconds is { } offset ? item.StartedAt.AddSeconds(offset) : null;
+        var vm = new RunHistoryItemViewModel(item);
+        Assert.Equal(expected, vm.IsClaimed);
+        Assert.Equal(Loc.Get(expected ? "Reports_ClaimVerified" : "Reports_ClaimUnverified"), vm.ClaimText);
+    }
+
+    [Theory]
+    [InlineData(4, 0, 0, true)]  // Launcher started before reset, assistant started at reset.
+    [InlineData(4, -1, -1, false)]
+    [InlineData(4, 0, -1, false)]
+    [InlineData(4, -1, 0, false)]
+    [InlineData(-1, 0, 0, false)]
+    [InlineData(24, 0, 0, false)]
+    public void RecordedClaimUsesTheAssistantDayAndTheFinalDay(int hour, int startOffset, int dayOffset, bool expected)
+    {
+        var item = Verified();
+        var reset = new DateTimeOffset(new DateTime(2026, 4, 2, 4, 0, 0, DateTimeKind.Local));
+        item.StartedAt = reset.AddMinutes(-10);
+        item.AssistantStartedAt = reset.AddSeconds(startOffset);
+        item.EndedAt = reset.AddMinutes(1);
+        item.GameDay = new DateOnly(2026, 4, 2).AddDays(dayOffset);
+        item.ResetHour = hour;
+        Assert.Equal(expected, new RunHistoryItemViewModel(item).IsClaimed);
+    }
+
     [Fact]
     public void MatchedImageDoesNotHideATimeout()
     {
@@ -203,7 +242,7 @@ public sealed class ReportsViewModelTests
             i => i.ReportId = null, i => i.TargetKey = null, i => i.RunCount = 0,
             i => i.Completed = false, i => i.ScreenshotMatched = null, i => i.PostClaimFile = null,
             i => i.ExitCode = 1, i => i.Status = RunHistoryItemStatus.Cancelled,
-            i => i.ErrorMessage = "Timed out", i => i.ClaimReason = "verification-error"
+            i => i.ErrorMessage = "Timed out", i => i.ClaimReason = "verification-error", i => i.ClaimReason = null
         ];
         foreach (var change in corrupt)
         {

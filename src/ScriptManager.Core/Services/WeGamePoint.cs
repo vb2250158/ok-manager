@@ -11,8 +11,14 @@ internal static class WeGamePoint
     internal static readonly Rectangle Label = new(1585, 987, 61, 31);
     internal static Point PointAt(int index) => index == 0 ? new(1588, 1000) : new(1615, 1002);
     internal sealed record Node(int Pid, int Kind, Rectangle Area, bool Enabled, bool Hidden,
-        bool Password, bool Action, bool Focusable, bool Dialog, string Id, bool Start);
-    internal sealed record Hit(string TextId, string DocId);
+        bool Password, bool Action, bool Focusable, bool Dialog, string Id, bool Start)
+    {
+        internal bool Update { get; init; }
+    }
+    internal sealed record Hit(string TextId, string DocId)
+    {
+        internal Rectangle UpdateArea { get; init; }
+    }
     internal enum Fault
     {
         None, LayerBefore, LayerAfter, SurfaceChanged, WindowProcess, PointRoot, NodeProcess,
@@ -24,7 +30,8 @@ internal static class WeGamePoint
     static bool Safe(Node n, int pid) => n.Pid == pid && n.Enabled && !n.Hidden && !n.Password && !n.Dialog;
     internal static Hit? Path(int pid, Rectangle client, IReadOnlyList<Node> path) => Inspect(pid, client, path).Hit;
 
-    internal static Sample Inspect(int pid, Rectangle client, IReadOnlyList<Node> path)
+    internal static Sample Inspect(int pid, Rectangle client, IReadOnlyList<Node> path,
+        OfficialLauncher.WeGameOffer? offer = null)
     {
         if (pid <= 0 || client.Size != new Size(Width, Height)) return new(Fault.Geometry);
         if (path.Count == 0) return new(Fault.Empty);
@@ -35,10 +42,15 @@ internal static class WeGamePoint
         if (path.Any(n => !Safe(n, pid))) return new(Fault.Unsafe);
         if (path.Count != 11) return new(Fault.Structure);
         var start = path[0]; var doc = path[^1];
-        var label = Label; label.Offset(client.Location);
-        if (start.Kind != ControlType.Text.Id || !start.Start || start.Action || start.Focusable ||
+        var label = offer?.Label ?? Label; label.Offset(client.Location);
+        if (start.Kind != ControlType.Text.Id || (offer == null ? !start.Start : !start.Update) ||
+            start.Start == start.Update || start.Action || start.Focusable ||
             doc.Kind != ControlType.Document.Id) return new(Fault.Structure);
-        if (start.Area != label || doc.Area != client) return new(Fault.Geometry);
+        if (doc.Area != client) return new(Fault.Geometry);
+        if (offer == null ? start.Area != label :
+            Math.Abs(start.Area.Left - label.Left) > 4 || start.Area.Y != label.Y ||
+            start.Area.Height != label.Height || start.Area.Width is < 56 or > 250 ||
+            start.Area.Right > client.Left + 1750) return new(Fault.Geometry);
         if (string.IsNullOrWhiteSpace(doc.Id)) return new(Fault.PathId);
         var name = doc.Id;
         if (start.Id.StartsWith(name + ".4.", StringComparison.Ordinal)) name += ".4";
@@ -49,7 +61,7 @@ internal static class WeGamePoint
             if (node.Id != name) return new(Fault.PathId);
             if (index != 9 && node.Kind != ControlType.Custom.Id) return new(Fault.Structure);
         }
-        return new(Fault.None, new(start.Id, doc.Id));
+        return new(Fault.None, new(start.Id, doc.Id) { UpdateArea = offer == null ? default : start.Area });
     }
 
     // Acquire a single element at a known point, then its ancestors. No sibling,
@@ -57,7 +69,8 @@ internal static class WeGamePoint
     internal static List<Node> Probe(Point screen, int pid, Func<bool> still, CancellationToken ct) =>
         ReadNodes(screen, pid, still, ct, out _);
 
-    internal static List<Node> ReadNodes(Point screen, int pid, Func<bool> still, CancellationToken ct, out bool foreign)
+    internal static List<Node> ReadNodes(Point screen, int pid, Func<bool> still, CancellationToken ct, out bool foreign,
+        OfficialLauncher.WeGameOffer? offer = null)
     {
         foreign = false;
         var rows = new List<Node>();
@@ -87,11 +100,13 @@ internal static class WeGamePoint
             var r = c.BoundingRectangle;
             var area = !r.IsEmpty ? new Rectangle((int)r.Left, (int)r.Top, (int)r.Width, (int)r.Height) : Rectangle.Empty;
             var dialog = c.LocalizedControlType?.Trim() ?? "";
-            var goodText = depth == 0 && !c.IsPassword && c.ControlType == ControlType.Text && n.Current.Name?.Trim() == "启动";
+            var caption = depth == 0 && !c.IsPassword && c.ControlType == ControlType.Text ? n.Current.Name?.Trim() : null;
+            var update = offer?.Matches(caption) == true;
+            var goodText = offer == null ? caption == "启动" : update;
             rows.Add(new(c.ProcessId, c.ControlType.Id, area, c.IsEnabled, c.IsOffscreen, c.IsPassword,
                 n.GetCachedPropertyValue(AutomationElement.IsInvokePatternAvailableProperty) is not false,
                 c.IsKeyboardFocusable, dialog is "对话框" or "對話方塊" || dialog.Equals("dialog", StringComparison.OrdinalIgnoreCase),
-                id, goodText));
+                id, caption == "启动") { Update = update });
             if (c.ControlType == ControlType.Document || depth == 10 || !goodText && depth == 0 || !Safe(rows[^1], pid)) break;
             ct.ThrowIfCancellationRequested();
             n = TreeWalker.RawViewWalker.GetParent(n, req);
@@ -101,30 +116,31 @@ internal static class WeGamePoint
 
     // The calibrated QQ panel has exactly one black two-character glyph mask. Confirm
     // the complete mask at every matching midline, including laterally shifted duplicates.
-    internal static bool SingleGlyph(byte[] bgr)
+    internal static bool SingleGlyph(byte[] bgr, Rectangle? update = null)
     {
+        var label = update ?? Label;
         if (bgr.Length != Width * Height * 3) return false;
         var bin = new byte[Width * Height];
         try
         {
             for (int i = 0, j = 0; i < bin.Length; i++, j += 3)
                 bin[i] = (byte)(bgr[j] + bgr[j + 1] + bgr[j + 2] < 180 ? 1 : 0);
-            var row = Label.Height / 2;
-            var sample = bin.AsSpan((Label.Top + row) * Width + Label.Left, Label.Width);
+            var row = label.Height / 2;
+            var sample = bin.AsSpan((label.Top + row) * Width + label.Left, label.Width);
             if (!sample.Contains((byte)1) || !sample.Contains((byte)0)) return false;
-            for (int y = row; y <= Height - Label.Height + row; y++)
+            for (int y = row; y <= Height - label.Height + row; y++)
             {
                 var line = bin.AsSpan(y * Width, Width);
-                for (int from = 0; from <= Width - Label.Width;)
+                for (int from = 0; from <= Width - label.Width;)
                 {
                     var rel = line[from..].IndexOf(sample);
                     if (rel < 0) break;
                     var x = from + rel; from = x + 1;
-                    if (x == Label.Left && y == Label.Top + row) continue;
+                    if (x == label.Left && y == label.Top + row) continue;
                     var same = true;
-                    for (int h = 0; h < Label.Height; h++)
-                        if (!bin.AsSpan((y - row + h) * Width + x, Label.Width).SequenceEqual(
-                            bin.AsSpan((Label.Y + h) * Width + Label.X, Label.Width))) { same = false; break; }
+                    for (int h = 0; h < label.Height; h++)
+                        if (!bin.AsSpan((y - row + h) * Width + x, label.Width).SequenceEqual(
+                            bin.AsSpan((label.Y + h) * Width + label.X, label.Width))) { same = false; break; }
                     if (same) return false;
                 }
             }

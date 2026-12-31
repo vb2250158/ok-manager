@@ -679,7 +679,7 @@ internal static partial class Translations
         ["Main_InstallFailedStatus"] = "{0}: 安裝失敗。",
         ["Main_RunningInMode"] = "正在{0}中執行...",
         ["Main_StartedInMode"] = "已啟動「{0}」（{1}）。",
-        ["Main_ManuallyStopped"] = "已手動停止。",
+        ["Main_ManuallyStopped"] = "執行已取消。",
         ["Main_ErrorFmt"] = "錯誤: {0}",
         ["Handoff_AlreadyForeground"] = "遊戲視窗已在前景。",
         ["Handoff_LeftAlone"] = "保留目前的前景視窗，由助手檢查遊戲是否就緒。",
@@ -720,6 +720,20 @@ internal static partial class Translations
         ["Main_ChildRepairDone"] = "子工作階段環境修復完成。",
         ["Main_ChildConnecting"] = "正在連線本機迴路 RDP 子工作階段並啟動代理...",
         ["Main_ChildConnected"] = "子工作階段已連線，執行代理已就緒。",
+        ["HY_Binding"] = "請核對絕區零中國大陸服啟動器與頁面校準。",
+        ["HY_Version"] = "米哈遊啟動器已變更，請核對官方版本。",
+        ["HY_Window"] = "等待已綁定的米哈遊啟動器視窗",
+        ["HY_Size"] = "等待已校準的視窗尺寸和縮放",
+        ["HY_Selected"] = "請在米哈遊啟動器中選擇絕區零中國大陸服",
+        ["HY_Start"] = "未確認絕區零頁面和唯一的「開始遊戲」按鈕",
+        ["HY_Dx12"] = "未能確認 DX12 選項保持未勾選，已保留原設定",
+        ["HY_Changed"] = "啟動器或桌面輸入已變化，未點選。",
+        ["HY_Idle"] = "等待啟動器就緒和桌面閒置",
+        ["HY_Visible"] = "等待米哈遊啟動器在前景完整顯示",
+        ["HY_Client"] = "等待米哈遊啟動器開啟絕區零",
+        ["HY_Capture"] = "無法讀取啟動器畫面，未點選。",
+        ["HY_Stale"] = "啟動器複核逾時，未點選。",
+        ["HY_TimeoutFmt"] = "絕區零啟動逾時，已略過此項（{0}）。",
         ["NTE_Client"] = "已按下「開始遊戲」，但未等到異環遊戲視窗。",
         ["NTE_Changed"] = "未能確認異環啟動器按鈕可安全點選。",
         ["NTE_UpdateSent"] = "已點選「開始更新」，尚未確認異環可以啟動。請核對更新進度。",
@@ -747,9 +761,16 @@ internal static partial class Translations
         ["WG_Window"] = "等待國服 WeGame 專頁視窗",
         ["WG_Size"] = "等待 WeGame 恢復已驗證的尺寸和縮放",
         ["WG_Selected"] = "等待勝利女神國服首頁和 QQ 渠道標誌",
-        ["WG_Controls"] = "WeGame 啟動控制項層級或位置與已核頁面不符。",
+        ["WG_Controls"] = "WeGame 按鈕層級或位置與已核頁面不符。",
         ["WG_Attention"] = "未確認唯一啟動按鈕，或 WeGame 顯示登入、更新等提示。",
         ["WG_Stale"] = "WeGame 控制項複核逾時，未點擊。",
+        ["WG_UpdateCheck"] = "正在核對 WeGame 更新按鈕和下載大小",
+        ["WG_Updating"] = "WeGame 正在更新，等待原專頁恢復啟動",
+        ["WG_UpdateSent"] = "已請求 WeGame 更新，請核對進度",
+        ["WG_ResourceRestart"] = "已核實資源更新和原用戶端退出，等待 WeGame",
+        ["WG_ResourceReady"] = "用戶端資源檢查完成，等待助手啟動",
+        ["WG_ResourceInput"] = "桌面輸入尚未釋放，請等資源檢查結束後重試。",
+        ["WG_ResourceStop"] = "未能核實資源進度或用戶端，未啟動助手",
         ["WG_Start"] = "等待 WeGame 顯示可用的「啟動」按鈕",
         ["WG_Changed"] = "WeGame 視窗、頁面或桌面輸入已變更，未點擊。",
         ["WG_Idle"] = "等待 WeGame 視窗可用和桌面閒置",
@@ -1004,9 +1025,9 @@ internal static partial class Translations
         ["Sched_PowerExecutingLog"] = "正在進行電源操作：{0}。",
         ["Sched_PowerFailed"] = "{0}失敗: {1}",
         ["Sched_SkippedBusyLog"] = "{0} 檢查時佇列忙，本次已略過。",
-        ["Sched_SkippedPriorLog"] = "{0} 計畫日或目前遊戲日已有成功記錄，本次已略過。",
+        ["Sched_SkippedPriorLog"] = "{0} 計畫日或目前遊戲日已有佇列成功記錄，本次已略過。",
         ["Sched_SkippedEmptyLog"] = "已略過 {0} 的定時執行：佇列為空。",
-        ["Sched_SkippedDoneLog"] = "已略過 {0} 的定時執行：佇列中的專案今天都已完成。",
+        ["Sched_SkippedDoneLog"] = "{0} 當天已有佇列成功記錄，本次已略過。",
         ["Sched_TriggeredLog"] = "{0} 已請求啟動定時佇列。",
     };
 }

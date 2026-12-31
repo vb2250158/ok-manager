@@ -38,7 +38,7 @@
     }
   ],
   "installDirectory": "installed/nkas",
-  "executable": "nkas.exe",
+  "executable": "start_nkas.bat",
   "arguments": "",
   "queueExecutable": "toolkit/python.exe",
   "queueArguments": "-u main.py",

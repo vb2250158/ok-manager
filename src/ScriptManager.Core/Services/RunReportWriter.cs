@@ -22,7 +22,7 @@ public static partial class RunReportWriter
         var failed = report.Issues.FirstOrDefault(i => i.Kind == RunIssueKind.Failed);
 
         var (verdictClass, verdictText) = r.TimedOut ? ("bad", "运行失败，脚本超时")
-            : r.WasCancelled ? ("warn", "已手动停止")
+            : r.WasCancelled ? ("warn", "执行已取消")
             : failed is not null || r.GetHistoryStatus() == RunHistoryItemStatus.Failed
                 ? ("bad", $"运行失败：{SafeText(failed?.Message ?? r.ErrorMessage ?? $"退出码 {r.ExitCode}")}")
             : evidence is { ProcessSucceeded: false } ? ("bad", "运行失败，项目与结果不一致")
@@ -51,7 +51,7 @@ public static partial class RunReportWriter
         Meta(sb, "结束", report.EndedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"));
         Meta(sb, "时长", FormatDuration(duration));
         Meta(sb, "运行位置", report.Mode == ExecutionSessionMode.ChildSession ? "子会话" : "主桌面");
-        Meta(sb, "退出码", r.WasCancelled ? "—（已停止）" : r.ExitCode.ToString());
+        Meta(sb, "退出码", r.WasCancelled ? "—（已取消）" : r.ExitCode.ToString());
         Meta(sb, "截图", evidence is null ? $"记录 {ticks.Count} 组" : CaptureSummary(evidence));
         sb.Append("</dl>");
         if (saved)

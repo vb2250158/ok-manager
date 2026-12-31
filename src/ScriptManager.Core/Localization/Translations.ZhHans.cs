@@ -679,7 +679,7 @@ internal static partial class Translations
         ["Main_InstallFailedStatus"] = "{0}: 安装失败。",
         ["Main_RunningInMode"] = "正在{0}中运行...",
         ["Main_StartedInMode"] = "已启动「{0}」（{1}）。",
-        ["Main_ManuallyStopped"] = "已手动停止。",
+        ["Main_ManuallyStopped"] = "执行已取消。",
         ["Main_ErrorFmt"] = "错误: {0}",
         ["Handoff_AlreadyForeground"] = "游戏窗口已在前台。",
         ["Handoff_LeftAlone"] = "保留当前前台窗口，由助手检查游戏是否就绪。",
@@ -720,6 +720,20 @@ internal static partial class Translations
         ["Main_ChildRepairDone"] = "子会话环境修复完成。",
         ["Main_ChildConnecting"] = "正在连接本地回环 RDP 子会话并启动代理...",
         ["Main_ChildConnected"] = "子会话已连接，运行代理已就绪。",
+        ["HY_Binding"] = "请核对绝区零国服启动器与页面校准。",
+        ["HY_Version"] = "米哈游启动器已变更，请核对官方版本。",
+        ["HY_Window"] = "等待已绑定的米哈游启动器窗口",
+        ["HY_Size"] = "等待已校准的窗口尺寸和缩放",
+        ["HY_Selected"] = "请在米哈游启动器中选择绝区零国服",
+        ["HY_Start"] = "未确认绝区零页面和唯一的「开始游戏」按钮",
+        ["HY_Dx12"] = "未能确认 DX12 选项保持未勾选，已保留原设置",
+        ["HY_Changed"] = "启动器或桌面输入已变化，未点击。",
+        ["HY_Idle"] = "等待启动器就绪和桌面空闲",
+        ["HY_Visible"] = "等待米哈游启动器在前台完整显示",
+        ["HY_Client"] = "等待米哈游启动器打开绝区零",
+        ["HY_Capture"] = "无法读取启动器画面，未点击。",
+        ["HY_Stale"] = "启动器复核超时，未点击。",
+        ["HY_TimeoutFmt"] = "绝区零启动超时，已跳过此项（{0}）。",
         ["NTE_Client"] = "已点击「开始游戏」，但未等到异环游戏窗口。",
         ["NTE_Changed"] = "未能确认异环启动器按钮可安全点击。",
         ["NTE_UpdateSent"] = "已点击「开始更新」，尚未确认异环可以启动。请核对更新进度。",
@@ -747,9 +761,16 @@ internal static partial class Translations
         ["WG_Window"] = "等待国服 WeGame 专页窗口",
         ["WG_Size"] = "等待 WeGame 恢复已验证的尺寸和缩放",
         ["WG_Selected"] = "等待胜利女神国服首页和 QQ 渠道标识",
-        ["WG_Controls"] = "WeGame 启动控件层级或位置与已核页面不符。",
+        ["WG_Controls"] = "WeGame 按钮层级或位置与已核页面不符。",
         ["WG_Attention"] = "未确认唯一启动按钮，或 WeGame 显示登录、更新等提示。",
         ["WG_Stale"] = "WeGame 控件复核超时，未点击。",
+        ["WG_UpdateCheck"] = "正在核对 WeGame 更新按钮和下载大小",
+        ["WG_Updating"] = "WeGame 正在更新，等待原专页恢复启动",
+        ["WG_UpdateSent"] = "已请求 WeGame 更新，请核对进度",
+        ["WG_ResourceRestart"] = "已核实资源更新和原客户端退出，等待 WeGame",
+        ["WG_ResourceReady"] = "客户端资源检查完成，等待助手启动",
+        ["WG_ResourceInput"] = "桌面输入尚未释放，请等资源检查结束后重试。",
+        ["WG_ResourceStop"] = "未能核实资源进度或客户端，未启动助手",
         ["WG_Start"] = "等待 WeGame 显示可用的「启动」按钮",
         ["WG_Changed"] = "WeGame 窗口、页面或桌面输入已变化，未点击。",
         ["WG_Idle"] = "等待 WeGame 窗口可用和桌面空闲",
@@ -1004,9 +1025,9 @@ internal static partial class Translations
         ["Sched_PowerExecutingLog"] = "正在执行电源操作：{0}。",
         ["Sched_PowerFailed"] = "{0}失败: {1}",
         ["Sched_SkippedBusyLog"] = "{0} 检查时队列忙，本次已跳过。",
-        ["Sched_SkippedPriorLog"] = "{0} 计划日或当前游戏日已有成功记录，本次已跳过。",
+        ["Sched_SkippedPriorLog"] = "{0} 计划日或当前游戏日已有队列成功记录，本次已跳过。",
         ["Sched_SkippedEmptyLog"] = "已跳过 {0} 的定时运行：队列为空。",
-        ["Sched_SkippedDoneLog"] = "已跳过 {0} 的定时运行：队列中的项目今天都已完成。",
+        ["Sched_SkippedDoneLog"] = "{0} 当天已有队列成功记录，本次已跳过。",
         ["Sched_TriggeredLog"] = "{0} 已请求启动定时队列。",
     };
 }

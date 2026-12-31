@@ -10,9 +10,7 @@ public static partial class RunReportWriter
     {
         public DateTimeOffset Start => Item.AssistantStartedAt ?? Item.StartedAt;
         public bool HasReceipt => Item.AssistantStartedAt != null;
-        public bool ConflictingReceipt => Item.AssistantStartedAt is { } at &&
-            (at < Item.StartedAt || at > Item.EndedAt ||
-             Item.ClaimReason is DailyAttemptPolicy.DispatchNotRequested or DailyAttemptPolicy.DispatchUnverified);
+        public bool ConflictingReceipt => RunHistoryEvidence.HasConflictingReceipt(Item);
         public bool WasClaimed => HasReceipt && Scope != null && RunHistoryEvidence.IsClaimed(Item) &&
             DailyResetSchedule.GetLogicalDate(Item.EndedAt, Scope.ResetHour) == Scope.GameDay;
     }
@@ -145,8 +143,8 @@ public static partial class RunReportWriter
         {
             ScheduleDecision.Busy => "队列忙，未派发",
             ScheduleDecision.NoProjects => "无可用项目，未派发",
-            ScheduleDecision.SucceededToday => "助手当天已成功，未派发",
-            ScheduleDecision.SucceededForPlan => "计划日或当前游戏日已有成功记录，未派发",
+            ScheduleDecision.SucceededToday => "当天已有队列成功记录，未派发",
+            ScheduleDecision.SucceededForPlan => "计划日或当前游戏日已有队列成功记录，未派发",
             ScheduleDecision.Requested => "已请求派发",
             _ => "派发结果未知"
         };
@@ -176,12 +174,36 @@ public static partial class RunReportWriter
         return linked != HasIndependentPage(paths);
     }
 
+    // Independent stores can publish to the same local report directory.
+    // Protect both snapshot checks, without waiting or leaving a lock file.
+    private static void WithIndexWriter(string root, Action write)
+    {
+        var key = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)).ToUpperInvariant();
+        var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+        using var writer = new Mutex(false, $@"Global\OK-Manager-ReportIndex-{id}");
+        try
+        {
+            if (!writer.WaitOne(0)) throw new IOException();
+        }
+        catch (AbandonedMutexException) { } // This caller now owns the mutex.
+        try { write(); }
+        finally { writer.ReleaseMutex(); }
+    }
+
     internal static void WriteIndex(AppPaths paths, HistoryPage page,
         RunHistoryStoreService.TargetSnapshot[] targets, RunHistoryStoreService.ScheduleSnapshot? schedule,
         Func<bool> superseded)
     {
-        if (superseded() || !IndexRootReady(paths)) return;
         var root = RunMonitor.ReportsRoot(paths);
+        WithIndexWriter(root, () => WriteCurrentIndex(paths, root, page, targets, schedule, superseded));
+    }
+
+    private static void WriteCurrentIndex(AppPaths paths, string root, HistoryPage page,
+        RunHistoryStoreService.TargetSnapshot[] targets, RunHistoryStoreService.ScheduleSnapshot? schedule,
+        Func<bool> superseded)
+    {
+        if (superseded()) return;
+        if (!IndexRootReady(paths)) throw new IOException();
         var independent = HasIndependentPage(paths);
         var scope = independent
             ? """<a href="../independent.html">手动领取实拍</a> 供独立核对。"""
@@ -233,9 +255,27 @@ public static partial class RunReportWriter
                 writer.Write(html);
                 writer.Write(page.Body);
             }
-            if (!superseded()) File.Move(temp, Path.Combine(root, "index.html"), overwrite: true);
+            if (!superseded()) PublishIndex(temp, Path.Combine(root, "index.html"));
         }
         finally { File.Delete(temp); }
+    }
+
+    // A reader can keep the previous snapshot open. Replace an existing
+    // page only when its sharing mode permits it. Never rewrite it in place.
+    private static void PublishIndex(string temporary, string path)
+    {
+        try
+        {
+            const FileAttributes protectedPage = FileAttributes.ReadOnly | FileAttributes.System |
+                FileAttributes.Hidden | FileAttributes.ReparsePoint | FileAttributes.Directory;
+            if ((File.GetAttributes(path) & protectedPage) != 0) throw new UnauthorizedAccessException();
+            File.Replace(temporary, path, null);
+        }
+        catch (FileNotFoundException) when (File.Exists(temporary))
+        {
+            // First publish or concurrent cleanup. Never overwrite a new arrival.
+            File.Move(temporary, path);
+        }
     }
 
     private static string DayId(DateOnly? day) => "d-" + (day?.ToString("yyyyMMdd") ?? "unknown");
@@ -269,7 +309,7 @@ public static partial class RunReportWriter
 
     private static string ProcessText(IndexRow row, bool notSubmitted, bool compact = false) => row.Item.Status switch
     {
-        RunHistoryItemStatus.Cancelled => "已停止",
+        RunHistoryItemStatus.Cancelled => "已取消",
         _ when row.ConflictingReceipt => "启动未确认",
         _ when notSubmitted => "未提交给助手",
         _ when !row.HasReceipt => "启动未确认",

@@ -155,7 +155,7 @@ public sealed class RunReportIndexTests : IAsyncLifetime
         Assert.Contains("回执冲突", html);
         Assert.DoesNotContain("第 87 次", html);
         Assert.Equal(6, html.Split(">启动未确认</span>").Length - 1);
-        Assert.Contains(">已停止</span>", html);
+        Assert.Contains(">已取消</span>", html);
         Assert.DoesNotContain("dispatch-", html);
         await _store.AddAsync(entry);
         Assert.Contains("其中 1 条未提交给助手", await Read());
@@ -353,6 +353,130 @@ public sealed class RunReportIndexTests : IAsyncLifetime
         html = await Read();
         Assert.Contains("凭据不可用", html);
         Assert.DoesNotContain("领取后截图", html);
+    }
+
+    [Fact]
+    public async Task SharingDeleteKeepsThePreviousReaderAndPublishesTheNewPage()
+    {
+        Assert.Equal(Index, await _store.GetAccountProgressPathAsync());
+        var previous = await Read();
+        using var reader = new StreamReader(File.Open(Index, FileMode.Open, FileAccess.Read,
+            FileShare.Read | FileShare.Delete));
+        using var active = _store.BeginTarget("demo", "新进度", DateTimeOffset.Now);
+        Assert.Contains("新进度", await Read());
+        Assert.Equal(previous, await reader.ReadToEndAsync());
+    }
+
+    [Theory]
+    [InlineData(FileAttributes.ReadOnly)]
+    [InlineData(FileAttributes.Hidden)]
+    [InlineData(FileAttributes.System)]
+    public async Task ProtectedIndexRetainsItsContentsUntilTheNextRead(FileAttributes flag)
+    {
+        Assert.Equal(Index, await _store.GetAccountProgressPathAsync());
+        var previous = await Read();
+        var attributes = File.GetAttributes(Index);
+        File.SetAttributes(Index, attributes | flag);
+        using var active = _store.BeginTarget("demo", "等待发布", DateTimeOffset.Now);
+        try
+        {
+            Assert.Equal(previous, await Read());
+            Assert.True(File.GetAttributes(Index).HasFlag(flag));
+            Assert.Null(await _store.GetAccountProgressPathAsync());
+        }
+        finally { File.SetAttributes(Index, attributes); }
+        Assert.Equal(Index, await _store.GetAccountProgressPathAsync());
+        Assert.Contains("等待发布", await Read());
+    }
+
+    [Fact]
+    public async Task UnknownTempFileDoesNotPreventFirstPublishOrRecoveryAfterRemoval()
+    {
+        var folder = Directory.CreateDirectory(RunMonitor.ReportsRoot(_paths));
+        var sentinel = Path.Combine(folder.FullName, ".index-publish.tmp");
+        File.WriteAllText(sentinel, "unrelated");
+        try
+        {
+            Assert.Equal(Index, await _store.GetAccountProgressPathAsync());
+            File.Delete(Index);
+            using var active = _store.BeginTarget("demo", "新进度", DateTimeOffset.Now);
+            Assert.Contains("新进度", await Read());
+            Assert.Equal("unrelated", File.ReadAllText(sentinel));
+        }
+        finally { File.Delete(sentinel); }
+    }
+
+    [Fact]
+    public async Task ContendedWriterRetainsThePageAndRetriesOnOpenAfterAnObsoleteWrite()
+    {
+        Assert.Equal(Index, await _store.GetAccountProgressPathAsync());
+        var previous = await Read();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var checks = 0;
+        var writer = Task.Factory.StartNew(() => RunReportWriter.WriteIndex(_paths,
+            new("", "过期内容", new()), [], null, () =>
+            {
+                if (++checks == 1) return false;
+                entered.SetResult();
+                Assert.True(release.Wait(TimeSpan.FromSeconds(10)));
+                return true;
+            }), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            await _store.AddAsync(Entry(Row(_time)));
+            Assert.Equal(previous, await Read());
+            Assert.Null(await _store.GetAccountProgressPathAsync());
+        }
+        finally
+        {
+            release.Set();
+            await writer;
+        }
+        Assert.Equal(2, checks);
+        Assert.Equal(previous, await Read());
+        Assert.Equal(Index, await _store.GetAccountProgressPathAsync());
+        Assert.Contains("测试项目", await Read());
+    }
+
+    [Fact]
+    public async Task RestoringTheReportsFolderRetriesProgressOnTheFirstOpen()
+    {
+        Assert.Equal(Index, await _store.GetAccountProgressPathAsync());
+        var previous = await Read();
+        var reports = RunMonitor.ReportsRoot(_paths);
+        var saved = Path.Combine(_root.FullName, "saved");
+        var outside = _root.CreateSubdirectory("outside");
+        Directory.Move(reports, saved);
+        using var junction = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            WorkingDirectory = _paths.LogsDirectory,
+            Arguments = @"/d /c mklink /J reports ..\outside",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        })!;
+        await junction.WaitForExitAsync();
+        Assert.Equal(0, junction.ExitCode);
+        using var active = _store.BeginTarget("demo", "等待恢复", DateTimeOffset.Now);
+        try
+        {
+            await _store.IndexReady.WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.Null(await _store.GetAccountProgressPathAsync());
+            Assert.Empty(outside.GetFileSystemInfos());
+        }
+        finally
+        {
+            Assert.True(File.GetAttributes(reports).HasFlag(FileAttributes.ReparsePoint));
+            Assert.Equal(outside.FullName, Directory.ResolveLinkTarget(reports, true)?.FullName);
+            Directory.Delete(reports);
+            Directory.Move(saved, reports);
+        }
+        Assert.True(Directory.Exists(outside.FullName));
+        Assert.Equal(previous, await Read());
+        Assert.Equal(Index, await _store.GetAccountProgressPathAsync());
+        Assert.Contains("等待恢复", await Read());
     }
 
     [Fact]
