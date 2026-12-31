@@ -83,7 +83,7 @@ try {
     $regions[3].File = 'before.png'
     foreach ($id in 'private-a','private-b') {
         $binding = @{TargetKey=$target; Enabled=$true; AccountKey=$account; Identity=@($regions[1])}
-        @{ScriptId=$id; Bindings=@($binding); Panel=@($regions[0]); Claimed=@($regions[2]); Pending=@($regions[3])} |
+        @{ScriptId=$id; DailyTasks=@('daily'); Bindings=@($binding); Panel=@($regions[0]); Claimed=@($regions[2]); Pending=@($regions[3])} |
             ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $profiles "$id.json")
     }
 
@@ -198,7 +198,37 @@ try {
     if ($single.Mode -ne 'simulation' -or !$single.Observation.ClaimedMatched -or
         (Test-Path -LiteralPath (Join-Path $root 'state.json')) -or
         (Test-Path -LiteralPath (Join-Path $root 'logs'))) { throw 'Legacy output or read-only check failed' }
-    'PASS: binding, client PNG, DPI, size, report JPEG, calibration reuse, invalid input, continuation, legacy CLI'
+    # An empty history, cached claim flags and retained counts cannot prove completion.
+    $now = [DateTimeOffset]::Now
+    $hour = ($now.Hour + 12) % 24
+    $date = $now.AddHours(-$hour).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    $receipts = @('--receipts', $root, $date, 'private-a,private-b')
+    Invoke-FrameTest 2 $receipts
+    if (Test-Path (Join-Path $root 'logs')) { throw 'Read created a report folder' }
+    $script = @{RunTask='daily'; DesktopTargetEnabled=$true; PreferredSessionMode='MainDesktop'}
+    $scope = @{ScriptId='private-a'; TaskName='daily'; TargetKey=$target; AccountKey=$account; GameDay=$date; ResetHour=$hour}
+    $attempt = @{AttemptId=[guid]::NewGuid(); Scope=$scope}
+    $state = Join-Path $root 'state.json'
+    $history = Join-Path $root 'logs/reports/history.json'
+    [void][IO.Directory]::CreateDirectory((Split-Path $history))
+    @{AddedProjectIds=@('private-a','private-b'); Scripts=@{'private-a'=$script; 'private-b'=$script}
+        DailyResetHour=$hour; ClearedAttempts=@($attempt,$attempt)} | ConvertTo-Json -Depth 6 | Set-Content $state
+    $cached = @{ScriptId='private-b'; Completed=$true; ScreenshotMatched=$true}
+    $lost = @{ScriptId='private-b'; StartedAt=$now; ClaimReason='dispatch-unverified'}
+    ConvertTo-Json -InputObject @(@{Items=@($cached)}) -Depth 6 | Set-Content $history
+    $before = (Get-FileHash $state,$history).Hash -join ','
+    $rows = @(Invoke-FrameTest 1 $receipts)
+    if ($rows.Count -ne 2 -or $rows[0].Mode -ne 'receipts' -or $rows[0].Index -ne 1 -or
+        $rows[0].RunCount -ne 1 -or $rows[0].Result -ne 'count-only' -or
+        $rows[1].RunCount -ne 0 -or $rows[1].Result -ne 'unknown' -or $rows[1].Unfinished) { throw 'Unexpected receipt result' }
+    Invoke-FrameTest 2 @('--receipts', $root, $date, 'private-a,PRIVATE-A')
+    Invoke-FrameTest 2 @('--receipts', $root, $date, '--unknown')
+    Invoke-FrameTest 2 ($receipts + '--run-queue')
+    if ($before -ne ((Get-FileHash $state,$history).Hash -join ',')) { throw 'Audit changed its inputs' }
+    ConvertTo-Json -InputObject @(@{Items=@($cached,$lost)}) -Depth 6 | Set-Content $history
+    $rows = @(Invoke-FrameTest 1 $receipts)
+    if ($rows[0].Unfinished -or !$rows[1].Unfinished -or $rows[1].Result -ne 'unfinished') { throw 'Lost unresolved request' }
+    'PASS: binding, client PNG, DPI, size, report JPEG, calibration reuse, invalid input, continuation, legacy CLI, receipts'
 } finally {
     $resolved = [IO.DirectoryInfo]::new($root)
     if ($resolved.Exists -and $resolved.Parent.FullName -eq [IO.DirectoryInfo]::new($temp).FullName.TrimEnd('\') -and
