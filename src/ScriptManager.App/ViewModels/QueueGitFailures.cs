@@ -17,6 +17,8 @@ public sealed class QueueGitFailures(Func<ScriptItemViewModel, bool>? hasPending
     public void Block(string checkout, string error) => _errors[checkout] = error;
 
     // Capture the physical directory before starting the update, even if it later becomes inaccessible.
+    public bool Record(ScriptItemViewModel item, InstallResult result) => Record(CheckoutFor(item), result);
+
     public bool Record(string? checkout, InstallResult result)
     {
         if (checkout is null || !result.SkipQueueRun) return false;

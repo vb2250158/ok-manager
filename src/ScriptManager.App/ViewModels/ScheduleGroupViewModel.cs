@@ -21,6 +21,12 @@ public sealed partial class ScheduleMemberViewModel : ViewModelBase
     [ObservableProperty] private bool _selected;
     [ObservableProperty] private PlanOption _option;
 
+    /// <summary>Follow the card, or one of the places this project supports.</summary>
+    public IReadOnlyList<PlanOption> TargetOptions { get; }
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(FollowsCardTarget))] private PlanOption _target;
+    public bool FollowsCardTarget => Target?.Key is null;
+    public bool ShowTargets => Project.SupportsChildSession || Project.SupportsEmulator || !FollowsCardTarget;
+
     public ScheduleMemberViewModel(ScriptItemViewModel project, PlanTasks tasks, Action changed)
     {
         Project = project;
@@ -33,13 +39,38 @@ public sealed partial class ScheduleMemberViewModel : ViewModelBase
         _option = options.FirstOrDefault(o => o.Key == key) ?? new(key, Loc.Format("Scripts_MissingTask", key));
         if (!options.Contains(_option)) options.Add(_option);
         Options = options;
+
+        var targetKey = tasks.Targets.GetValueOrDefault(project.Id);
+        var targets = new List<PlanOption> { new(null, Loc.Get("Plan_FollowTarget")) };
+        targets.AddRange(project.PlanTargetOptions);
+        _target = targets.FirstOrDefault(o => string.Equals(o.Key, targetKey, StringComparison.OrdinalIgnoreCase))
+            ?? new(targetKey, Loc.Format("Plan_TargetMissingLabel", PlanTarget.EmulatorKey(targetKey) ?? targetKey));
+        if (!targets.Contains(_target)) targets.Add(_target);
+        TargetOptions = targets;
     }
 
     partial void OnSelectedChanged(bool value)
     {
-        if (value) _tasks.Projects[Project.Id] = Option.Key;
-        else _tasks.Projects.Remove(Project.Id);
+        if (value)
+        {
+            _tasks.Projects[Project.Id] = Option.Key;
+            StoreTarget();
+        }
+        else _tasks.Remove(Project.Id);
         _changed();
+    }
+
+    partial void OnTargetChanged(PlanOption value)
+    {
+        if (!Selected || value is null) return;
+        StoreTarget();
+        _changed();
+    }
+
+    private void StoreTarget()
+    {
+        if (Target?.Key is { } key) _tasks.Targets[Project.Id] = key;
+        else _tasks.Targets.Remove(Project.Id);
     }
 
     partial void OnOptionChanged(PlanOption value)
@@ -60,7 +91,7 @@ public sealed partial class PlanRowViewModel : ViewModelBase
     public IEnumerable<ScheduleMemberViewModel> Chosen => Members.Where(m => m.Selected);
     public bool IsParallel => Tasks.Projects.Count > 1;
     public bool NoProjects => Members.Count == 0;
-    public string ExecutionLabel => Chosen.SelectMany(m => m.Project.SelectedEmulatorInstanceKeys)
+    public string ExecutionLabel => Chosen.SelectMany(m => m.Project.EmulatorKeysFor(m.Target?.Key))
         .GroupBy(key => key, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() > 1)
         ? Loc.Get("Plan_Shared") : Loc.Get("Plan_Parallel");
     public bool Empty => Tasks.Projects.Count == 0;
@@ -179,14 +210,17 @@ public sealed partial class ScheduleGroupViewModel : ViewModelBase
         foreach (var slot in slots)
         {
             var step = new PlanTasks();
-            foreach (var (id, option) in slot.SelectMany(t => t.Tasks.Projects))
+            foreach (var (id, option, target) in slot.SelectMany(t => t.Tasks.Projects.Select(p =>
+                (p.Key, p.Value, t.Tasks.Targets.GetValueOrDefault(p.Key)))))
             {
-                if (step.Projects.TryGetValue(id, out var previous) && previous != option)
+                if (step.Projects.TryGetValue(id, out var previous) &&
+                    (previous != option || step.Targets.GetValueOrDefault(id) != target))
                 {
                     run.Steps.Add(step);
                     step = new();
                 }
                 step.Projects[id] = option;
+                if (target is not null) step.Targets[id] = target;
             }
             run.Steps.Add(step);
         }

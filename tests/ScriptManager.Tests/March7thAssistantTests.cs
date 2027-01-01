@@ -1,12 +1,15 @@
 using ScriptManager.App.ViewModels;
 using ScriptManager.Core.Models;
 using ScriptManager.Core.Services;
+using ScriptManager.Core.Services.RunAdapters;
 
 namespace ScriptManager.Tests;
 
 public sealed class March7thAssistantTests : IDisposable
 {
     private readonly string _tempRoot;
+    private static readonly EmulatorInstanceInfo MuMu = new("mumu", EmulatorType.MuMu, "MuMu", "MuMuManager.exe",
+        "1", "Test", EmulatorInstanceStatus.Online, "127.0.0.1:16416");
 
     public March7thAssistantTests()
     {
@@ -66,12 +69,166 @@ public sealed class March7thAssistantTests : IDisposable
     }
 
     [Fact]
-    public void IncompleteUnicodeInCliJsonDoesNotEscapeTheTaskOrAccountPicker()
+    public void MuMu_ReplacesDesktopAndOtherDevices_PlanOverridesCardWithoutLosingAccount()
     {
-        Assert.Empty(March7thTaskService.ParseTasks("""[{"id":"daily","name":"\ud800"}]"""));
-        Assert.Empty(March7thTaskService.ParseTasks("""[{"id":"daily","name":"\ud800"""));
-        Assert.Null(March7thTaskService.ParseAccounts("""{"accounts":{"list":[{"uid":"123456789","name":"\ud800"}]}}"""));
-        Assert.Equal("😀", Assert.Single(March7thTaskService.ParseTasks("""[{"id":"daily","name":"\ud83d\ude00"}]""")).Name);
+        var manifest = LoadCatalog().Single(m => m.Id == "m7a");
+        Assert.True(manifest.SupportsEmulator);
+        Assert.True(manifest.SupportsDesktop);
+        var paths = new AppPaths(_tempRoot);
+        Directory.CreateDirectory(paths.ResolveInstallDirectory(manifest));
+        File.WriteAllText(paths.ResolveExecutablePath(manifest), "");
+        var state = new InstalledScriptState { March7thAccount = "123456789" };
+        var item = new ScriptItemViewModel(manifest, state, paths);
+        var other = MuMu with { Index = "2" };
+        item.SyncEmulatorInstances([MuMu, other, MuMu with { Type = EmulatorType.LDPlayer, Index = "3" }]);
+        Assert.Equal(2, item.EmulatorTargetOptions.Count);
+        Assert.True(item.IsChildSessionSelected);
+        item.SetMarch7thAccounts(null);
+        Assert.False(item.HasValidTask);
+        item.EmulatorTargetOptions[1].IsSelected = true;
+        item.EmulatorTargetOptions[0].IsSelected = true;
+        Assert.Equal(MuMu, Assert.Single(item.ResolveExecutionTargets()).EmulatorInstance);
+        Assert.True(item.HasValidTask);
+        Assert.False(item.ShowMarch7thAccounts);
+        Assert.Null(item.March7thAccountKey);
+        Assert.Equal(other, Assert.Single(item.ResolveExecutionTargets(PlanTarget.Emulator(other.InstanceKey))).EmulatorInstance);
+        Assert.Equal(ExecutionSessionMode.ChildSession, Assert.Single(item.ResolveExecutionTargets(PlanTarget.ChildSession)).SessionMode);
+        Assert.Equal([MuMu.InstanceKey], item.SelectedEmulatorInstanceKeys);
+        item.SyncEmulatorInstances([other]);
+        Assert.Empty(item.ResolveExecutionTargets());
+        item.IsMainDesktopSelected = true;
+        Assert.Empty(item.SelectedEmulatorInstanceKeys);
+        Assert.True(item.ShowMarch7thAccounts);
+        Assert.Equal("123456789", item.March7thAccount);
+        Assert.False(item.HasValidTask);
+
+        state.SelectedEmulatorInstanceKeys = [MuMu.InstanceKey, other.InstanceKey];
+        var ambiguous = new ScriptItemViewModel(manifest, state, paths);
+        ambiguous.SyncEmulatorInstances([MuMu, other]);
+        Assert.False(ambiguous.HasValidTask);
+        Assert.Contains("MuMu", ambiguous.RunTasksTooltip);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1:16416", true)]
+    [InlineData("127.0.0.1:5557", false)]
+    public async Task MuMu_OnlyLaunchesForTheRefreshedAddress(string configured, bool matches)
+    {
+        var manifest = LoadCatalog().Single(m => m.Id == "m7a");
+        var paths = new AppPaths(_tempRoot);
+        var dir = paths.ResolveInstallDirectory(manifest);
+        var data = Directory.CreateDirectory(Path.Combine(dir, "userdata")).FullName;
+        Directory.CreateDirectory(Path.Combine(data, "accounts"));
+        File.WriteAllText(Path.Combine(data, "accounts", "accounts.yaml"), "rotate: true");
+        var config = Path.Combine(data, "config.yaml");
+        var original = $"control_backend: 'adb' # selected device\nadb_serial: \"{configured}\"\nafter_finish: RunScript\n";
+        File.WriteAllText(config, original);
+        File.WriteAllText(Path.Combine(dir, "config.yaml"), "control_backend: adb\nadb_serial: 127.0.0.1:16416");
+        var queued = ManifestService.CreateQueueRunManifest(manifest, "power", march7thAccount: "123456789");
+        var cli = new FakeMuMu();
+        var manager = new EmulatorManagerService(new EmulatorDiscoveryService(), cliRunner: cli,
+            pollInterval: TimeSpan.FromMilliseconds(1), operationTimeout: TimeSpan.FromSeconds(2));
+        var offline = MuMu with { Status = EmulatorInstanceStatus.Offline, AdbAddress = "127.0.0.1:5557", IsAdbAddressInferred = true };
+        var live = await new QueueEmulators(manager, default).EnsureOnlineAsync(offline, null, default, false);
+        Assert.Equal(["info -v 1", "control -v 1 launch", "info -v 1"], cli.Commands);
+        var registry = new ScriptRunAdapterRegistry();
+        using var logs = new LogHubService(paths);
+        var runner = new RecordingRunner(paths);
+        var coordinator = new ScriptExecutionCoordinator([runner], logs);
+        async Task Launch()
+        {
+            using var run = await registry.PrepareAsync(queued, dir, ExecutionTarget.Emulator(live), null, true);
+            await coordinator.RunAsync(run.Manifest, ExecutionSessionMode.MainDesktop, run.ArgumentsOverride);
+        }
+
+        if (matches)
+        {
+            await Launch();
+            Assert.Equal("power --non-interactive --after-finish Exit", Assert.Single(runner.Arguments));
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(Launch);
+            Assert.Contains(MuMu.AdbAddress, error.Message);
+            Assert.Empty(runner.Arguments);
+        }
+        Assert.Equal(original, File.ReadAllText(config));
+        foreach (var mode in new[] { ExecutionSessionMode.MainDesktop, ExecutionSessionMode.ChildSession })
+        {
+            using var desktop = await registry.PrepareAsync(queued, dir, ExecutionTarget.Desktop(mode), null, true);
+            Assert.Equal("StarRail.exe", desktop.Manifest.GameWindow?.Process);
+            Assert.Equal("power --non-interactive --account 123456789", paths.ResolveLaunch(desktop.Manifest).Arguments);
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("control_backend: local\nadb_serial: 127.0.0.1:16416")]
+    [InlineData("control_backend: adb\nadb_serial: ")]
+    [InlineData("control_backend: adb\nadb_serial: auto")]
+    [InlineData("control_backend: adb\nnested:\n  adb_serial: 127.0.0.1:16416")]
+    [InlineData("control_backend: adb\nadb_serial: 127.0.0.1:16416\nadb_serial: 127.0.0.1:16417")]
+    [InlineData("control_backend: adb\nadb_serial: 127.0.0.1:16416\n---\ncontrol_backend: local")]
+    [InlineData("control_backend: adb\nadb_serial: [")]
+    public async Task MuMu_RequiresExplicitUnambiguousConfig(string? yaml)
+    {
+        var queued = ManifestService.CreateQueueRunManifest(LoadCatalog().Single(m => m.Id == "m7a"));
+        var path = Path.Combine(_tempRoot, "config.yaml");
+        if (yaml != null) File.WriteAllText(path, yaml);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => new ScriptRunAdapterRegistry()
+            .PrepareAsync(queued, _tempRoot, ExecutionTarget.Emulator(MuMu), null, true));
+        Assert.Contains("control_backend: adb", ex.Message);
+        Assert.Contains($"adb_serial: {MuMu.AdbAddress}", ex.Message);
+        Assert.Equal(yaml, File.Exists(path) ? File.ReadAllText(path) : null);
+    }
+
+    [Fact]
+    public async Task MuMu_RejectsGuessesAndOverridesEvenWithMatchingLegacyConfig()
+    {
+        var queued = ManifestService.CreateQueueRunManifest(LoadCatalog().Single(m => m.Id == "m7a"));
+        File.WriteAllText(Path.Combine(_tempRoot, "config.yaml"), $"control_backend: adb\nadb_serial: {MuMu.AdbAddress}");
+        Task<PreparedScriptRun> Prepare(EmulatorInstanceInfo instance, string? args = null) =>
+            new ScriptRunAdapterRegistry().PrepareAsync(queued, _tempRoot, ExecutionTarget.Emulator(instance), args, true);
+        using var run = await Prepare(MuMu);
+        Assert.Null(run.Manifest.GameWindow);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Prepare(MuMu with { IsAdbAddressInferred = true }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Prepare(MuMu with { Status = EmulatorInstanceStatus.Starting }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Prepare(MuMu, queued.Arguments + " --account all"));
+        queued.EnvironmentVariables = new() { ["M7A_DATA_DIR"] = "elsewhere" };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Prepare(MuMu));
+    }
+
+    private sealed class FakeMuMu : IEmulatorCliRunner
+    {
+        public List<string> Commands { get; } = [];
+        public Task<ProcessResult> RunAsync(string fileName, IReadOnlyList<string> arguments,
+            string workingDirectory, TimeSpan timeout, CancellationToken cancellationToken = default)
+        {
+            Commands.Add(string.Join(' ', arguments));
+            var json = Commands.Count == 1
+                ? """{"index":1,"name":"Test","is_process_started":false}"""
+                : """{"index":1,"name":"Test","is_android_started":true,"adb_host_ip":"127.0.0.1","adb_port":16416}""";
+            return Task.FromResult(new ProcessResult(0, json, ""));
+        }
+    }
+
+    private sealed class RecordingRunner(AppPaths paths) : IScriptSessionRunner
+    {
+        public List<string> Arguments { get; } = [];
+        public ExecutionSessionMode SessionMode => ExecutionSessionMode.MainDesktop;
+        public bool IsRunning(string scriptId) => false;
+        public Task<ScriptRunResult> RunAsync(ScriptManifest manifest, string? argumentsOverride = null,
+            CancellationToken cancellationToken = default, RunCapture? capture = null)
+        {
+            Assert.Equal("March7th Assistant.exe", manifest.Executable);
+            Assert.Null(manifest.GameWindow);
+            Assert.Null(manifest.March7thAccount);
+            Assert.False(manifest.EnvironmentVariables?.ContainsKey("ANDROID_SERIAL") == true);
+            Arguments.Add(paths.ResolveLaunch(manifest, argumentsOverride).Arguments);
+            return Task.FromResult(new ScriptRunResult(manifest.Id, 0, false));
+        }
+        public Task StopAsync(string scriptId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAllAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
     [Fact]

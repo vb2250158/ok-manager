@@ -13,6 +13,7 @@
     <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
     <PackageReference Include="MailKit" Version="5.0.0" />
     <PackageReference Include="SharpCompress" Version="0.50.12" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
 </Project>

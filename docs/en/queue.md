@@ -101,7 +101,7 @@ The rest of this section applies to advanced mode.
 
 Use **Run plan** in the queue bar even when the manual queue is empty. Select a sequence to start it now. For a timeline, choose a single time or run all enabled times in order, starting each row as soon as the previous one finishes. Manual runs ignore automatic scheduling switches and daily limits and leave the schedule unchanged.
 
-Select **Run task plans**, then **New plan**. Name and enable each plan separately. Use **Choose tasks** on a row to select projects. For each project, choose a specific task or follow the project card. Targets come from the card. Plans are saved separately from the manual queue.
+Select **Run task plans**, then **New plan**. Name and enable each plan separately. Use **Choose tasks** on a row to select projects. For each project, choose a specific task or follow the project card. The target below it follows the card by default. You can instead pick Main Desktop, Child Session or one emulator instance for this entry only, without changing the card or other plans. The same project can use different targets in different steps or times. To run several emulator instances in order, follow the card. If the chosen target is unavailable, the project fails instead of running elsewhere. Plans are saved separately from the manual queue.
 
 - **Timeline** starts each row at the specified minute without waiting for earlier rows. For example, run OK-WW at 09:00, OK-AP and OK-NTE together at 11:00, and MAA and ALAS together at both 12:00 and 18:00.
 - **Sequence** starts the entire flow at each enabled time or with **Run now**. Reorder steps with the arrows. All tasks in a step run together. The next step waits for all of them to finish. Stopping the queue cancels subsequent steps.

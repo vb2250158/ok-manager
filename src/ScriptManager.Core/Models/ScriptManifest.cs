@@ -18,7 +18,8 @@ public enum ScriptAppAdapter
     MaaFramework,
     Baah,
     Alas,
-    M9a
+    M9a,
+    March7th
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -286,6 +287,10 @@ public sealed class ScriptManifest
     /// <summary>Per-run M7A selection. Null retains automatic rotation detection.</summary>
     [JsonIgnore]
     public string? March7thAccount { get; set; }
+
+    /// <summary>Skip desktop account rotation and post-run script overrides for a validated ADB run.</summary>
+    [JsonIgnore]
+    public bool March7thAdbRun { get; set; }
 
     /// <summary>
     /// Optional updater the queue runs before the project, for projects whose own launcher updates them but whose

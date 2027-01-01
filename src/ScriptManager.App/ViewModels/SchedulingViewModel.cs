@@ -151,7 +151,7 @@ public partial class SchedulingViewModel : ViewModelBase
         var removed = 0;
         foreach (var group in _appState.Scheduling.Groups)
             foreach (var tasks in group.Steps.Concat(group.Times.Concat(group.InactiveTimes).Select(t => t.Tasks)))
-                if (tasks.Projects.Remove(id)) removed++;
+                if (tasks.Remove(id)) removed++;
         if (removed > 0) { RefreshMembers(); ScheduleCommit(); }
     }
 

@@ -22,12 +22,15 @@ public partial class ScriptItemViewModel
     [ObservableProperty]
     private IReadOnlyList<March7thAccountOption> _march7thAccountOptions = [];
 
-    public bool ShowMarch7thAccounts => IsMarch7th && IsInstalled;
+    internal bool UsesMarch7thAdb(string? planTarget) => IsMarch7th && EmulatorKeysFor(planTarget).Count > 0;
+    public bool ShowMarch7thAccounts => IsMarch7th && IsInstalled && !UsesMarch7thAdb(null);
     public string? March7thAccount => IsMarch7th ? _savedAccount : null;
     public bool NeedsMarch7thAccounts => March7thAccount is not (null or March7thQueueArguments.Current);
 
     // Completion must follow the selected account without copying its UID into exported history.
-    public string? March7thAccountKey => March7thQueueArguments.IsUid(March7thAccount)
+    public string? March7thAccountKey => March7thAccountKeyFor(null);
+    internal string? March7thAccountKeyFor(string? planTarget) => UsesMarch7thAdb(planTarget) ? null
+        : March7thQueueArguments.IsUid(March7thAccount)
         ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(March7thAccount!)))[..16]
         : March7thAccount;
 
@@ -44,10 +47,12 @@ public partial class ScriptItemViewModel
         }
     }
 
-    public string? March7thAccountError => AccountErrorFor(March7thTaskId);
+    public string? March7thAccountError => March7thErrorFor(March7thTaskId, null);
 
-    internal string? AccountErrorFor(string? taskId)
+    internal string? March7thErrorFor(string? taskId, string? planTarget)
     {
+        if (UsesMarch7thAdb(planTarget))
+            return EmulatorKeysFor(planTarget).Count == 1 ? null : Loc.Get("March7th_OneDevice");
         if (!NeedsMarch7thAccounts) return null;
         if (!March7thQueueArguments.SupportsAccount(taskId!, March7thAccount!))
             return Loc.Get("Scripts_AccountTaskUnsupported");
@@ -64,7 +69,8 @@ public partial class ScriptItemViewModel
 
     public Task RefreshMarch7thAccountsAsync()
     {
-        if (!ShowMarch7thAccounts) return Task.CompletedTask;
+        // An explicit desktop plan can still need accounts while the card points to MuMu.
+        if (!IsMarch7th || !IsInstalled) return Task.CompletedTask;
         if (_accountRefresh is { IsCompleted: false }) return _accountRefresh;
         return _accountRefresh = LoadAccountsAsync();
     }

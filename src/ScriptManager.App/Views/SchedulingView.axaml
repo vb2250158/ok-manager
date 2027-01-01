@@ -246,10 +246,15 @@
                                                                                         <TextBlock Text="{Binding Project.IconInitial}" IsVisible="{Binding !Project.HasIcon}" VerticalAlignment="Center" HorizontalAlignment="Center" FontSize="20"/>
                                                                                         <StackPanel Grid.Column="1" Spacing="1">
                                                                                             <TextBlock Text="{Binding Project.Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Project.Name}"/>
-                                                                                            <TextBlock Classes="muted" FontSize="12" Text="{Binding Project.TargetSummaryText}" TextTrimming="CharacterEllipsis"/>
+                                                                                            <TextBlock Classes="muted" FontSize="12" Text="{Binding Project.TargetSummaryText}" IsVisible="{Binding FollowsCardTarget}" TextTrimming="CharacterEllipsis"/>
+                                                                                            <TextBlock Classes="muted" FontSize="12" Text="{Binding Target.Label}" IsVisible="{Binding !FollowsCardTarget}" TextTrimming="CharacterEllipsis"/>
                                                                                         </StackPanel>
                                                                                     </Grid>
-                                                                                    <ComboBox ItemsSource="{Binding Options}" SelectedItem="{Binding Option, Mode=TwoWay}" HorizontalAlignment="Stretch" FontSize="12"/>
+                                                                                    <ComboBox ItemsSource="{Binding Options}" SelectedItem="{Binding Option, Mode=TwoWay}" HorizontalAlignment="Stretch" FontSize="12"
+                                                                                              AutomationProperties.Name="{Binding Project.TaskPickerName}" ToolTip.Tip="{Binding [Scripts_TaskLabel], Source={x:Static loc:Loc.Instance}}"/>
+                                                                                    <ComboBox ItemsSource="{Binding TargetOptions}" SelectedItem="{Binding Target, Mode=TwoWay}" HorizontalAlignment="Stretch" FontSize="12"
+                                                                                              IsVisible="{Binding ShowTargets}"
+                                                                                              AutomationProperties.Name="{Binding Project.TaskTargetName}" ToolTip.Tip="{Binding [Scripts_TaskTarget], Source={x:Static loc:Loc.Instance}}"/>
                                                                                 </StackPanel>
                                                                             </Border>
                                                                         </DataTemplate>

@@ -3,30 +3,12 @@
 Each release has a `## vX.Y.Z (YYYY-MM-DD)` section. The release workflow copies the section of the
 tagged version into the GitHub release notes, and OK-Manager shows it as the update notes.
 
-## Unreleased · 0.1.68 fork
+## v0.1.69 (2027-01-01)
 
-- Export diagnostic logs as a ZIP even when Windows lacks tar.exe. Keep local videos and temporary files out of exports. Projects using a checkout whose recovery could not be verified stay blocked for that queue, while unrelated projects continue.
-- Run a selected list of official-launcher daily tasks once with `--run-projects`, in the requested order, without editing the saved queue or its schedule.
-- Keep the startup safeguard for unreadable settings. A persistent lock or corrupt file stops loading before defaults can overwrite it.
-- For newly launched Azur Promilia clients with foreground handoff enabled, wait for two consecutive checks when the foreground window briefly disappears. These checks leave focus alone.
-- Add optional HoYoPlay calibration for Zenless Zone Zero CN. Verify the selected game, a single start button and an unchecked DX12 box. Calibration is off by default.
-- Distinguish WeGame updates from game launches for NIKKE CN. Helpers without resource checks keep their existing flow. Upgrade helpers using the first resource check protocol to the matching second version. The separate NKAS interface opens through its batch launcher. Its queue command stays the same.
-- Keep the previous report index when writers compete. Reopening reports retries a blocked update.
-- Check submodule revisions after a failed update, even when Git hides submodule changes in the parent repository.
-- Reports distinguish queue success, cancellation and verified reward claims. When a launch time is recorded, the run must finish after launch and within the same game day for the claim to count.
-- Reports tell you when a main-desktop run stopped before the helper could start. It does not count as an attempt. Missing replies still show an unconfirmed start.
-- The shared HoYoPlay launcher rechecks Start and Update and avoids reopening during updates. Main desktop history records launcher actions separately from helper startup.
-- When run history is unreadable, commands with skip options report the issue and stop. Plans that skip successful projects keep their scheduled time for normal catch-up. Independent plans continue.
-- Compatible NTE helpers can identify a new game client started by the official launcher for a daily run on the main desktop. Optional cleanup requests a normal game exit only after verifying the character’s claim, the end of capture and the same idle window. The launcher stays open.
-- Main-desktop reports for games using an official launcher show available Windows commit headroom at startup, the lowest sample and the final sample. A low reading is advisory and does not stop the run.
-- When a project already added to the manager has a missing or duplicate card, `--run-projects` reports that step as a failure and continues in order. The failed step does not count as a launch. Unknown or removed projects still invalidate the request.
-- Reports and completion notifications now identify a manual run with multiple distinct projects. Multiple accounts or targets for the same project keep the single-project label.
-- Silver Palace can now reopen an older official launcher stuck on “Waiting” after confirming that the original process has exited. This option is off by default.
-- A compatible Silver Palace helper can resume the same daily run once after an in-game update requires a restart. This main-desktop option is off by default.
-- Azur Promilia reports the last confirmed startup step. On the main desktop, optional recovery can retire an unresponsive existing launcher through its own menu and reopen it once. Recovery stops if the game appears or an update is in progress.
-- With both NTE cleanup options enabled, the manager can dismiss the verified CrashCapture startup error once during a managed daily run. The failed run stays unverified.
-- WeGame can now recognize the calibrated QQ launch page for NIKKE when it exposes only native browser panels. A verification prompt still blocks the launch.
-- When a NIKKE CN resource check stops, the run log shows the last stage, elapsed time and exit code if available.
+- Select one MuMu instance for the built-in March 7th Assistant. In the assistant, set `control_backend: adb` and enter the instance's ADB address in `adb_serial`. OK-Manager starts the instance and runs the task on the main desktop only if the live address matches. It leaves your configuration unchanged (#92).
+- Each task plan entry can now specify the main desktop, a Windows Child Session or one emulator instance. Entries without a selection follow the project card. An unavailable selection fails the entry instead of redirecting it (#139).
+- Log export now uses built-in ZIP compression and works on systems without `tar.exe` (#167).
+- After a failed local Git update, OK-Manager checks the checkout and its initialized submodules. If recovery cannot be verified or Python dependencies may have changed, the current queue skips tasks using that checkout. Other checkouts are unaffected (#161).
 
 ## v0.1.68 (2026-12-31)
 
@@ -45,8 +27,6 @@ tagged version into the GitHub release notes, and OK-Manager shows it as the upd
 - Fixed unreadable labels on disabled buttons in the Child Session preview while it is read-only.
 
 ## v0.1.66 (2026-12-28)
-- The NIKKE CN helper now rejects unsupported arguments before opening WeGame. Asking for a single task no longer starts the full daily routine.
-- Fork integration keeps each original time on catch-up receipts. Once-per-day plans use the project reset hour and the actual assistant start. A stop or a busy manual session consumes the slot.
 - Task plans catch up missed runs again. If OK-Manager was closed or the PC was off or asleep at a planned time, each plan runs its latest missed time once when OK-Manager opens or the PC resumes. The limit is 12 hours by default and can be set to up to 24 hours. You can change it or switch it off right below the times on the Task plans page. Times missed before this update are not run (#126).
 
 ## v0.1.65 (2026-12-28)

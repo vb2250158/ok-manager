@@ -1,14 +1,14 @@
 {
   "id": "m7a",
   "name": "三月七小助手（崩坏：星穹铁道）",
-  "description": "崩坏：星穹铁道自动化工具。首次使用请打开界面完成确认。手动和队列运行可选择完整运行或单项任务，支持 Windows 子会话。",
+  "description": "首次使用请打开界面完成确认。完整运行和单项任务均支持桌面、Windows 子会话或一个 MuMu 实例。使用 MuMu 时，请在三月七中选择 ADB 并填写该实例的 ADB 地址。",
   "nameI18n": {
     "en": "March 7th Assistant (Honkai: Star Rail)",
     "zh-Hant": "三月七小助手（崩壞：星穹鐵道）"
   },
   "descriptionI18n": {
-    "en": "Honkai: Star Rail automation tool. Open the UI for first-run confirmation. Choose a full run or an individual task for manual and queued runs. Supports Windows Child Sessions.",
-    "zh-Hant": "崩壞：星穹鐵道自動化工具。首次使用請開啟介面完成確認。手動與佇列執行可選擇完整執行或單項任務，支援 Windows 子工作階段。"
+    "en": "Open the UI for first-run confirmation. Run all tasks or a single task on the desktop, in a Windows Child Session or on one MuMu instance. For MuMu, select ADB in March 7th Assistant and enter the instance's ADB address.",
+    "zh-Hant": "首次使用請開啟介面完成確認。完整執行和單項任務均支援桌面、Windows 子工作階段或一個 MuMu 執行個體。使用 MuMu 時，請在三月七中選擇 ADB 並填寫該執行個體的 ADB 位址。"
   },
   "category": "游戏自动化",
   "icon": "icons/m7a.webp",
@@ -47,6 +47,8 @@
     "process": "StarRail.exe"
   },
   "requiresAdmin": true,
+  "appAdapter": "March7th",
+  "supportsEmulator": true,
   "supportsChildSession": true,
   "defaultSessionMode": "ChildSession"
 }

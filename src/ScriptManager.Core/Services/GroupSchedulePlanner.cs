@@ -157,12 +157,12 @@ public sealed record ScheduledBatch(DateTime Slot, IReadOnlyList<ScheduleGroup> 
                 foreach (var (id, option) in step.Projects)
                 {
                     if (!available(id) || (plan.SkipCompleted && completed(id, slot))) continue;
+                    var task = new PlannedProject(id, option, step.Targets.GetValueOrDefault(id));
                     if (plan.Mode == PlanMode.Timeline)
                     {
-                        var task = new PlannedProject(id, option);
                         if (claimed.Add((slot, task))) simultaneous.Add(task);
                     }
-                    else row.Add(new(id, option));
+                    else row.Add(task);
                 }
                 if (row.Count > 0) rows.Add(row);
             }

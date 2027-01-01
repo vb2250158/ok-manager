@@ -116,7 +116,7 @@ public sealed class AppPaths
     {
         var effectiveArgs = argumentsOverride ?? manifest.Arguments ?? string.Empty;
         if (string.Equals(manifest.Id, March7thQueueArguments.ScriptId, StringComparison.OrdinalIgnoreCase) &&
-            !string.IsNullOrWhiteSpace(effectiveArgs))
+            !manifest.March7thAdbRun && !string.IsNullOrWhiteSpace(effectiveArgs))
         {
             effectiveArgs = March7thQueueArguments.Resolve(ResolveInstallDirectory(manifest), effectiveArgs, manifest.March7thAccount);
         }

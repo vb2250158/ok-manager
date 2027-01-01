@@ -71,7 +71,37 @@ public sealed class PlanTasks
         get;
         set => field = new(value, StringComparer.OrdinalIgnoreCase);
     } = new(StringComparer.OrdinalIgnoreCase);
-    public PlanTasks Clone() => new() { Projects = Projects };
+
+    /// <summary>
+    /// Where a project runs in this plan, see <see cref="PlanTarget"/>. A project without an entry follows
+    /// its card, as do all plans saved before this setting.
+    /// </summary>
+    public Dictionary<string, string> Targets
+    {
+        get;
+        set => field = new(value, StringComparer.OrdinalIgnoreCase);
+    } = new(StringComparer.OrdinalIgnoreCase);
+
+    public bool Remove(string id)
+    {
+        Targets.Remove(id);
+        return Projects.Remove(id);
+    }
+
+    public PlanTasks Clone() => new() { Projects = Projects, Targets = Targets };
+}
+
+/// <summary>Stable keys of the single place where a planned project runs instead of the targets on its card.</summary>
+public static class PlanTarget
+{
+    public const string MainDesktop = "main";
+    public const string ChildSession = "child";
+    private const string EmulatorPrefix = "emulator:";
+
+    public static string Emulator(string instanceKey) => EmulatorPrefix + instanceKey;
+
+    public static string? EmulatorKey(string? target) =>
+        target?.StartsWith(EmulatorPrefix, StringComparison.Ordinal) == true ? target[EmulatorPrefix.Length..] : null;
 }
 
 public enum PlanMode { Legacy, Timeline, Sequence }

@@ -6,7 +6,9 @@ namespace ScriptManager.Core.Services;
 
 public readonly record struct GitQueueAccess(string Directory, bool MayUpdate);
 
-public sealed record PlannedProject(string Id, string? Option);
+/// <param name="Option">Task key, or null for the task on the project card.</param>
+/// <param name="Target">A plan target key, or null to use the project card target.</param>
+public sealed record PlannedProject(string Id, string? Option, string? Target = null);
 
 public sealed record PlanFlow(string Name, IReadOnlyList<IReadOnlyList<PlannedProject>> Steps, bool SkipCompleted = false)
 {
