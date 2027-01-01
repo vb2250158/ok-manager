@@ -21,6 +21,9 @@ public sealed record PlanFlow(string Name, IReadOnlyList<IReadOnlyList<PlannedPr
 public sealed class PlanDispatcher(Func<string, bool>? completedToday = null,
     Action<PlannedProject, Exception>? projectFailed = null, Action? stepFinished = null)
 {
+    /// <summary>Notifies the queue of a plan entry that needs no run, even if a later step is stopped.</summary>
+    public Action<PlannedProject>? SkippedAsCompleted { get; init; }
+
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Readers> _readers = new(StringComparer.OrdinalIgnoreCase);
     private int _notifying;
@@ -102,7 +105,12 @@ public sealed class PlanDispatcher(Func<string, bool>? completedToday = null,
                     held.Add(gate);
                 }
                 // Another slot can succeed while this one waits for its project or device.
-                if (token.IsCancellationRequested || (skipCompleted && completedToday?.Invoke(project.Id) == true)) return;
+                if (token.IsCancellationRequested) return;
+                if (skipCompleted && completedToday?.Invoke(project.Id) == true)
+                {
+                    SkippedAsCompleted?.Invoke(project);
+                    return;
+                }
                 // A card may be edited, or its junction retargeted, while waiting for a device.
                 var current = checkout?.Invoke(project);
                 if (source != current || (current is { } active && !StringComparer.OrdinalIgnoreCase.Equals(

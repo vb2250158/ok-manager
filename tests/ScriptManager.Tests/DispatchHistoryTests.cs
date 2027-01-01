@@ -185,6 +185,26 @@ public sealed class DispatchHistoryTests : IAsyncLifetime
     }
 
     [Fact]
+    public void WaitingForHistoryOnlyHoldsOverlappingTimelineTargets()
+    {
+        var four = new DateTime(2041, 1, 1, 4, 0, 0);
+        static ScheduleGroup At(bool filtered, string target) => new()
+        {
+            Mode = PlanMode.Timeline, SkipCompleted = filtered,
+            Times = [new() { Time = "04:00", Tasks = new()
+            {
+                Projects = { ["A"] = "daily" }, Targets = { ["A"] = target }
+            } }]
+        };
+        var batch = new ScheduledBatch(four, [At(true, PlanTarget.MainDesktop),
+            At(false, PlanTarget.MainDesktop), At(false, PlanTarget.ChildSession)]);
+        var ready = batch.WithoutHistory(four, ScheduledAvailability.Ready);
+        Assert.NotNull(ready);
+        var flow = Assert.Single(ready.BuildFlows(_ => false, _ => true));
+        Assert.Equal(PlanTarget.ChildSession, Assert.Single(flow.Projects).Target);
+    }
+
+    [Fact]
     public void SharedTimelineTasksRemainOneAttemptEvenWhenTheirProcessFails()
     {
         var four = new DateTime(2041, 1, 1, 4, 0, 0);

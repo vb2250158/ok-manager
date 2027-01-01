@@ -50,7 +50,7 @@ public sealed class DailyClaimVerifierTests : IDisposable
 
     // Independent calibration PNGs and captured JPEGs. Four regions represent an opaque identity,
     // the daily tab and two separate tiers. Unrelated screen pixels may change throughout a run.
-    private static void SaveFrame(string path, string state, Action<Graphics>? overlay = null)
+    internal static void SaveFrame(string path, string state, Action<Graphics>? overlay = null)
     {
         var parts = state.Split('/', 2);
         var panel = parts.Length == 2 ? parts[0] : "";

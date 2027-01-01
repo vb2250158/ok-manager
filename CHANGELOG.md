@@ -3,6 +3,12 @@
 Each release has a `## vX.Y.Z (YYYY-MM-DD)` section. The release workflow copies the section of the
 tagged version into the GitHub release notes, and OK-Manager shows it as the update notes.
 
+## Unreleased · 0.1.69 fork
+
+- Keep manual `--run-projects` requests separate from the saved queue and its power action. Apply explicit skip options per target, count confirmed helper starts and verify reward screenshots against the replay.
+- Recheck scheduled tasks after update checks and between plan steps. Use each project's reset hour and keep the original time on each scheduled run.
+- On stop, record each pending plan entry with its task and target, including later slots for the same project. Completed and skipped entries keep their outcomes. Unstarted entries add no attempts.
+
 ## v0.1.69 (2027-01-01)
 
 - Select one MuMu instance for the built-in March 7th Assistant. In the assistant, set `control_backend: adb` and enter the instance's ADB address in `adb_serial`. OK-Manager starts the instance and runs the task on the main desktop only if the live address matches. It leaves your configuration unchanged (#92).

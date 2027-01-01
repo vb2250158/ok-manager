@@ -32,7 +32,7 @@ public sealed record ScheduledBatch(DateTime Slot, IReadOnlyList<ScheduleGroup> 
             var slot = SlotOf(group);
             foreach (var step in TimelineSteps(group, slot))
             foreach (var (id, option) in step.Projects)
-                yield return (slot, new(id, option));
+                yield return (slot, new(id, option, step.Targets.GetValueOrDefault(id)));
         }
         var held = Groups.Where(g => g.SkipCompleted).SelectMany(Keys).ToHashSet();
         while (ready.FirstOrDefault(g => Keys(g).Any(held.Contains)) is { } overlap)
