@@ -1351,7 +1351,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             {
                 visited.Add(script.Id);
                 var marchTask = script.March7thTaskId is null ? null : option ?? script.March7thTaskId;
-                var updateError = blockedUpdates.ErrorFor(script);
+                var updateError = blockedUpdates.ErrorFor(script, explicitRun: single && !script.AutoUpdateBeforeQueue);
                 if (updateError is null && script.CanStart && marchTask is not null)
                 {
                     try
