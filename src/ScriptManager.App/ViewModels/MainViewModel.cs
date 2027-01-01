@@ -67,6 +67,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private IReadOnlyList<RunHistoryEntry> _history = [];
     private DateTime? _countdownSlot;
     private Task? _initializeTask;
+    private Task _historyReady = Task.CompletedTask;
     private Task<ManifestLoadResult>? _manifestLoadTask;
     private bool _manifestsApplied;
     private bool _hasPromptedChildSessionRepair;
@@ -318,7 +319,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         }); // also after each run
         _ = SyncWindowsStartupInBackgroundAsync();
         _ = SyncWakeTaskAsync();
-        _ = InitializeReportsAndAutoRunAsync();
+        _historyReady = InitializeReportsAndAutoRunAsync();
         _ = RunStartupDiscoveryAsync(manifestResult.Manifests);
         _ = EmulatorVm.RefreshAsync();
         _ = AboutVm.CheckOnStartupAsync();
@@ -1131,6 +1132,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         try
         {
             await InitializeAsync();
+            await _historyReady;
             bool Busy() => options.ProjectIds is null ? !QueueVm.CanStartQueue : ProjectSelectionBusy;
             if (_disposed) return;
             if (options.Filtered && !Busy() && !await ReportsVm.RefreshSnapshotAsync())
