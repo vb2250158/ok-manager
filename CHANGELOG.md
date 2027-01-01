@@ -8,6 +8,9 @@ tagged version into the GitHub release notes, and OK-Manager shows it as the upd
 - Keep manual `--run-projects` requests separate from the saved queue and its power action. Apply explicit skip options per target, count confirmed helper starts and verify reward screenshots against the replay.
 - Recheck scheduled tasks after update checks and between plan steps. Use each project's reset hour and keep the original time on each scheduled run.
 - On stop, record each pending plan entry with its task and target, including later slots for the same project. Completed and skipped entries keep their outcomes. Unstarted entries add no attempts.
+- Silver Palace can resume the same daily task after an update when the helper confirms that the original window has recovered. Incomplete or out-of-order recovery messages still stop the restart.
+- For NIKKE CN, pause launch and update actions when OCR detects an active maintenance or service outage message in WeGame.
+- When a run is first saved, its report hides broken replay links and keeps the original screenshots available.
 
 ## v0.1.69 (2027-01-01)
 

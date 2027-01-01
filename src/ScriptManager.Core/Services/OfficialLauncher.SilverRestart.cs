@@ -17,6 +17,9 @@ public static partial class OfficialLauncher
         internal const string Check = "OK_MANAGER_SPA_UPDATE_CHECK";
         internal const string Scope = "OK_MANAGER_SPA_UPDATE_SCOPE";
         internal const string Resume = "OK_MANAGER_SPA_UPDATE_RESUME";
+        private enum Stage { Initial, Handoff, Dispatch, Capture }
+        private Stage _stage;
+        private string? _expectedRecovery;
         private bool _invalid;
         private string? _proof;
         private uint _input;
@@ -39,11 +42,36 @@ public static partial class OfficialLauncher
 
         internal void Observe(string? line)
         {
-            if (string.IsNullOrWhiteSpace(line) || _invalid) return;
+            if (_invalid) return;
+            // The helper checks the original window twice before reporting recovery.
+            // Only adjacent pairs, in startup order and before capture, are diagnostics.
+            if (_expectedRecovery != null)
+            {
+                _invalid = line != _expectedRecovery;
+                _expectedRecovery = null;
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(line)) return;
             if (_proof != null) { _invalid = true; return; }
-            if (!line.TrimStart().StartsWith("OK_MANAGER_", StringComparison.Ordinal) ||
-                line == "OK_MANAGER_CAPTURE_NOW") return;
+            if (!line.TrimStart().StartsWith("OK_MANAGER_", StringComparison.Ordinal)) return;
+            switch (line)
+            {
+                case "OK_MANAGER_SP_WINDOW handoff hidden" or "OK_MANAGER_SP_WINDOW handoff hung"
+                    when _stage == Stage.Initial:
+                    _stage = Stage.Handoff;
+                    _expectedRecovery = "OK_MANAGER_SP_WINDOW handoff recovered";
+                    return;
+                case "OK_MANAGER_SP_WINDOW dispatch hidden" or "OK_MANAGER_SP_WINDOW dispatch hung"
+                    when _stage is Stage.Initial or Stage.Handoff:
+                    _stage = Stage.Dispatch;
+                    _expectedRecovery = "OK_MANAGER_SP_WINDOW dispatch recovered";
+                    return;
+                case "OK_MANAGER_CAPTURE_NOW":
+                    _stage = Stage.Capture;
+                    return;
+            }
             _invalid = true;
+            if (_stage is Stage.Handoff or Stage.Dispatch) return; // Recovery must be followed by a capture request.
             var prefix = FormattableString.Invariant($"{Marker} {client.Pid} {client.Handle.ToInt64()} {client.Created} {scope} ");
             if (!line.StartsWith(prefix, StringComparison.Ordinal) ||
                 line[prefix.Length..].Split(' ') is not [var proof, var input, var tick] ||

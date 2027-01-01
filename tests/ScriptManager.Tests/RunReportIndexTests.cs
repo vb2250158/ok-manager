@@ -358,14 +358,14 @@ public sealed class RunReportIndexTests : IAsyncLifetime
         Assert.Equal(5, html.Split("<details>").Length - 1);
     }
 
-    private RunHistoryItem Claimed()
+    private RunHistoryItem Claimed(int last = 2)
     {
         using var logs = new LogHubService(_paths);
         var path = RunMonitor.NewReportDirectory(_paths, "demo", DateTimeOffset.Now);
         using var monitor = new RunMonitor(new ScriptManifest { Id = "demo", Name = "Demo" },
             ExecutionSessionMode.MainDesktop, "", path, new(TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(5)), logs);
         Directory.CreateDirectory(monitor.Capture.FramesDirectory);
-        for (var n = 1; n <= 2; n++)
+        foreach (var n in new[] { 1, last }.Distinct())
         {
             var name = $"{n:D5}-game.jpg";
             RunReportTests.SaveSample(Path.Combine(monitor.Capture.FramesDirectory, name), n);
@@ -380,8 +380,79 @@ public sealed class RunReportIndexTests : IAsyncLifetime
         row.ExitCode = 0;
         row.ClaimReason = "verified";
         row.ScreenshotMatched = row.Completed = true;
-        row.PostClaimFile = "00002-game.jpg";
+        row.PostClaimFile = $"{last:D5}-game.jpg";
         return row;
+    }
+
+    [Theory]
+    [InlineData("same-length")]
+    [InlineData("missing")]
+    [InlineData("malformed")]
+    [InlineData("after-verification")]
+    public async Task ReportSuppressesBothInvalidReplayLinksAtFirstSave(string fault)
+    {
+        var row = Claimed();
+        var report = row.ReportPath!;
+        var directory = Path.GetDirectoryName(report)!;
+        var replay = Path.Combine(directory, "replay.html");
+        var manifest = Path.Combine(directory, "evidence.json");
+        var verified = fault == "after-verification";
+        if (!verified)
+        {
+            row.ScreenshotMatched = row.Completed = false;
+            row.ClaimReason = "replay-incomplete";
+            row.PostClaimFile = null;
+        }
+        if (fault == "missing") File.Move(replay, replay + ".unavailable");
+        else if (fault == "malformed") File.WriteAllText(manifest, "{");
+        else
+        {
+            var data = File.ReadAllBytes(replay);
+            data[data.Length / 2] ^= 1;
+            File.WriteAllBytes(replay, data);
+        }
+        var original = File.ReadAllBytes(manifest);
+        var before = File.Exists(replay) ? File.ReadAllBytes(replay) : null;
+        await _store.AddAsync(Entry(row));
+        var html = File.ReadAllText(report);
+        Assert.Contains("游戏日 ", html);
+        Assert.Contains(verified ? "领取凭据缺失或已更改" : "领取未核验", html);
+        Assert.Contains("截图回放不可用", html);
+        Assert.DoesNotContain("href=\"replay.html\"", html);
+        Assert.DoesNotContain("查看领取后截图", html);
+        Assert.Contains("href=\"evidence.json\"", html);
+        Assert.Contains("frames/00001-game.jpg", html);
+        Assert.DoesNotContain("/replay.html", await Read());
+        Assert.Equal(verified, _store.ReadCleanupHistory().Single().Items.Single().Completed);
+        Assert.Equal(original, File.ReadAllBytes(manifest));
+        if (before is null) Assert.False(File.Exists(replay));
+        else Assert.Equal(before, File.ReadAllBytes(replay));
+    }
+
+    [Theory]
+    [InlineData(1, "查看单帧")]
+    [InlineData(2, "打开离线截图回放")]
+    [InlineData(3, "打开离线截图回放")]
+    public async Task ReportKeepsValidSingleFullAndGappedReplays(int last, string label)
+    {
+        var row = Claimed(last);
+        if (last != 2)
+        {
+            row.ScreenshotMatched = row.Completed = false;
+            row.ClaimReason = "replay-incomplete";
+            row.PostClaimFile = null;
+        }
+        await _store.AddAsync(Entry(row));
+        var html = File.ReadAllText(row.ReportPath!);
+        Assert.Contains($"<a href=\"replay.html\">{label}</a>", html);
+        Assert.DoesNotContain("截图回放不可用", html);
+        if (last == 2)
+        {
+            Assert.Contains("当时已核实领取", html);
+            Assert.Contains("查看领取后截图", html);
+            Assert.Contains("<a href=\"replay.html\">查看截图回放</a>", html);
+        }
+        Assert.Contains("/replay.html", await Read());
     }
 
     [Fact]

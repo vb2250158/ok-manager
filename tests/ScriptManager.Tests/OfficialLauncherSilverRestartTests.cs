@@ -52,6 +52,63 @@ public sealed class OfficialLauncherSilverRestartTests
             Assert.False(Read(invalid).Accept(75, true, true, 0));
     }
 
+    private const string Handoff = "OK_MANAGER_SP_WINDOW handoff ";
+    private const string Dispatch = "OK_MANAGER_SP_WINDOW dispatch ";
+    private const string Capture = "OK_MANAGER_CAPTURE_NOW";
+
+    [Theory]
+    [InlineData("hidden", null)]
+    [InlineData("hung", null)]
+    [InlineData(null, "hidden")]
+    [InlineData(null, "hung")]
+    [InlineData("hidden", "hidden")]
+    [InlineData("hidden", "hung")]
+    [InlineData("hung", "hidden")]
+    [InlineData("hung", "hung")]
+    public void RecoveredWindowBeforeCaptureStillNeedsTheBoundUpdateReceipt(string? first, string? second)
+    {
+        var lines = new List<string>();
+        if (first != null) lines.AddRange([Handoff + first, Handoff + "recovered"]);
+        lines.Add("starting");
+        if (second != null) lines.AddRange([Dispatch + second, Dispatch + "recovered"]);
+        lines.Add(Capture);
+        Assert.False(Read([.. lines]).Accept(75, true, true, 0));
+        var reply = Read([.. lines, Line]);
+        Assert.True(reply.Accept(75, true, true, 0));
+        Assert.True(reply.Fresh(98765, 123));
+        Assert.False(reply.Fresh(98765, 124));
+        Assert.False(reply.Fresh(103766, 123));
+        Assert.False(reply.Accept(0, true, true, 0));
+        Assert.False(reply.Accept(75, false, true, 0));
+        Assert.False(reply.Accept(75, true, false, 0));
+        Assert.False(reply.Accept(75, true, true, 1));
+        Assert.False(Read([.. lines, Line.Replace("11 22 33", "11 23 33")]).Accept(75, true, true, 0));
+        Assert.False(Read([.. lines, Line, "later"]).Accept(75, true, true, 0));
+    }
+
+    [Fact]
+    public void InterruptedOrOutOfOrderWindowDiagnosticsCannotAuthorizeRestart()
+    {
+        const string hidden = Handoff + "hidden", ready = Handoff + "recovered";
+        const string hung = Dispatch + "hung", restored = Dispatch + "recovered";
+        string[][] invalid =
+        [
+            [hidden], [hung], [ready], [restored], [hidden, restored], [hung, ready],
+            [hidden, "", ready], [hidden, "startup", ready], [hidden, Capture, ready],
+            [hidden, hung, ready, restored], [hidden, ready, hidden, ready], [hung, restored, hung, restored],
+            [hung, restored, hidden, ready], [Capture, hidden, ready], [Capture, hung, restored],
+            [Handoff + "changed", ready], [Dispatch + "gone", restored], [" " + hidden, ready],
+            [hidden, ready + " "], [hidden + " extra", ready], [hidden, ready, "OK_MANAGER_PENDING prepared"],
+            ["OK_MANAGER_SP_WINDOW sdk hung", "OK_MANAGER_SP_WINDOW sdk recovered"],
+            ["OK_MANAGER_SP_WINDOW world hidden", "OK_MANAGER_SP_WINDOW world recovered"],
+            ["OK_MANAGER_SP_WINDOW device hidden", "OK_MANAGER_SP_WINDOW device recovered"]
+        ];
+        foreach (var lines in invalid)
+            Assert.False(Read([.. lines, Capture, Line]).Accept(75, true, true, 0), string.Join(" / ", lines));
+        Assert.False(Read(hidden, ready, Line).Accept(75, true, true, 0));
+        Assert.False(Read(Capture, Line, hidden, ready).Accept(75, true, true, 0));
+    }
+
     [Theory]
     [InlineData(98764, 123, false)]
     [InlineData(98765, 123, true)]

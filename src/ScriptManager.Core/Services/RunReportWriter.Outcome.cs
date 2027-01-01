@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ScriptManager.Core.Models;
 
 namespace ScriptManager.Core.Services;
@@ -6,6 +7,10 @@ namespace ScriptManager.Core.Services;
 public static partial class RunReportWriter
 {
     private const string PendingClaim = "<div class=\"verdict warn\" id=\"claim-result\">领取未核验</div>";
+
+    // Both the header and the video fallback use this anchor. Preserve translations and older labels.
+    [GeneratedRegex("""<a href="replay\.html">[^<]*</a>""", RegexOptions.NonBacktracking)]
+    private static partial Regex ReplayLink();
 
     internal static string ReportMeta(Guid id) => $"<meta name=\"ok-manager-report-id\" content=\"{id:D}\">";
 
@@ -44,7 +49,19 @@ public static partial class RunReportWriter
                 !html.EndsWith("</html>", StringComparison.Ordinal)) return;
 
             var status = RunHistoryEvidence.GetClaimStatus(item);
-            var photo = item.ScreenshotMatched == true && HasPostClaimFrame(paths, item, id);
+            RunEvidenceManifest? replay = null;
+            if (item.ScreenshotMatched == true || html.Contains("href=\"replay.html\"", StringComparison.Ordinal))
+            {
+                // Check once at the first history save. An unreadable replay must not suppress the verdict.
+                try { replay = ReadReplay(paths, item, id); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+                {
+                    replay = null;
+                }
+                if (replay is not { FrameCount: > 0 })
+                    html = ReplayLink().Replace(html, """<span class="muted">截图回放不可用</span>""");
+            }
+            var photo = item.ScreenshotMatched == true && HasPostClaimFrame(item, replay);
             var verified = status == RunClaimStatus.Verified && photo;
             var label = status switch
             {
@@ -100,10 +117,10 @@ public static partial class RunReportWriter
         evidence.ExitCode == item.ExitCode &&
         (item.Completed != true || (evidence.ProcessSucceeded && !evidence.TimedOut && !evidence.WasCancelled));
 
-    private static bool HasPostClaimFrame(AppPaths paths, RunHistoryItem item, Guid id)
+    private static bool HasPostClaimFrame(RunHistoryItem item, RunEvidenceManifest? evidence)
     {
-        if (string.IsNullOrEmpty(item.PostClaimFile) || ReadReplay(paths, item, id) is not
-            { FrameCount: >= 2, ReplayAvailable: true, MissingFileCount: 0, OmittedFrameCount: 0 } evidence) return false;
+        if (string.IsNullOrEmpty(item.PostClaimFile) || evidence is not
+            { FrameCount: >= 2, ReplayAvailable: true, MissingFileCount: 0, OmittedFrameCount: 0 }) return false;
         var directory = Path.GetDirectoryName(item.ReportPath)!;
         var frame = evidence.Frames.SingleOrDefault(t => t.GameFile == item.PostClaimFile);
         return frame != null && RunEvidenceWriter.TryReadFrame(directory, frame.Sequence, RunFrameKinds.Game,

@@ -362,6 +362,23 @@ public sealed class OfficialLauncherWeGameVisualTests
     [InlineData("登录七天领取奖励")]
     [InlineData("隐 私 协 议")]
     [InlineData("维护中")]
+    [InlineData("停服")]
+    [InlineData("未开服")]
+    [InlineData("当前停服")]
+    [InlineData("服务器已停服")]
+    [InlineData("服务器正在维护")]
+    [InlineData("服务器正在维护，预计16点结束")]
+    [InlineData("维护尚未结束")]
+    [InlineData("暂未开服")]
+    [InlineData("正在维护")]
+    [InlineData("正在维护，请稍后再试")]
+    [InlineData("当前正在维护，请稍后再试")]
+    [InlineData("目前正在维护")]
+    [InlineData("当前未开服")]
+    [InlineData("当前已停服")]
+    [InlineData("已开服 正在维护")]
+    [InlineData("已开服 当前停服")]
+    [InlineData("已开服 确认支付")]
     [InlineData("未登录")]
     [InlineData("请选择服务器")]
     [InlineData("立即电新")]
@@ -382,6 +399,52 @@ public sealed class OfficialLauncherWeGameVisualTests
         Assert.Equal(WeGameOcr.Screen.Seen, WeGameOcr.CheckText([start]));
         Assert.NotEqual(WeGameOcr.Screen.Seen, WeGameOcr.CheckText([start, start]));
         Assert.NotEqual(WeGameOcr.Screen.Seen, WeGameOcr.CheckText([msg]));
+    }
+
+    [Fact]
+    public void WeGameServiceStatusUsesOnlyNearbyFragments()
+    {
+        var start = new WeGameOcr.Read("启动", new(1586, 988, 58, 28));
+        var update = new WeGameOcr.Read("更新1MB", new(1500, 988, 120, 28), 1500);
+        foreach (var (first, next, unavailable) in new[] {
+            ("正在", "维护", true), ("未", "开服", true), ("停", "服", true),
+            ("正在", "维护道具", false), ("当前", "停服维护已结束", false) })
+        {
+            var a = new WeGameOcr.Read(first, new(650, 340, first.Length * 28, 30));
+            foreach (var (x, y, near) in new[] { (a.Bounds.Right + 2, 341, true), (651, 376, true), (994, 709, false) })
+            {
+                var b = new WeGameOcr.Read(next, new(x, y, next.Length * 28, 30));
+                var stop = near && unavailable;
+                var expected = stop ? WeGameOcr.Screen.Attention : WeGameOcr.Screen.Seen;
+                Assert.Equal(expected, WeGameOcr.CheckText([a, b, start]));
+                Assert.Equal(expected, WeGameOcr.CheckText([a, b, update], new(1, 2), 1500));
+                Assert.Equal(stop ? WeGameOcr.Screen.Attention : WeGameOcr.Screen.Missing, WeGameOcr.CheckText([a, b]));
+            }
+        }
+    }
+
+    [Fact]
+    public void WeGameNewsDoesNotOverrideCurrentServiceStatus()
+    {
+        var start = new WeGameOcr.Read("启动", new(1586, 988, 58, 28));
+        var update = new WeGameOcr.Read("更新1MB", new(1500, 988, 120, 28), 1500);
+        var a = new WeGameOcr.Read("服务器正在", new(730, 405, 180, 32));
+        var b = new WeGameOcr.Read("维护", new(910, 405, 72, 32));
+        foreach (var text in new[] { "服务器未开服", "游戏未开服" })
+        {
+            var status = a with { Text = text };
+            Assert.Equal(WeGameOcr.Screen.Attention, WeGameOcr.CheckText([status, start]));
+            Assert.Equal(WeGameOcr.Screen.Attention, WeGameOcr.CheckText([status, update], new(1, 2), 1500));
+        }
+        foreach (var text in new[] { "维护预告", "今日停服维护时间安排", "维护结束公告", "已开服",
+            "不停服维护公告", "正在维护道具", "服务器正在维护公告" })
+        {
+            var news = new WeGameOcr.Read(text, new(1180, 828, 250, 24));
+            Assert.Equal(WeGameOcr.Screen.Seen, WeGameOcr.CheckText([news, start]));
+            Assert.Equal(WeGameOcr.Screen.Seen, WeGameOcr.CheckText([news, update], new(1, 2), 1500));
+            Assert.Equal(WeGameOcr.Screen.Attention, WeGameOcr.CheckText([news, a, b, start]));
+            Assert.Equal(WeGameOcr.Screen.Attention, WeGameOcr.CheckText([a, b, news, update], new(1, 2), 1500));
+        }
     }
 
     [Fact]

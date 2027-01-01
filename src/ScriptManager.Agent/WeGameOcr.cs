@@ -69,6 +69,28 @@ internal static class WeGameOcr
     }
     internal enum Screen { Unknown, Duplicate, Attention, Missing, Seen }
 
+    // OCR can split a short status horizontally or wrap it in a central prompt.
+    // Never join separate news items merely because they are next in reading order.
+    private static bool SameStatusLabel(Rectangle first, Rectangle next)
+    {
+        var height = Math.Min(first.Height, next.Height);
+        var overlap = Math.Min(first.Bottom, next.Bottom) - Math.Max(first.Top, next.Top);
+        if (overlap * 2 >= height)
+            return next.Left >= first.Right - height / 2 && next.Left <= first.Right + height;
+        var centre = new Rectangle(530, 300, 860, 480);
+        return centre.Contains(first) && centre.Contains(next) &&
+            next.Top >= first.Bottom && next.Top - first.Bottom <= height / 2 &&
+            (Math.Abs(next.Left - first.Left) <= height ||
+             Math.Abs(next.Left + next.Right - first.Left - first.Right) <= height * 2);
+    }
+
+    private static bool ServiceUnavailable(string label) =>
+        label is "停服" or "未开服" ||
+        Regex.IsMatch(label,
+            "(?:当前|目前|正在|暂时|已)停服(?!(?:维护)?(?:已?结束|已完成|时间|安排|预告|计划))|停服中|" +
+            "(?:服务器|游戏|当前|目前)正在维护(?!公告|预告|说明|道具)|正在维护(?:$|请|预计|稍后|暂时|无法|已开服)|" +
+            "维护(?:尚|仍|暂)?未结束|(?:服务器|游戏|暂|尚|仍|当前|目前)未开服");
+
     // Keep the calibrated identity, title, home line and QQ tests in the signed
     // manager. OCR is a separate veto and corroboration of the unique launch label.
     internal static Screen CheckText(IEnumerable<Read> words, Package update = default, int left = 0)
@@ -76,12 +98,21 @@ internal static class WeGameOcr
         int target = 0;
         var lines = new StringBuilder();
         var central = new StringBuilder();
+        var status = new StringBuilder();
+        var previous = Rectangle.Empty;
         foreach (var w in words)
         {
             if (w.Bounds.IsEmpty || w.Bounds.Width < 1 || w.Bounds.Height < 1 ||
                 !new Rectangle(0, 0, Width, Height).Contains(w.Bounds)) return Screen.Unknown;
             var s = Regex.Replace(w.Text.Normalize(NormalizationForm.FormKC), @"[\s\p{P}\p{Z}]+", "");
             if (string.IsNullOrWhiteSpace(s)) continue;
+            if (status.Length > 0 && !SameStatusLabel(previous, w.Bounds))
+            {
+                if (ServiceUnavailable(status.ToString())) return Screen.Attention;
+                status.Clear();
+            }
+            status.Append(s);
+            previous = w.Bounds;
             // A central delegation prompt is actionable even when OCR loses
             // the end of its request. Do not extend this rule to news cards.
             if (new Rectangle(530, 300, 860, 480).IntersectsWith(w.Bounds))
@@ -115,7 +146,8 @@ internal static class WeGameOcr
                 target += launches;
             }
         }
-        if (Regex.IsMatch(central.ToString(), "验证|人机")) return Screen.Attention;
+        if (ServiceUnavailable(status.ToString()) || Regex.IsMatch(central.ToString(), "验证|人机"))
+            return Screen.Attention;
         if (Regex.IsMatch(lines.ToString(),
            "登录|登陆|注册|实名|验证码|账号|帐号|扫码|二维码|切换|密码|授权|支付|付款|充值|购买|消费|订购|续费|同意|隐私|协议|确定|确认|重试|取消|修复|下载|更新|安装|维护中|运行中|正在启动|已启动|启动中|启动失败|开始游戏|进入游戏|启动游戏|重启|选择区|选择服|换区|微信|[Ll][Oo][Gg][Ii][Nn]")) return Screen.Attention;
         return target switch { 1 => Screen.Seen, 0 => Screen.Missing, _ => Screen.Duplicate };
