@@ -48,7 +48,7 @@ public static class ProcessRunner
         IReadOnlyDictionary<string, string>? environment = null,
         CancellationToken cancellationToken = default,
         IQueueInstallProcess? queueInstall = null,
-        OfficialLauncher.ResourceChild? inputProbe = null)
+        OfficialLauncher.ResourceChild? inputProbe = null, Action? beforeStart = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -101,6 +101,7 @@ public static class ProcessRunner
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            beforeStart?.Invoke();
             process.Start();
         }
         catch (System.ComponentModel.Win32Exception ex)

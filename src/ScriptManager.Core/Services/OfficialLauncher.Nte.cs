@@ -148,7 +148,7 @@ public static partial class OfficialLauncher
                     {
                         if (IsOriginalOwner(host)) ShowWindowAsync(hwnd, !token.IsCancellationRequested &&
                             Environment.TickCount64 < deadline.GetValueOrDefault(long.MaxValue) &&
-                            InputTick() == last && VisualKeysReleased(GetAsyncKeyState, true) ? 9 : 4);
+                            InputTick() == last && VisualKeysReleased(GetAsyncKeyState, true) && MayActivate ? 9 : 4);
                     }, () => BringWindowToTop(hwnd), Pause, token, changed);
             }, Reason: changed);
 

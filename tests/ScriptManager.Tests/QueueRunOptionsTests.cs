@@ -58,6 +58,12 @@ public sealed class QueueRunOptionsTests
     [InlineData("--run-projects=okww")]
     [InlineData("--run-project okww")]
     [InlineData("--run-projects okww --skip-if-ran 0")]
+    [InlineData("--game-day 2027-01-01")]
+    [InlineData("--run-queue --game-day 2027-01-01")]
+    [InlineData("--run-projects okww --game-day")]
+    [InlineData("--run-projects okww --game-day 2027-02-29")]
+    [InlineData("--run-projects okww --game-day 2027-1-1")]
+    [InlineData("--run-projects okww --game-day 2027-01-01 --game-day 2027-01-01")]
     public void InvalidSelectionNeverBecomesAQueueRun(string args)
     {
         Assert.False(QueueRunOptions.TryParse(args.Split(' '), out var request));
@@ -67,6 +73,8 @@ public sealed class QueueRunOptionsTests
 
     [Theory]
     [InlineData("--run-projects ok-nte,okww", null, false)]
+    [InlineData("--run-projects ok-nte,okww --game-day 2028-02-29", null, false)]
+    [InlineData("--game-day 2028-02-29 --run-projects ok-nte,okww --skip-if-ran 2 --skip-if-done", 2, true)]
     [InlineData("--skip-if-done --RUN-PROJECTS OK-NTE,okww", null, true)]
     [InlineData("--run-projects ok-nte,okww --skip-if-ran 2 --skip-if-done", 2, true)]
     public void OneShotListSurvivesDeliveryWithoutTheLegacyQueueVerb(string args, int? count, bool done)
@@ -77,6 +85,10 @@ public sealed class QueueRunOptionsTests
         Assert.Equal(done, request.SkipIfDone);
         var command = SingleInstanceGuard.ActivationCommand(request);
         Assert.DoesNotContain("--run-queue", command);
+        var dated = args.Contains("--game-day");
+        Assert.Equal(dated ? new DateOnly(2028, 2, 29) : (DateOnly?)null, request.GameDay);
+        Assert.Equal(count.HasValue || done, request.Filtered);
+        Assert.Null(SingleInstanceGuard.ReadQueueRequest((dated ? "RUN_PROJECTS_V1 " : "RUN_PROJECTS_V2 ") + args));
         Assert.Null(SingleInstanceGuard.ReadQueueRequest("RUN_FILTERED_QUEUE " + args));
         Assert.Null(SingleInstanceGuard.ReadQueueRequest("RUN_PROJECTS_V1 --run-queue --skip-if-done"));
 
@@ -95,11 +107,14 @@ public sealed class QueueRunOptionsTests
     }
 
     [Theory]
-    [InlineData(6)]
-    [InlineData(7)]
-    public async Task OlderManagersCannotAcknowledgeAProjectSelection(byte oldAck)
+    [InlineData(6, false)]
+    [InlineData(7, false)]
+    [InlineData(6, true)]
+    [InlineData(8, true)]
+    public async Task OlderManagersCannotAcknowledgeAProjectSelection(byte oldAck, bool dated)
     {
-        Assert.True(QueueRunOptions.TryParse(["--run-projects", "okww"], out var request));
+        var args = dated ? "--run-projects okww --game-day 2027-01-01" : "--run-projects okww";
+        Assert.True(QueueRunOptions.TryParse(args.Split(' '), out var request));
         var name = "ok-manager-old-" + Guid.NewGuid().ToString("N");
         using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1,
             PipeTransmissionMode.Byte, PipeOptions.Asynchronous);

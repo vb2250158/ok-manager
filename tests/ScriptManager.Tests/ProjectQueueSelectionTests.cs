@@ -15,12 +15,12 @@ public sealed class ProjectQueueSelectionTests : IDisposable
     public ProjectQueueSelectionTests() => _paths = new(_root.FullName);
     public void Dispose() => _root.Delete(true);
 
-    private void Bind(string id, string task, int enabled = 1)
+    private void Bind(string id, string task, int enabled = 1, int? resetHour = null)
     {
         var profiles = Directory.CreateDirectory(Path.Combine(_root.FullName, "custom", "claim-profiles"));
         File.WriteAllText(Path.Combine(profiles.FullName, id + ".json"), JsonSerializer.Serialize(new
         {
-            ScriptId = id, DailyTasks = new[] { task },
+            ScriptId = id, DailyTasks = new[] { task }, ResetHour = resetHour,
             Bindings = Enumerable.Range(0, Math.Max(1, enabled)).Select(index => new
             {
                 TargetKey = "desktop:MainDesktop", Enabled = index < enabled, AccountKey = Guid.NewGuid().ToString("N")
@@ -51,6 +51,69 @@ public sealed class ProjectQueueSelectionTests : IDisposable
     {
         Assert.True(QueueRunOptions.TryParse(["--run-projects", ids, "--skip-if-done"], out var options));
         return new(options!, cards, _state, _paths);
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now = new(new DateTime(2027, 1, 1, 23, 55, 0, DateTimeKind.Local));
+        public override DateTimeOffset GetUtcNow() => Now.ToUniversalTime();
+    }
+
+    [Theory]
+    [InlineData(10, "okww,ok-nte")]
+    [InlineData(244, "okww,ok-nte")]
+    [InlineData(245, "ok-nte")]
+    [InlineData(304, "ok-nte")]
+    [InlineData(305, "")]
+    [InlineData(1685, "")]
+    [InlineData(-1450, "")]
+    public async Task ExpiredStepsDoNotCancelTheNextGames(int minutesWaiting, string expected)
+    {
+        var clock = new Clock();
+        _state.DailyResetHour = 4;
+        var cards = new[] { Card("okww"), Card("ok-nte"), Card("ok-ap") };
+        Bind("ok-nte", "", resetHour: 5);
+        var before = JsonSerializer.Serialize(_state);
+        // ok-ap was claimed outside the manager and intentionally omitted.
+        Assert.True(QueueRunOptions.TryParse(["--run-projects", "okww,ok-nte", "--game-day", "2027-01-01"], out var request));
+        var selection = new ProjectQueueSelection(request!, cards, _state, _paths, clock);
+        var started = new List<string>();
+        var failed = new List<string>();
+        clock.Now = clock.Now.AddMinutes(minutesWaiting);
+        await new PlanDispatcher(projectFailed: (p, ex) =>
+        {
+            Assert.Contains("2027-01-01", ex.Message);
+            failed.Add(p.Id);
+        }).RunAsync([selection.Flow], _ => [], p =>
+        {
+            selection.Validate(selection.RequireCard(p.Id));
+            started.Add(p.Id);
+            return Task.CompletedTask;
+        }, CancellationToken.None, _ => ExecutionSessionMode.MainDesktop);
+        Assert.Equal(expected, string.Join(",", started));
+        Assert.Equal(2, started.Count + failed.Count);
+        Assert.Equal(before, JsonSerializer.Serialize(_state));
+        Assert.Null(Select("okww", cards).Validate(cards[0]));
+    }
+
+    [Fact]
+    public void ChangedResetAndFutureDayCannotTurnIntoALaterDispatch()
+    {
+        var clock = new Clock();
+        var card = Card("okww");
+        ProjectQueueSelection Dated(string date)
+        {
+            Assert.True(QueueRunOptions.TryParse(["--game-day", date, "--run-projects", "okww"], out var args));
+            return new(args!, [card], _state, _paths, clock);
+        }
+        var current = Dated("2027-01-01");
+        var future = Dated("2027-01-02");
+        current.Validate(card);
+        _state.DailyResetHour = 3;
+        Assert.Throws<InvalidOperationException>(() => current.Validate(card));
+        _state.DailyResetHour = 5;
+        clock.Now = clock.Now.AddDays(1);
+        Assert.Throws<InvalidOperationException>(() => future.Validate(card));
     }
 
     [Fact]

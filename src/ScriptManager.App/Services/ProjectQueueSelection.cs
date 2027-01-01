@@ -8,7 +8,8 @@ namespace ScriptManager.App.Services;
 /// <summary>One manual, sequential flow. Never changes queue membership or a saved plan.</summary>
 public sealed class ProjectQueueSelection
 {
-    private sealed record Selection(ScriptItemViewModel Card, string Task, string Directory, string? Account);
+    private sealed record Selection(ScriptItemViewModel Card, string Task, string Directory, string? Account,
+        ProjectGameDay? Day);
     private readonly Dictionary<string, Selection> _selected = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _unavailable = new(StringComparer.OrdinalIgnoreCase);
     private readonly IEnumerable<ScriptItemViewModel> _cards;
@@ -28,7 +29,7 @@ public sealed class ProjectQueueSelection
             : _selected[id].Card;
 
     public ProjectQueueSelection(QueueRunOptions request, IEnumerable<ScriptItemViewModel> cards,
-        AppState state, AppPaths paths)
+        AppState state, AppPaths paths, TimeProvider? clock = null)
     {
         _cards = cards;
         _paths = paths;
@@ -51,11 +52,15 @@ public sealed class ProjectQueueSelection
             }
             var card = lookup[id].Single();
             var task = card.RunTaskStateValue;
-            _selected.Add(id, new(card, task, card.InstallDirectory, AccountFor(card)));
+            var day = request.GameDay is { } date
+                ? new ProjectGameDay(date, ResetHour(id), clock ?? TimeProvider.System) : null;
+            _selected.Add(id, new(card, task, card.InstallDirectory, AccountFor(card), day));
             steps.Add([new(card.Id, task)]); // Empty is a configured default workflow. Null would follow edits.
         }
         Flow = new(Loc.Format("Main_ProjectList", steps.Count), steps);
     }
+
+    private int ResetHour(string id) => DailyClaimVerifier.ResolveResetHour(_paths, id, _state.DailyResetHour);
 
     private string? AccountFor(ScriptItemViewModel card)
     {
@@ -68,7 +73,7 @@ public sealed class ProjectQueueSelection
     }
 
     // Guard both before updating and at dispatch, after any asynchronous checks or live edits.
-    public void Validate(ScriptItemViewModel card)
+    public ProjectGameDay? Validate(ScriptItemViewModel card)
     {
         if (!_selected.TryGetValue(card.Id, out var selected) || !ReferenceEquals(card, selected.Card) ||
             !_state.AddedProjectIds.Contains(card.Id, StringComparer.OrdinalIgnoreCase) ||
@@ -76,5 +81,7 @@ public sealed class ProjectQueueSelection
             selected.Account is null || card.RunTaskStateValue != selected.Task ||
             card.InstallDirectory != selected.Directory || AccountFor(card) != selected.Account)
             throw new InvalidOperationException(Loc.Format("Main_ProjectListInvalid", card.Name));
+        selected.Day?.Check(ResetHour(card.Id));
+        return selected.Day;
     }
 }

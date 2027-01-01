@@ -132,6 +132,43 @@ public sealed class ApplicationQueueTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DatedForwardingKeepsBothFailureAndRealStartOutOfOrdinaryQueueProgress()
+    {
+        var hour = (DateTime.Now.Hour + 12) % 24;
+        var day = DailyResetSchedule.GetLogicalDate(DateTimeOffset.Now, hour);
+        var card = Add("ok-ap", hour);
+        Add("ok-spa", hour); // Manually confirmed and excluded.
+        Task Dispatch(DateOnly requested)
+        {
+            var wire = SingleInstanceGuard.ActivationCommand(Projects(card.Id, "--game-day",
+                requested.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)));
+            return Run("RunQueueFromCommandAsync", SingleInstanceGuard.ReadQueueRequest(wire));
+        }
+
+        await Dispatch(day.AddDays(-1));
+        Assert.Empty(_runner.Runs);
+        var stale = Assert.Single(Assert.Single(_history.Load()).Items);
+        Assert.Equal(RunHistoryItemStatus.Failed, stale.Status);
+        Assert.Null(stale.RunCount);
+        Assert.Null(stale.AssistantStartedAt);
+        Assert.Null(stale.Completed);
+        Assert.Null(stale.ScreenshotMatched);
+        Assert.Null(stale.AttemptId);
+        Assert.Null(stale.ReportId);
+        await Dispatch(day);
+        var run = Assert.Single(_runner.Runs);
+        Assert.Equal(card.Id, run.Id);
+        Assert.NotNull(run.RequestedDay);
+        Assert.Equal(day, run.DispatchScope!.GameDay);
+        Assert.Null(card.Manifest.RequestedDay);
+        var rows = _history.Load();
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, entry => Assert.False(entry.IsQueueRun));
+        Assert.Equal(1, Assert.Single(rows.SelectMany(e => e.Items), i => i.AssistantStartedAt.HasValue).RunCount);
+        Assert.Null(_app.AppState.LastCompletedQueueLogicalDate);
+    }
+
+    [Fact]
     public async Task MissingDuplicateAndChangedSelectionsDoNotAbortTheNextProject()
     {
         _app.AppState.AddedProjectIds.Add("okww");

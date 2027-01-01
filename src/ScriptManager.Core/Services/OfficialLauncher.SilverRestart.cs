@@ -249,8 +249,9 @@ public static partial class OfficialLauncher
                 !IsWindowEnabled(_client.Handle) || GetLastActivePopup(_client.Handle) != _client.Handle ||
                 IsHungAppWindow(_client.Handle) || GetForegroundWindow() != _client.Handle ||
                 !VisualKeysReleased(GetAsyncKeyState, true) || GetAsyncKeyState(27) < 0 ||
-                !_reply.Fresh(GetTickCount64(), InputTick()) || token.IsCancellationRequested ||
-                !PostMessageW(_client.Handle, 0x0010 /* WM_CLOSE */, 0, 0)) throw SilverStopped();
+                !_reply.Fresh(GetTickCount64(), InputTick()) || token.IsCancellationRequested) throw SilverStopped();
+            CheckGameDay();
+            if (!PostMessageW(_client.Handle, 0x0010 /* WM_CLOSE */, 0, 0)) throw SilverStopped();
             return true;
         }
 
@@ -278,7 +279,7 @@ public static partial class OfficialLauncher
                 silver: profile.CloseOwnedLauncher && owned?.Host == reopened.Host && owned.Profile == profile ? owned : null);
 
         internal async Task<CloseRequest?> RestartAsync(ProcessStartInfo helper, CancellationToken cancellation,
-            Action<string> report)
+            Action<string> report, ProjectGameDay? requestedDay = null)
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             var budget = Math.Min(_profile.TimeoutSeconds, 120) * 1000;
@@ -317,7 +318,13 @@ public static partial class OfficialLauncher
                 if (!IsOriginalOwner(host)) throw SilverStopped();
                 if (!IsWindowVisible(host.Handle)) return new(Step.Wait);
                 if (IsIconic(host.Handle))
-                    return new(Step.Restore, () => { Guard(); if (IsOriginalOwner(host)) ShowWindowAsync(host.Handle, 4); });
+                    return new(Step.Restore, () =>
+                    {
+                        Guard();
+                        if (!IsOriginalOwner(host)) return;
+                        requestedDay?.Check();
+                        ShowWindowAsync(host.Handle, 4);
+                    });
                 var observation = InspectControls(_profile, host, releaseOnly: true);
                 return observation.Silver is { } button && button.Window == host ? observation : new(Step.Wait);
             }
@@ -337,7 +344,7 @@ public static partial class OfficialLauncher
             try
             {
                 _replacement = await ObserveWithDeadlineAsync(() => WaitForClientAsync(InspectAgain,
-                    ct => Task.Delay(1000, ct), _ => { }, token, press: Press), token).ConfigureAwait(false);
+                    ct => Task.Delay(1000, ct), _ => { }, token, press: Press, requestedDay: requestedDay), token).ConfigureAwait(false);
                 Guard();
                 VerifyReplacement(token);
                 foreach (var (key, value) in ClientEnvironment("ok-spa", _replacement)) helper.Environment[key] = value;

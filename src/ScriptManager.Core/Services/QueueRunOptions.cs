@@ -7,6 +7,7 @@ public sealed record QueueRunOptions(int? SkipIfRan = null, bool SkipIfDone = fa
 {
     // Canonical, immutable and ordered. Only the parser can construct a scoped command.
     public string? ProjectIds { get; private init; }
+    public DateOnly? GameDay { get; private init; }
     public bool Filtered => SkipIfRan.HasValue || SkipIfDone;
 
     public static bool TryParse(IReadOnlyList<string> args, out QueueRunOptions? request)
@@ -14,6 +15,7 @@ public sealed record QueueRunOptions(int? SkipIfRan = null, bool SkipIfDone = fa
         request = null;
         if (!args.Any(a => a.Equals("--run-queue", StringComparison.OrdinalIgnoreCase) ||
                            a.StartsWith("--run-project", StringComparison.OrdinalIgnoreCase) ||
+                           a.StartsWith("--game-day", StringComparison.OrdinalIgnoreCase) ||
                            a.StartsWith("--skip-if-", StringComparison.OrdinalIgnoreCase)))
             return true; // Normal UI launch or a different command.
 
@@ -21,6 +23,7 @@ public sealed record QueueRunOptions(int? SkipIfRan = null, bool SkipIfDone = fa
         var run = false;
         int? count = null;
         var done = false;
+        DateOnly? day = null;
         for (var i = 0; i < args.Count; i++)
         {
             switch (args[i].ToLowerInvariant())
@@ -38,6 +41,11 @@ public sealed record QueueRunOptions(int? SkipIfRan = null, bool SkipIfDone = fa
                 case "--run-queue" when !run:
                     run = true;
                     break;
+                case "--game-day" when day is null:
+                    if (++i >= args.Count || !DateOnly.TryParseExact(args[i], "yyyy-MM-dd",
+                            CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)) return false;
+                    day = parsed;
+                    break;
                 case "--skip-if-done" when !done:
                     done = true;
                     break;
@@ -51,8 +59,8 @@ public sealed record QueueRunOptions(int? SkipIfRan = null, bool SkipIfDone = fa
                     return false; // Never turn an invalid filter into an unfiltered run.
             }
         }
-        if (!run) return false;
-        request = new(count, done) { ProjectIds = projects };
+        if (!run || day.HasValue && projects is null) return false;
+        request = new(count, done) { ProjectIds = projects, GameDay = day };
         return true;
     }
 }

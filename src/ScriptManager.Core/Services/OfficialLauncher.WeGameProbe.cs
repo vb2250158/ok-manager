@@ -176,6 +176,7 @@ public static partial class OfficialLauncher
                 _process.ErrorDataReceived += (_, e) => { if (e.Data != null) reject(e.Data); };
                 using var signal = token.Register(() => _cancel.Set());
                 token.ThrowIfCancellationRequested();
+                CheckGameDay();
                 _started = _process.Start();
                 if (!_started) throw ResourceStopped();
                 trace?.At(ResourceStage.Permit);
@@ -185,6 +186,7 @@ public static partial class OfficialLauncher
                 while (!_process.HasExited)
                 {
                     token.ThrowIfCancellationRequested();
+                    CheckGameDay();
                     var count = Inspect();
                     if (count.Total > 1 || count.Active > 1) throw ResourceStopped();
                     if (!_granted)
@@ -193,6 +195,7 @@ public static partial class OfficialLauncher
                         if (count.Active == 1)
                         {
                             token.ThrowIfCancellationRequested();
+                            CheckGameDay();
                             _granted = true;
                             if (_permit.Set()) trace?.At(ResourceStage.Receipt);
                         }

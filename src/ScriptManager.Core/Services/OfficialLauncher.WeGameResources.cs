@@ -268,6 +268,7 @@ public static partial class OfficialLauncher
                 {
                     token.ThrowIfCancellationRequested();
                     if (_sent || _appeared || !clear()) throw ResourceStopped();
+                    CheckGameDay();
                     _sent = true;
                     step.Invoke();
                 }

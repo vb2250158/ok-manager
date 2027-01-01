@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using ScriptManager.Core.Models;
+using ScriptManager.Core.Localization;
 
 namespace ScriptManager.Core.Services;
 
@@ -13,6 +14,19 @@ public static partial class OfficialLauncher
         private volatile HoyoLaunchReceipt? _receipt;
         internal HoyoLaunchReceipt? Receipt => _receipt;
         internal long? Deadline { get; set; }
+        internal Func<bool>? BoundClientRunning { get; set; }
+
+        // A UIA call can still be in the provider when the queue times out.
+        internal string TimeoutReason(string fallback) => Receipt switch
+        {
+            { Start: HoyoAction.Attempted } => Loc.Get("HY_StartPending"),
+            { Update: HoyoAction.Attempted } => Loc.Get("HY_UpdatePending"),
+            { Launcher: HoyoAction.Attempted } or { Selection: HoyoAction.Attempted } => Loc.Get("HY_PagePending"),
+            { Client: HoyoClient.ProcessSeen } => Loc.Get("HY_ProcessOnly"),
+            { Client: HoyoClient.WindowSeen } => Loc.Get("HY_WindowOnly"),
+            _ => fallback
+        };
+
         internal void Begin() => _receipt = new(HoyoAction.NotAttempted, HoyoAction.NotAttempted,
             HoyoAction.NotAttempted, HoyoAction.NotAttempted, HoyoClient.NotSeen);
         internal bool Seen => _receipt is { Client: not HoyoClient.NotSeen };
@@ -42,9 +56,33 @@ public static partial class OfficialLauncher
         }
     }
 
+    // The root shortcut and the selected UIA tab are alternatives for the same
+    // request. A foreground activation is not a game selection.
+    internal static Observation HoyoPageCommand(Observation action, bool noControls) =>
+        action with
+        {
+            RequestsHoyoPage = true,
+            Reason = Loc.Get(noControls ? "HY_NoControls" : "HY_Page")
+        };
+
+    internal static Observation? HoyoShellState(bool calibrated, int count, bool passive)
+    {
+        // Missing descendants are diagnostic only. A visual probe still
+        // requires a measured, passive shell and a valid calibration.
+        if (count == 0)
+            return new(calibrated ? Step.Wait : Step.Select, Reason: Loc.Get("HY_NoControls")) { NoHoyoControls = true };
+        if (!passive || count is < 1 or > 7) return null;
+        return calibrated ? new(Step.Wait, Reason: Loc.Get("HY_Selected")) { BlankHoyoShell = true }
+            : new(Step.Select, Reason: Loc.Get("HY_NoControls")) { NoHoyoControls = true };
+    }
+
+    internal static bool OwnsHoyoClient(string id, StartupOrigin? origin, Window client,
+        Func<StartupOrigin, Window, bool> matches) =>
+        IsNewClient(id, origin, client) && matches(origin!, client);
+
     // The one-button case also needs two matching observations. Never store a UIA object
     // or document content across polls, and only use the second observation's callback.
-    internal sealed record HoyoControl(Window Host, Step Step, string Runtime, Rect Bounds);
+    internal sealed record HoyoControl(Window Host, Step Step, string? Runtime, Rect Bounds);
 
     internal static bool ForeignHoyoDocument(string selected, string? text) =>
         !string.IsNullOrWhiteSpace(text) && text is not ("米哈游启动器" or "HYP") &&

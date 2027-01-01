@@ -11,6 +11,10 @@ tagged version into the GitHub release notes, and OK-Manager shows it as the upd
 - Silver Palace can resume the same daily task after an update when the helper confirms that the original window has recovered. Incomplete or out-of-order recovery messages still stop the restart.
 - For NIKKE CN, pause launch and update actions when OCR detects an active maintenance or service outage message in WeGame.
 - When a run is first saved, its report hides broken replay links and keeps the original screenshots available.
+- When resuming selected projects, add `--game-day yyyy-MM-dd` to `--run-projects` to keep the original game day. Each project uses its own reset hour. An expired request leaves running helpers and the other projects alone.
+- For Zenless Zone Zero and Honkai: Star Rail, choose the game page once and recheck the selected game and launcher controls before starting or updating.
+- For Azur Promilia, recognize a verified launcher upgrade in the same installation folder. Keep the saved entry and wait for an idle desktop before requesting focus.
+- For Wuthering Waves, a failed main desktop launch can show which launcher action ran and whether the manager saw the client process or window.
 
 ## v0.1.69 (2027-01-01)
 

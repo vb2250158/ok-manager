@@ -203,4 +203,101 @@ public sealed class OfficialLauncherKuroUpdateTests
         }));
         Assert.Empty(run.Calls);
     }
+
+    [Theory]
+    [InlineData(false, "entry")]
+    [InlineData(true, "update")]
+    public void EntryDiagnosticUsesOnlyTheOriginalAction(bool update, string code)
+    {
+        var trace = new KuroUpdate();
+        int sent = 0;
+        var entry = trace.Observe(new(update ? Step.Update : Step.Start, () => sent++, LauncherOwner: Host)
+            { Kuro = Anchor }, false);
+        Assert.Equal("[WW stage=no-call client=unseen]", trace.Snapshot);
+        entry.Invoke!();
+        Assert.Equal($"[WW stage={code}-returned client=unseen]", trace.Snapshot);
+        Assert.Equal(1, sent);
+        trace.Observe(new(Step.Wait) { ClientRunning = true }, true);
+        trace.Observe(new(Step.Wait), true);
+        Assert.EndsWith("client=process]", trace.Snapshot);
+        trace.Seen(new(1, 2, 3, "private client"), true);
+        trace.Seen(null, true);
+        Assert.Equal($"[WW stage={code}-returned client=window]", trace.Snapshot);
+    }
+
+    [Fact]
+    public void AnEntryExceptionPreservesTheOriginalFailure()
+    {
+        var progress = new KuroUpdate();
+        var failure = new IOException("private detail");
+        var state = progress.Observe(new(Step.Start, () => throw failure, LauncherOwner: Host), false);
+        Assert.Same(failure, Assert.Throws<IOException>(state.Invoke!));
+        Assert.Equal("[WW stage=entry-threw client=unseen]", progress.Snapshot);
+    }
+
+    [Fact]
+    public async Task AnExpiredWaitDoesNotWaitForALateProviderOrRewriteItsSnapshot()
+    {
+        var trace = new KuroUpdate();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var returned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stop = new CancellationTokenSource();
+        using var resume = new ManualResetEventSlim();
+        var state = trace.Observe(new(Step.Start, () =>
+        {
+            entered.SetResult();
+            if (!resume.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException();
+        }, LauncherOwner: Host), false);
+        var wait = ObserveWithDeadlineAsync(() =>
+        {
+            state.Invoke!();
+            returned.SetResult();
+            return Task.FromResult(Host);
+        }, stop.Token);
+        string snapshot;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
+            snapshot = trace.Snapshot;
+        }
+        finally { resume.Set(); }
+        await returned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("[WW stage=entry-pending client=unseen]", snapshot);
+        Assert.Equal("[WW stage=entry-returned client=unseen]", trace.Snapshot);
+    }
+
+    [Theory]
+    [InlineData(false, false, "modal-uia-miss")]
+    [InlineData(false, true, "modal-root-miss")]
+    [InlineData(true, false, "reentry-uia-miss")]
+    [InlineData(true, true, "reentry-root-miss")]
+    public void ARejectedUpdateTargetNeverGrantsInput(bool reentry, bool root, string code)
+    {
+        var run = new Run();
+        if (reentry) run.Play(Prompt, Prompt, Download);
+        var frame = reentry ? Enter : Prompt;
+        run.Feed(frame);
+        run.Recovery.Poll(final =>
+        {
+            if (!final) return new(frame, Input: 1);
+            run.Recovery.PointMiss(frame.Phase, root);
+            return new(new(KuroPhase.Stop));
+        }, () => { }, () => throw new InvalidOperationException());
+        Assert.Null(run.Recovery.Anchor);
+        Assert.Equal(reentry ? 1 : 0, run.Calls.Count);
+        Assert.Equal($"[WW stage={code} client=unknown]", run.Recovery.Snapshot);
+    }
+
+    [Fact]
+    public void AnObservedUpdateAndDownloadRetainTheOriginalSingleReentry()
+    {
+        var run = new Run();
+        run.Play(Prompt, Prompt);
+        Assert.Contains("stage=modal-returned", run.Recovery.Snapshot);
+        run.Play(Download, Enter, Enter, Enter);
+        Assert.Contains("stage=reentry-returned", run.Recovery.Snapshot);
+        Assert.Equal(["i", "origin", "o"], run.Calls);
+    }
 }

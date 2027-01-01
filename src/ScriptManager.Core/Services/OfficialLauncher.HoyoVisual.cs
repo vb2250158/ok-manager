@@ -173,11 +173,24 @@ public static partial class OfficialLauncher
             return new(Step.Wait, Reason: Loc.Get("HY_Selected"));
         Func<byte[], CancellationToken, Rectangle?>? ocr = null;
         var frame = new HoyoFrameCheck(page, (pixels, ct) => (ocr ??= LoadHoyoOcr())(pixels, ct));
-        return InspectVisualPage(profile, host, new("HY", page.WindowClass, page.RootSha256, 1920, 1080,
+        var state = InspectVisualPage(profile, host, new("HY", page.WindowClass, page.RootSha256, 1920, 1080,
             page.Dpi, HoyoSearch, host, pixels => frame.Verify(pixels, token),
             OwnerValid: () => !HasOtherHoyoHost(host.Pid),
             ControlIssue: (_, visible, unchanged) =>
                 visible() && StillHoyoShell(profile, host) && unchanged() ? null : Loc.Get("HY_Changed"),
             Deadline: deadline, DetectedTarget: () => frame.Target), token);
+        return RecheckHoyoTarget(host, state, frame.Target);
+    }
+
+    // The visual path has no UIA runtime ID. Two polls must agree on both
+    // the owner and the OCR label before the ordinary fresh hover checks.
+    internal static Observation RecheckHoyoTarget(Window host, Observation state, Rectangle? target)
+    {
+        // Acquiring foreground is not a request to select another game.
+        if (state.Step == Step.Select) return state with { Step = Step.Focus };
+        if (state.Step != Step.Start) return state;
+        if (state.LauncherOwner != host || target is not { } hit || hit.Width < 65 ||
+            hit.Height < 14 || !HoyoSearch.Contains(hit)) return new(Step.Wait, Reason: Loc.Get("HY_Start"));
+        return state with { Control = new(host, Step.Start, null, new(hit.X, hit.Y, hit.Width, hit.Height)) };
     }
 }

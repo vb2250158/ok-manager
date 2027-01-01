@@ -51,6 +51,74 @@ public sealed class ExecutionAndPipeTests : IDisposable
         Assert.True(proc.HasExited);
     }
 
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now = new(new DateTime(2027, 1, 2, 3, 50, 0, DateTimeKind.Local));
+        public override DateTimeOffset GetUtcNow() => Now.ToUniversalTime();
+    }
+
+    [Fact]
+    public async Task LaunchWaitExpiresLocallyWithoutStoppingQueueOrUsingTheUpdatedClockAsAuthority()
+    {
+        var clock = new Clock();
+        var day = new ProjectGameDay(new(2027, 1, 1), 4, clock);
+        using var queue = new CancellationTokenSource();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => day.PrepareAsync(_ =>
+        {
+            clock.Now = clock.Now.AddMinutes(11);
+            return Task.FromResult(1);
+        }, queue.Token));
+        Assert.False(queue.IsCancellationRequested);
+        clock.Now = clock.Now.AddMinutes(-1).AddMilliseconds(-50);
+        Assert.Throws<InvalidOperationException>(() => day.Check());
+        day = new ProjectGameDay(new(2027, 1, 1), 4, clock);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => day.PrepareAsync(async token =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), token);
+            return 1;
+        }, queue.Token));
+        Assert.False(queue.IsCancellationRequested);
+        queue.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => day.PrepareAsync(_ => Task.FromResult(1), queue.Token));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CheckTheClockBeforeStartAndLeaveAnInFlightHelperAlone(bool alreadyStarted)
+    {
+        var paths = new AppPaths(_tempRoot);
+        using var logs = new LogHubService(paths);
+        using var runner = new MainDesktopScriptRunner(paths, logs, new Win32ProcessJobFactory());
+        var clock = new Clock();
+        var day = new ProjectGameDay(new(2027, 1, 1), 4, clock);
+        var manifest = new ScriptManifest
+        {
+            Id = "echo-test", Executable = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            Arguments = "/d /c echo finished>proof.txt", WorkingDirectory = _tempRoot, InstallDirectory = _tempRoot
+        };
+        var observed = false;
+        var copy = manifest.ForGameDay(day).WithStartReceipt(_ =>
+        {
+            observed = true;
+            if (alreadyStarted) clock.Now = clock.Now.AddMinutes(11);
+        });
+        Assert.Null(manifest.RequestedDay);
+        logs.EntryLogged += entry =>
+        {
+            if (!alreadyStarted && entry.Message.StartsWith("在主桌面启动")) clock.Now = clock.Now.AddMinutes(11);
+        };
+        var result = await runner.RunAsync(copy);
+        Assert.Equal(alreadyStarted, observed);
+        Assert.Equal(alreadyStarted, result.AssistantStartedAt.HasValue);
+        Assert.Equal(!alreadyStarted, result.StoppedBeforeDesktopStart);
+        Assert.Equal(alreadyStarted ? 0 : -1, result.ExitCode);
+        Assert.Equal(alreadyStarted, File.Exists(Path.Combine(_tempRoot, "proof.txt")));
+        Assert.False(result.WasCancelled);
+        Assert.False(runner.IsRunning(manifest.Id));
+        Assert.Equal(0, (await runner.RunAsync(manifest)).ExitCode);
+    }
+
     [Fact]
     public async Task MainDesktopRunner_StartFailureDoesNotProveTheHelperWasNeverRequested()
     {

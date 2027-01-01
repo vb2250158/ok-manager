@@ -43,6 +43,7 @@ public static partial class OfficialLauncher
         {
             Token.ThrowIfCancellationRequested();
             if (_clock() >= (_updating ? _total : Deadline)) throw new OperationCanceledException();
+            CheckGameDay();
         }
 
         internal bool Consume(string line, Window original)
@@ -142,7 +143,7 @@ public static partial class OfficialLauncher
         startup.Check();
         var result = await ProcessRunner.RunFilteredAsync(helper.FileName, ["-I", "-B", "-X", "utf8", "-u", probe],
             helper.WorkingDirectory, line => startup.Consume(line, original), environment: environment,
-            cancellationToken: token).ConfigureAwait(false);
+            cancellationToken: token, beforeStart: CheckGameDay).ConfigureAwait(false);
         startup.Check();
         return await VerifyStartupAsync(original, relay, result, DateTime.UtcNow.ToFileTimeUtc(),
             () => FindWindow(profile.ClientPath, profile.ClientTitle, out _),

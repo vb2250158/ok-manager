@@ -1477,7 +1477,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         return;
                     }
                 }
-                selection?.Validate(script);
+                var gameDay = selection?.Validate(script);
                 var choice = option is null ? script.SelectedQueueTaskOption :
                     script.QueueTaskOptions.FirstOrDefault(item => item.StateValue == option);
                 var taskName = choice?.Task?.ClassName ?? choice?.Instance ?? marchTask ?? choice?.MissingValue;
@@ -1567,6 +1567,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         return Task.Run(() => DailyAttemptPolicy.ShouldSkip(
                             options, scope, history, cleared, now, item => VerifyClaim(item, scope)));
                     });
+                    gameDay?.Check();
                     skippedTargets += filtered.Skipped.Count;
                     foreach (var target in filtered.Skipped)
                         _logHub.LogInfo(script.Id, Loc.Format("Main_QueueFilteredTarget", target.ShortDisplayName), "队列");
@@ -1655,6 +1656,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         // Freeze the requested account before launch. The helper's receipt determines the day.
                         targetStartedAt = DateTimeOffset.Now;
                         requested = ScopeFor(target, targetStartedAt);
+                        if (gameDay != null)
+                        {
+                            gameDay.Check(requested.ResetHour);
+                            manifest = manifest.ForGameDay(gameDay);
+                        }
                         return progress.Observe(manifest, requested, scheduledLog is not null && batchSlot is { } slot
                             ? at => scheduledLog.AssistantStarted(slot, attempt.Id, capturedTargetIndex + 1, at)
                             : null);

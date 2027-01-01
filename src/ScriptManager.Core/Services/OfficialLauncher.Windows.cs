@@ -8,7 +8,10 @@ namespace ScriptManager.Core.Services;
 
 public static partial class OfficialLauncher
 {
-    internal enum Step { Wait, Launch, Restore, Select, Update, Start, Ready }
+    private static void CheckGameDay() => ProjectGameDay.Preparing?.Check();
+    private static bool MayActivate => ProjectGameDay.Preparing?.IsCurrent != false;
+
+    internal enum Step { Wait, Launch, Restore, Select, Update, Start, Ready, Focus }
     internal sealed record Window(int Pid, nint Handle, long Created, string Image);
     internal sealed record Observation(Step Step, Action? Invoke = null, Window? Client = null,
         string Reason = "等待官方启动器或游戏窗口", SilverButton? Silver = null, Window? LauncherOwner = null,
@@ -18,10 +21,13 @@ public static partial class OfficialLauncher
         internal NtePair? Nte { get; init; }
         internal KuroAnchor? Kuro { get; init; }
         internal bool BlankHoyoShell { get; init; }
+        internal bool RequestsHoyoPage { get; init; }
+        internal bool NoHoyoControls { get; init; }
         internal HoyoControl? Control { get; init; }
         internal System.Windows.Rect? ApBounds { get; init; }
         internal bool ApIdleGroup { get; init; }
         internal Func<bool>? ReopenAp { get; init; }
+        internal bool BlankApShell { get; init; }
         internal bool ClientRunning { get; init; }
         internal Func<bool>? TryOpenEndfield { get; init; }
         internal SilverStage SilverWait { get; init; } = SilverStage.Button;
@@ -65,11 +71,20 @@ public static partial class OfficialLauncher
             (id == "ok-nte" && profile.UiLauncherSha256 != null) ||
             (id == "ok-spa" && profile.RecoverWaitingSilverLauncher)
             ? Environment.TickCount64 + profile.TimeoutSeconds * 1000L : null;
-        if (hoyo != null) hoyo.Deadline = deadline;
+        if (hoyo != null)
+        {
+            hoyo.Deadline = deadline;
+            hoyo.BoundClientRunning = () =>
+            {
+                FindBoundClient(profile, out var running);
+                return running;
+            };
+        }
         timeout.CancelAfter(TimeSpan.FromSeconds(profile.TimeoutSeconds));
         var token = timeout.Token;
         using var startup = StartupWait.For(profile, token);
         var waitToken = startup?.Token ?? token;
+        var apEntry = ap != null && mainDesktop ? new ApEntry(profile, handoff, waitToken, deadline!.Value, report) : null;
         var apRecovery = ap != null && ApRecovery.Enabled(id, profile, mainDesktop)
             ? ApRecovery.Create(profile, waitToken, deadline!.Value, report) : null;
         var reason = "等待官方启动器或游戏窗口";
@@ -119,7 +134,7 @@ public static partial class OfficialLauncher
             {
                 if (ap != null)
                 {
-                    var state = ap.Observe(() => InspectWithToken(profile, waitToken, deadline),
+                    var state = ap.Observe(() => apEntry?.Inspect() ?? InspectWithToken(profile, waitToken, deadline),
                         () => ap.Poll(profile), waitToken, deadline);
                     return apRecovery?.Observe(state, ap.Stage, () =>
                     {
@@ -135,7 +150,7 @@ public static partial class OfficialLauncher
                         Reason: "等待米哈游游戏窗口出现") { ClientRunning = running };
                 }
                 if (startedHere && kuro?.Anchor is { } anchor)
-                    return kuro.Poll(final => ReadKuro(profile, anchor, final), CheckKuro,
+                    return kuro.Poll(final => ReadKuro(profile, anchor, final, kuro), CheckKuro,
                         () => origin = new(anchor.Host, DateTime.UtcNow.ToFileTimeUtc()));
                 if (startedHere && ntePair)
                 {
@@ -143,7 +158,7 @@ public static partial class OfficialLauncher
                     return new(opened == null ? Step.Wait : Step.Ready, Client: opened, Reason: Localization.Loc.Get("NTE_Client"));
                 }
                 var observation = InspectWithToken(profile, waitToken, deadline, shortcut, silver, endfield);
-                if (!startedHere) kuro?.Track(observation);
+                if (kuro != null) observation = kuro.Observe(observation, startedHere);
                 ntePair = observation.Nte != null;
                 startup?.Check();
                 return observation;
@@ -155,9 +170,12 @@ public static partial class OfficialLauncher
                     isSilver ? () => WaitForSilverClient(FindBoundClient(profile, out _)) :
                     profile.EndfieldPage == null ? null : () => WaitForEndfield(profile),
                 afterLaunch: profile.WeGameVisual is { } page ? () => InspectWeGameVisual(profile, page, shortcut!, waitToken, deadline) : null,
-                silver: silver, nte: nte, hoyo: hoyo),
+                silver: silver, nte: nte, hoyo: hoyo, requestedDay: handoff?.RequestedDay),
                 waitToken).ConfigureAwait(false);
-            hoyo?.Confirm(startedHere && IsNewClient(id, origin, window));
+            // An existing matching game can be attached. Only the verified HYP
+            // process chain can confer ownership of a newly launched game.
+            var ownsLaunch = hoyo == null || startedHere && OwnsHoyoClient(id, origin, window, HasLaunchOrigin);
+            hoyo?.Confirm(ownsLaunch);
             if (startedHere && startup != null)
             {
                 Volatile.Write(ref reason, "等待鸣潮启动更新或登录画面");
@@ -183,6 +201,11 @@ public static partial class OfficialLauncher
             startup?.Check();
             endfield?.ClientReady();
             CheckLaunchDeadline(token, deadline, Environment.TickCount64);
+            if (apEntry != null && apEntry.Profile != profile)
+            {
+                profile = apEntry.Profile;
+                handoff?.UseApLauncher(profile);
+            }
             foreach (var (key, value) in ClientEnvironment(id, window)) helper.Environment[key] = value;
             if (id == "ok-nte")
             {
@@ -195,7 +218,8 @@ public static partial class OfficialLauncher
             if (startedHere && handoff != null && SilverRestart.Enabled(id, profile, mainDesktop))
                 handoff.SilverOrigin = origin;
             var recheck = handoff != null && CanObserveAp(id, profile, mainDesktop, startedHere, origin, window);
-            if (!startedHere || (!profile.CloseStartedClient && !recheck) || !IsNewClient(id, origin, window)) return null;
+            if (!startedHere || !ownsLaunch || (!profile.CloseStartedClient && !recheck) ||
+                !IsNewClient(id, origin, window)) return null;
             var verified = SupportsFailureRelease(id) && HasLaunchOrigin(origin!, window);
             if (recheck && verified) handoff!.StartedAp = window;
             if (!profile.CloseStartedClient) return null;
@@ -209,14 +233,20 @@ public static partial class OfficialLauncher
             if (nte != null)
                 throw new TimeoutException(NteTimeout(profile, Volatile.Read(ref startedHere),
                     Localization.Loc.CurrentLanguage, nte.UpdateSent));
-            if (profile.HoyoVisual != null)
-                throw new TimeoutException(Localization.Loc.Format("HY_TimeoutFmt", Volatile.Read(ref reason)));
+            if (hoyo != null)
+                throw new TimeoutException(Localization.Loc.Format(
+                    profile.HoyoVisual == null ? "HY_HostTimeoutFmt" : "HY_TimeoutFmt",
+                    hoyo.TimeoutReason(Volatile.Read(ref reason))));
             if (profile.WeGameVisual != null)
                 throw new TimeoutException(Localization.Loc.Format("WG_TimeoutFmt", Volatile.Read(ref reason)));
             if (profile.EndfieldPage != null)
                 throw new TimeoutException(Localization.Loc.Format("EF_TimeoutFmt", Volatile.Read(ref reason)));
             var fallback = $"{Volatile.Read(ref reason)}超时，已跳过该项。";
             throw new TimeoutException(ap?.Timeout(fallback, Localization.Loc.CurrentLanguage) ?? fallback);
+        }
+        finally
+        {
+            if (kuro != null && handoff != null) handoff.KuroSnapshot = kuro.Snapshot;
         }
     }
 
@@ -227,16 +257,19 @@ public static partial class OfficialLauncher
         Func<CancellationToken, Task> delay, Action<string> status, CancellationToken token, Action? started = null,
         Func<SilverButton, CancellationToken, bool>? press = null, Action<Window>? starting = null,
         Func<Observation>? afterStart = null, Func<Observation>? afterLaunch = null, SilverProgress? silver = null,
-        NteProgress? nte = null, HoyoProgress? hoyo = null)
+        NteProgress? nte = null, HoyoProgress? hoyo = null, ProjectGameDay? requestedDay = null)
     {
+        requestedDay ??= ProjectGameDay.Preparing;
         var sent = new HashSet<Step>();
         Window? previous = null;
         HoyoPair? previousPair = null;
         HoyoControl? previousControl = null;
+        var pageRequested = false;
         hoyo?.Begin();
         while (true)
         {
             token.ThrowIfCancellationRequested();
+            requestedDay?.Check();
             silver?.Inspecting();
             Observation current;
             // Once the verified start action was sent, a changing launcher page is no longer relevant.
@@ -251,6 +284,8 @@ public static partial class OfficialLauncher
                 current = new(Step.Wait, Reason: "等待官方启动器完成自更新") { SilverWait = SilverStage.Update };
             }
             token.ThrowIfCancellationRequested();
+            // The wall clock may jump while UIA is blocked, ahead of the expiry timer.
+            requestedDay?.Check();
             if (silver != null && sent.Contains(Step.Update) && current.Step == Step.Launch)
                 current = new(Step.Wait) { SilverWait = SilverStage.Update };
             if (silver?.Recovery is { } recovery)
@@ -261,11 +296,15 @@ public static partial class OfficialLauncher
             // A reused HYP can disappear during self-update without consuming Step.Launch.
             // Neither a hidden host nor a lost client permits a second launch or page selection.
             hoyo?.Observe(current);
-            if (hoyo != null && (hoyo.Seen && current.Invoke != null ||
-                sent.Contains(Step.Update) && current.Step is Step.Launch or Step.Select))
+            if (hoyo != null && hoyo.Seen && current.Invoke != null)
+                current = new(Step.Wait, Reason: hoyo.TimeoutReason(current.Reason));
+            else if (hoyo != null && sent.Contains(Step.Update) && current.Step is Step.Launch or Step.Select or Step.Focus)
                 current = new(Step.Wait, Reason: "等待官方更新完成");
+            if (current.RequestsHoyoPage && pageRequested)
+                current = new(Step.Wait, Reason: current.Reason);
             status(current.Reason);
             silver?.Observed(current);
+            requestedDay?.Check();
             // Discard a splash window, a client that exited, or an HWND recycled between observations.
             if (current.Step == Step.Ready && current.Client is { } window && window == previous)
                 return window;
@@ -314,9 +353,20 @@ public static partial class OfficialLauncher
             }
             else if (current.Invoke != null && !sent.Contains(Step.Start) && sent.Add(current.Step))
             {
+                // The client might appear while the UI provider is reading the
+                // launcher. Stop sending input even before it owns a window.
+                if (hoyo?.BoundClientRunning?.Invoke() == true)
+                {
+                    hoyo.Observe(new(Step.Wait) { ClientRunning = true });
+                    status(Localization.Loc.Get("HY_ProcessOnly"));
+                    await delay(token).ConfigureAwait(false);
+                    continue;
+                }
+                pageRequested |= current.RequestsHoyoPage;
                 if (current.Step == Step.Start && current.LauncherOwner is { } host) starting?.Invoke(host);
                 token.ThrowIfCancellationRequested();
                 if (hoyo != null) CheckLaunchDeadline(token, hoyo.Deadline, Environment.TickCount64);
+                requestedDay?.Check();
                 hoyo?.Mark(current.Step, HoyoAction.Attempted);
                 token.ThrowIfCancellationRequested();
                 current.Invoke();
@@ -348,6 +398,7 @@ public static partial class OfficialLauncher
         if (silver?.AwaitClose(OriginalProcessExited) is { } closing) return closing;
         if (profile.WeGameEntrySha256 != null)
             return InspectWeGame(profile, token, deadline, shortcut);
+        var noHoyoControls = false;
         var launcher = FindWindow(profile.LauncherPath, null, out var rootRunning);
         var uiRunning = false;
         if (profile.UiLauncherPath is { } ui)
@@ -368,7 +419,8 @@ public static partial class OfficialLauncher
         {
             if (silver != null) silver.Launcher = launcher.Handle;
             if (IsIconic(launcher.Handle))
-                return new(Step.Restore, () => ShowWindowAsync(launcher.Handle, 4 /* SW_SHOWNOACTIVATE */));
+                return new(Step.Restore, () => ShowWindowAsync(launcher.Handle, 4 /* SW_SHOWNOACTIVATE */),
+                    LauncherOwner: launcher);
             if (profile.EndfieldPage is { } page)
                 return InspectEndfieldPage(profile, launcher, page, token, deadline);
             try
@@ -382,8 +434,11 @@ public static partial class OfficialLauncher
                     return PlanNteAction(profile, launcher, state, token, deadline);
                 // A real HYP shortcut can select a game in a window already showing another game.
                 // Recheck the selected page before touching any start/update button.
+                if (state.Step == Step.Select && state.Invoke != null && (profile.SelectedGame is "绝区零" or "崩坏：星穹铁道"))
+                    return HoyoPageCommand(state, false);
                 if (state.Step != Step.Select || state.Invoke != null || profile.Arguments is not { Length: > 0 })
                     return state;
+                noHoyoControls = state.NoHoyoControls;
             }
             catch (Exception ex) when (ex is ElementNotAvailableException or COMException)
             {
@@ -409,11 +464,15 @@ public static partial class OfficialLauncher
             {
                 root.StartInfo = start;
                 token.ThrowIfCancellationRequested();
+                CheckGameDay();
                 if (!root.Start()) throw new InvalidOperationException("官方启动器未启动。");
                 return;
             }
+            CheckGameDay();
             using var process = Process.Start(start) ?? throw new InvalidOperationException("官方启动器未启动。");
         }
+        if ((profile.SelectedGame is "绝区零" or "崩坏：星穹铁道") && profile.Arguments is { Length: > 0 })
+            return HoyoPageCommand(new(Step.Launch, OpenRoot), noHoyoControls);
         if (profile.EndfieldPage is not { } target) return new(Step.Launch, OpenRoot);
         return new(Step.Launch, Reason: Localization.Loc.Get("EF_Window"))
         {
@@ -518,7 +577,7 @@ public static partial class OfficialLauncher
                 new PropertyCondition(AutomationElement.NativeWindowHandleProperty, (int)window.Handle)));
         if (root == null || root.Current.ProcessId != window.Pid || root.Current.NativeWindowHandle != (int)window.Handle ||
             root.Current.IsOffscreen || !root.Current.IsEnabled)
-            return new(Step.Wait);
+            return IsHoyoPage(profile, window) ? new(Step.Wait, Reason: Localization.Loc.Get("HY_NoControls")) : new(Step.Wait);
         AutomationElement? kuroStart = null;
         AutomationElement? apStart = null;
         var apIdle = profile.RecoverStaleApLauncher;
@@ -542,7 +601,7 @@ public static partial class OfficialLauncher
         var controls = releaseOnly ? SilverReleaseFrame(root) : root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
         // The visual fallback can only replace an empty accessibility shell. A real page,
         // actionable control or uncertain provider must remain on the ordinary UIA route.
-        var blankHoyo = profile.HoyoVisual != null && hoyo != null && controls.Count is > 0 and <= 7;
+        var blankHoyo = hoyo != null && controls.Count is > 0 and <= 7;
         foreach (AutomationElement element in controls)
         {
             var control = releaseOnly ? element.Cached : element.Current;
@@ -672,12 +731,27 @@ public static partial class OfficialLauncher
                 () => ReadNtePair(root, window, nte[0], nte[1]), nteExtras);
         if (activePage && otherPage && !login)
             return new(Step.Wait, Reason: "等待共用启动器选中当前游戏");
-        if (blankHoyo && !activePage && !otherPage && !login && tabs.Count == 0 && starts.Count == 0 && updates.Count == 0)
-            return new(Step.Wait, Reason: Localization.Loc.Get("HY_Selected")) { BlankHoyoShell = true };
+        if (hoyo != null && !activePage && !otherPage && !login && tabs.Count == 0 &&
+            starts.Count == 0 && updates.Count == 0 &&
+            HoyoShellState(profile.HoyoVisual != null, controls.Count, blankHoyo) is { } shell)
+            return shell;
         if (activePage && !otherPage && !login && updates.Count == 0 && hoyo?.Count is 2 or 4 &&
             MatchHoyoButtons(profile, window, hoyo.Select(ReadHoyoButton).ToArray()) is { } pair)
             return new(Step.Start, starts[0], Reason: "等待米哈游游戏窗口出现", LauncherOwner: window, Pair: pair);
         var choice = ChooseAction(activePage && !otherPage, login, tabs, updates, starts);
+        if (profile.HandoffForeground && profile.UiLauncherPath == null && profile.StartButton == "启动游戏" &&
+            Path.GetFileName(profile.ClientPath).Equals("AzurPromilia.exe", StringComparison.OrdinalIgnoreCase) &&
+            choice.Step == Step.Wait && starts.Count == 0 && updates.Count == 0 && controls.Count is > 0 and <= 16 &&
+            controls.Cast<AutomationElement>().All(node =>
+            {
+                var c = node.Current;
+                return ApFocus.Empty(window.Pid, c.ProcessId, c.ControlType.Id, c.Name, c.IsPassword,
+                    node.TryGetCurrentPattern(InvokePattern.Pattern, out _));
+            }))
+            return new(Step.Wait, Reason: Localization.Loc.Get("AP_Shell"), LauncherOwner: window) { BlankApShell = true };
+        if (choice.Step == Step.Update &&
+            Path.GetFileName(profile.ClientPath).Equals("AzurPromilia.exe", StringComparison.OrdinalIgnoreCase))
+            return choice with { LauncherOwner = window };
         if (hoyoAction != null && choice.Step is Step.Start or Step.Update)
         {
             var button = hoyoAction.Current;

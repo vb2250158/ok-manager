@@ -121,6 +121,16 @@ public sealed class ScriptManifest
     [JsonIgnore]
     internal DailyAttemptScope? DispatchScope { get; private set; }
 
+    [JsonIgnore]
+    internal ProjectGameDay? RequestedDay { get; private set; }
+
+    public ScriptManifest ForGameDay(ProjectGameDay day)
+    {
+        var copy = (ScriptManifest)MemberwiseClone();
+        copy.RequestedDay = day;
+        return copy;
+    }
+
     internal ScriptManifest WithStartReceipt(Action<DateTimeOffset> handler, DailyAttemptScope? scope = null)
     {
         var copy = (ScriptManifest)MemberwiseClone();

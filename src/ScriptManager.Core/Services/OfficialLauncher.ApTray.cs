@@ -141,8 +141,9 @@ public static partial class OfficialLauncher
                     report?.Invoke(Loc.Get("AP_Retiring"));
                     SameGroup(host, host.Handle);
                     if (!IsOriginalOwner(host) || GetForegroundWindow() != host.Handle ||
-                        GetLastActivePopup(host.Handle) != host.Handle ||
-                        !PostMessageW(host.Handle, 0x0010 /* WM_CLOSE */, 0, 0)) return false;
+                        GetLastActivePopup(host.Handle) != host.Handle) return false;
+                    CheckGameDay();
+                    if (!PostMessageW(host.Handle, 0x0010 /* WM_CLOSE */, 0, 0)) return false;
                 }
                 Wait(() => !IsWindowVisible(host.Handle));
                 bool AllGone() => _group!.All(OriginalProcessExited) && Group().Length == 0;
@@ -152,6 +153,7 @@ public static partial class OfficialLauncher
                 if (!AllGone() ||
                     deadline - Environment.TickCount64 < 30_000) return false;
                 Check();
+                CheckGameDay();
                 // AP has no arbitrary arguments. Only the profile's signed launcher is allowed.
                 using var root = Process.Start(new ProcessStartInfo(profile.LauncherPath)
                 {
@@ -209,6 +211,7 @@ public static partial class OfficialLauncher
                     throw ApRecovery.Changed();
                 SameGroup(host, 0);
                 if (initial != GetForegroundWindow() || !Hit(bar, chevron.Bounds)) throw ApRecovery.Changed();
+                CheckGameDay();
                 ((InvokePattern)invoke).Invoke();
                 Wait(() => Panels().Count == 1);
             }
@@ -290,6 +293,7 @@ public static partial class OfficialLauncher
             {
                 Verify();
                 var before = (uint)Environment.TickCount;
+                CheckGameDay();
                 if (!SetCursorPos(x, y)) throw ApRecovery.Changed();
                 var now = InputTick();
                 if (!IsMoveTick(_input!.Value, now, before, (uint)Environment.TickCount)) throw ApRecovery.Changed();
@@ -302,6 +306,7 @@ public static partial class OfficialLauncher
                     Verify();
                     if (!GetCursorPos(out var p) || (p.X, p.Y) != target.Center) throw ApRecovery.Changed();
                     down = (uint)Environment.TickCount;
+                    CheckGameDay();
                     mouse_event(right ? 8u : 2u, 0, 0, 0, 0);
                 }, () => mouse_event(right ? 16u : 4u, 0, 0, 0, 0), token, Loc.Get("AP_Retained"));
             var end = InputTick();

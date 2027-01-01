@@ -23,7 +23,9 @@ public sealed class SingleInstanceGuard : IDisposable
     // prevent it from starting an unfiltered queue or claiming to accept filters.
     private const string FilteredQueuePrefix = "RUN_FILTERED_QUEUE ";
     private const string ProjectsPrefix = "RUN_PROJECTS_V1 ";
+    private const string DatedProjectsPrefix = "RUN_PROJECTS_V2 ";
     private static byte AckFor(string command) =>
+        command.StartsWith(DatedProjectsPrefix, StringComparison.Ordinal) ? (byte)0x09 :
         command.StartsWith(ProjectsPrefix, StringComparison.Ordinal) ? (byte)0x08 :
         command.StartsWith(FilteredQueuePrefix, StringComparison.Ordinal) ? (byte)0x07 : AckByte;
 
@@ -31,8 +33,10 @@ public sealed class SingleInstanceGuard : IDisposable
     {
         if (request is null) return ActivateCommand;
         if (request.ProjectIds is null && !request.Filtered) return ActivateAndRunQueueCommand;
-        var verb = request.ProjectIds is { } ids ? ProjectsPrefix + "--run-projects " + ids : FilteredQueuePrefix + "--run-queue";
+        var prefix = request.GameDay.HasValue ? DatedProjectsPrefix : ProjectsPrefix;
+        var verb = request.ProjectIds is { } ids ? prefix + "--run-projects " + ids : FilteredQueuePrefix + "--run-queue";
         return verb +
+               (request.GameDay is { } day ? FormattableString.Invariant($" --game-day {day:yyyy-MM-dd}") : "") +
                (request.SkipIfDone ? " --skip-if-done" : "") +
                (request.SkipIfRan is { } count ? FormattableString.Invariant($" --skip-if-ran {count}") : "");
     }
@@ -40,12 +44,13 @@ public sealed class SingleInstanceGuard : IDisposable
     public static QueueRunOptions? ReadQueueRequest(string command)
     {
         if (command.Equals(ActivateAndRunQueueCommand, StringComparison.OrdinalIgnoreCase)) return new();
-        var projects = command.StartsWith(ProjectsPrefix, StringComparison.Ordinal);
+        var dated = command.StartsWith(DatedProjectsPrefix, StringComparison.Ordinal);
+        var projects = dated || command.StartsWith(ProjectsPrefix, StringComparison.Ordinal);
         if (!projects && !command.StartsWith(FilteredQueuePrefix, StringComparison.Ordinal)) return null;
-        var prefix = projects ? ProjectsPrefix : FilteredQueuePrefix;
+        var prefix = dated ? DatedProjectsPrefix : projects ? ProjectsPrefix : FilteredQueuePrefix;
         var args = command[prefix.Length..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (!QueueRunOptions.TryParse(args, out var request) || request is null) return null;
-        if (projects) return request.ProjectIds is not null ? request : null;
+        if (projects) return request.ProjectIds is not null && dated == request.GameDay.HasValue ? request : null;
         return request is { ProjectIds: null, Filtered: true } ? request : null;
     }
 

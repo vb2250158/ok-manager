@@ -68,6 +68,7 @@ public static partial class OfficialLauncher
                 if (!SameGame(client)) return false;
                 if (command != 4 && (!Quiet() || !CanPost(command, GetForegroundWindow(), _source?.Handle, Input(),
                     deadline, Environment.TickCount64, token.IsCancellationRequested))) return false;
+                if (command != 4) CheckGameDay();
                 return ShowWindowAsync(client.Handle, command);
             }
             Consider(current, Read, Quiet, SameGame, Show, Thread.Sleep, token);
@@ -112,6 +113,7 @@ public static partial class OfficialLauncher
             // SW_MINIMIZE can activate an unrelated window. Leave the existing foreground alone.
             if (!sameWindow(client)) return;
             token.ThrowIfCancellationRequested();
+            CheckGameDay();
             if (!show(client, 7 /* SW_SHOWMINNOACTIVE */))
             {
                 ReportPosts("none", token);
@@ -125,7 +127,10 @@ public static partial class OfficialLauncher
                 settle(750);
                 token.ThrowIfCancellationRequested();
                 if (read(client, true) == source && quiet() && sameWindow(client) && !token.IsCancellationRequested)
+                {
+                    CheckGameDay();
                     restored = show(client, 9 /* SW_RESTORE */);
+                }
             }
             finally
             {

@@ -95,6 +95,7 @@ public static partial class OfficialLauncher
             token.ThrowIfCancellationRequested();
             if (clientPresent()) return;
             token.ThrowIfCancellationRequested();
+            CheckGameDay();
             launch(start);
         }
         return new(Step.Launch, OpenPage,

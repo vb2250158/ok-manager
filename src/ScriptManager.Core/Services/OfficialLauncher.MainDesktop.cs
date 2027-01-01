@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using ScriptManager.Core.Models;
 
 namespace ScriptManager.Core.Services;
 
@@ -14,6 +15,13 @@ public static partial class OfficialLauncher
 
         internal StartupOrigin? SilverOrigin { get; set; }
         internal Window? StartedAp { get; set; }
+        internal Func<nint>? ManagerWindow { get; init; }
+        internal ProjectGameDay? RequestedDay { get; init; }
+        internal string? KuroSnapshot { get; set; }
+        internal void UseApLauncher(OfficialLauncherProfile current)
+        {
+            if (Requested != null) Requested = current;
+        }
         internal NteRelease? StartedNte { get; set; }
         internal void ResourceReady() => Requested = null;
     }
@@ -49,7 +57,7 @@ public static partial class OfficialLauncher
     // Only the main desktop runner opts in. A valid client can still use background capture
     // when Windows declines activation or another application owns the foreground.
     internal static Task<Handoff> HandoffAsync(OfficialLauncherProfile profile, CaptureWindowIdentity expected,
-        Func<nint> manager, CancellationToken token, Window? startedAp = null)
+        Func<nint> manager, CancellationToken token, Window? startedAp = null, ProjectGameDay? requestedDay = null)
     {
         static bool NoPopup(nint hwnd) => IsWindowVisible(hwnd) && IsWindowEnabled(hwnd) &&
             GetLastActivePopup(hwnd) == hwnd && GetAncestor(hwnd, 3 /* GA_ROOTOWNER */) == hwnd;
@@ -85,7 +93,11 @@ public static partial class OfficialLauncher
             return new(client, usable, foreground, source, input.Tick, IdleMilliseconds((uint)Environment.TickCount, input.Tick));
         }
 
-        return HandoffAsync(expected, Observe, hwnd => SetForegroundWindow(hwnd), Task.Delay, token, startedAp);
+        return HandoffAsync(expected, Observe, hwnd =>
+        {
+            requestedDay?.Check();
+            SetForegroundWindow(hwnd);
+        }, Task.Delay, token, startedAp);
     }
 
     // Unsigned ticks wrap every 49.7 days. A reading slightly ahead of our clock is not a long idle.
@@ -147,6 +159,7 @@ public static partial class OfficialLauncher
             current.Input != first.Input || current.IdleMs < idle) return Handoff.LeftAlone;
 
         token.ThrowIfCancellationRequested();
+        CheckGameDay();
         activate(expected.Handle);
         await delay(150, token).ConfigureAwait(false);
         var after = Check();

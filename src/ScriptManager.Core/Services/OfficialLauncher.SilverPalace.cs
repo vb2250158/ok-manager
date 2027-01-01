@@ -312,7 +312,7 @@ public static partial class OfficialLauncher
             try { activate = !token.IsCancellationRequested && IsOriginalOwner(window) && IsIconic(hwnd) && Quiet(); }
             finally
             {
-                if (IsOriginalOwner(window) && !ShowWindowAsync(hwnd, activate ? 9 /* SW_RESTORE */ : 4 /* SW_SHOWNOACTIVATE */)
+                if (IsOriginalOwner(window) && !ShowWindowAsync(hwnd, activate && MayActivate ? 9 /* SW_RESTORE */ : 4 /* SW_SHOWNOACTIVATE */)
                     && IsOriginalOwner(window) && !ShowWindowAsync(hwnd, 4))
                 {
                     token.ThrowIfCancellationRequested();
@@ -333,6 +333,7 @@ public static partial class OfficialLauncher
                 CheckUnchanged();
                 token.ThrowIfCancellationRequested();
                 var alreadyTopmost = (GetWindowLongW(hwnd, -20 /* GWL_EXSTYLE */) & 8) != 0;
+                CheckGameDay();
                 if (!SetWindowPos(hwnd, -1 /* HWND_TOPMOST */, 0, 0, 0, 0, 3))
                     throw new InvalidOperationException("无法显示白银之城启动器，未点击。");
                 if (!alreadyTopmost) Interlocked.Exchange(ref restoreZOrder, 1);
@@ -342,6 +343,7 @@ public static partial class OfficialLauncher
             {
                 if (InputTick() != lastInput) throw new InvalidOperationException("桌面输入已变化，未移动光标。");
                 var before = (uint)Environment.TickCount;
+                CheckGameDay();
                 if (!SetCursorPos(x, y)) throw new InvalidOperationException("无法定位白银之城开始按钮。");
                 var after = (uint)Environment.TickCount;
                 var updated = InputTick();
@@ -349,7 +351,7 @@ public static partial class OfficialLauncher
                     throw new InvalidOperationException("桌面输入已变化，未点击。");
                 lastInput = updated;
             }, () => GetCursorPos(out var p) ? (p.X, p.Y) : throw new InvalidOperationException("无法读取光标位置。"),
-                () => { starting?.Invoke(); mouse_event(2, 0, 0, 0, 0); },
+                () => { starting?.Invoke(); CheckGameDay(); mouse_event(2, 0, 0, 0, 0); },
                 () => mouse_event(4, 0, 0, 0, 0), token);
             return true;
         }
@@ -376,15 +378,18 @@ public static partial class OfficialLauncher
         }
 
         if (!NeedsFocus()) return;
+        CheckGameDay();
         activate();
         pause(400);
         if (!NeedsFocus()) return;
+        CheckGameDay();
         if (!minimize()) throw new InvalidOperationException(failure ?? "白银之城启动器未能最小化，未点击。");
         try { pause(500); }
         finally { restore(); }
         token.ThrowIfCancellationRequested();
         pause(500);
         if (!NeedsFocus()) return;
+        CheckGameDay();
         raise();
         pause(300);
     }
@@ -412,11 +417,13 @@ public static partial class OfficialLauncher
             pause(530);
             if (Check() != stable) throw new InvalidOperationException(failure ?? "白银之城开始按钮位置不稳定，未点击。");
         }
+        CheckGameDay();
         move(stable.Center.X, stable.Center.Y);
         pause(180);
         if (Check() != stable) throw new InvalidOperationException(failure ?? "白银之城开始按钮已移动，未点击。");
         if (cursor() != stable.Center) throw new InvalidOperationException(failure ?? "光标位置发生变化，未点击。");
         token.ThrowIfCancellationRequested();
+        CheckGameDay();
         down();
         try { pause(90); }
         finally { up(); }

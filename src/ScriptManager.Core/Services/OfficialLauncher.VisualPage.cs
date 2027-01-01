@@ -19,6 +19,7 @@ public static partial class OfficialLauncher
     {
         token.ThrowIfCancellationRequested();
         if (deadline.HasValue && now >= deadline.Value) throw new OperationCanceledException(token);
+        CheckGameDay();
     }
 
     internal static bool VisualKeysReleased(Func<int, short> state, bool extended) =>
@@ -247,7 +248,7 @@ public static partial class OfficialLauncher
                     {
                         if (IsOriginalOwner(host))
                             ShowWindowAsync(hwnd, !token.IsCancellationRequested && Quiet() &&
-                                Environment.TickCount64 < page.Deadline.GetValueOrDefault(long.MaxValue) ? 9 : 4);
+                                Environment.TickCount64 < page.Deadline.GetValueOrDefault(long.MaxValue) && MayActivate ? 9 : 4);
                     }, () =>
                     {
                         BringWindowToTop(hwnd);

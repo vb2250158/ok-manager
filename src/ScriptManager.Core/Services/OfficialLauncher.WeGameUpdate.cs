@@ -117,6 +117,7 @@ public static partial class OfficialLauncher
             {
                 token.ThrowIfCancellationRequested();
                 if (Pending) throw new InvalidOperationException(Loc.Get("WG_Changed"));
+                CheckGameDay();
                 _browser = browser;
                 page.Invoke();
                 _sent = true;

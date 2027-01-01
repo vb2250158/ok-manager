@@ -45,6 +45,38 @@ public static partial class OfficialLauncher
         private uint _input;
         private bool _updated, _progress;
 
+        // One poller. A timeout snapshots these fixed codes without waiting for UIA.
+        private volatile string _stage = "no-call";
+        private volatile string _client = "unknown";
+        internal string Snapshot => $"[WW stage={_stage} client={_client}]";
+
+        internal void Seen(Window? client, bool running)
+        {
+            if (client != null) _client = "window";
+            else if (running && _client != "window") _client = "process";
+            else if (_client == "unknown") _client = "unseen";
+        }
+
+        internal Observation Observe(Observation state, bool started)
+        {
+            Seen(state.Client, state.ClientRunning);
+            if (started) return state;
+            Track(state);
+            if (state.Step is not (Step.Start or Step.Update) || state.Invoke is not { } send) return state;
+            return state with { Invoke = () => Invoke(state.Step == Step.Start ? "entry" : "update", send) };
+        }
+
+        private void Invoke(string step, Action send)
+        {
+            _stage = step + "-pending";
+            try { send(); }
+            catch { _stage = step + "-threw"; throw; }
+            _stage = step + "-returned";
+        }
+
+        internal void PointMiss(KuroPhase phase, bool root) =>
+            _stage = (phase == KuroPhase.Enter ? "reentry" : "modal") + (root ? "-root-miss" : "-uia-miss");
+
         internal void Track(Observation state)
         {
             if (state.Step == Step.Update) _updated = true;
@@ -87,7 +119,8 @@ public static partial class OfficialLauncher
                 restarting();
             }
             check();
-            fresh.Invoke();
+            CheckGameDay();
+            Invoke(update ? "modal" : "reentry", fresh.Invoke);
             return new(Step.Wait, Reason: update ? "等待鸣潮官方更新完成" : "等待鸣潮游戏窗口出现");
         }
     }
@@ -165,7 +198,7 @@ public static partial class OfficialLauncher
         string.Equals(renderer, Path.Combine(Path.GetDirectoryName(anchor.Host.Image)!, "KRWebViewRuntime",
             "msedgewebview2.exe"), StringComparison.OrdinalIgnoreCase);
 
-    private static KuroSample ReadKuro(OfficialLauncherProfile profile, KuroAnchor anchor, bool final)
+    private static KuroSample ReadKuro(OfficialLauncherProfile profile, KuroAnchor anchor, bool final, KuroUpdate progress)
     {
         var host = anchor.Host;
         var hwnd = host.Handle;
@@ -176,6 +209,7 @@ public static partial class OfficialLauncher
         try
         {
             var client = FindBoundClient(profile, out var running);
+            progress.Seen(client, running);
             if (client != null || running) return stop with { Client = client };
             if (!Active()) return stop;
             using var browser = Process.GetProcessById(anchor.Pid);
@@ -213,9 +247,17 @@ public static partial class OfficialLauncher
             var x = (int)(box.Left + box.Width / 2);
             var y = (int)(box.Top + box.Height / 2);
             if (!targets.TryGetValue(target.Id, out var buttonElement) ||
-                !buttonElement.TryGetCurrentPattern(InvokePattern.Pattern, out var invoke) ||
-                !Automation.Compare(buttonElement, AutomationElement.FromPoint(new(x, y))) ||
-                GetAncestor(WindowFromPoint(new(x, y)), 2) != hwnd) return stop;
+                !buttonElement.TryGetCurrentPattern(InvokePattern.Pattern, out var invoke)) return stop;
+            if (!Automation.Compare(buttonElement, AutomationElement.FromPoint(new(x, y))))
+            {
+                progress.PointMiss(frame.Phase, root: false);
+                return stop;
+            }
+            if (GetAncestor(WindowFromPoint(new(x, y)), 2) != hwnd)
+            {
+                progress.PointMiss(frame.Phase, root: true);
+                return stop;
+            }
             var current = buttonElement.Current;
             if (!current.IsEnabled || current.IsOffscreen || current.ProcessId != anchor.Pid ||
                 current.Name.Trim() != target.Name || current.ClassName != target.Class ||

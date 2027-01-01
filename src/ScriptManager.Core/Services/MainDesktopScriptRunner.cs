@@ -75,6 +75,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
             return new ScriptRunResult(manifest.Id, -1, false, $"Script '{manifest.Id}' is already running.") { PreflightFailed = true };
         }
 
+        OfficialLauncher.DesktopHandoff? preparing = null;
         OfficialLauncher.SilverRestart? restart = null;
         RunFrameRecorder? firstRecorder = null;
         try
@@ -95,8 +96,9 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
         }
         catch (Exception ex)
         {
-            _logs.LogError(manifest.Id, $"启动失败: {ex.Message}", "运行器");
-            return new ScriptRunResult(manifest.Id, -1, WasCancelled: false, ErrorMessage: ex.Message)
+            var message = preparing?.KuroSnapshot is { } snapshot ? $"{ex.Message} {snapshot}" : ex.Message;
+            _logs.LogError(manifest.Id, $"启动失败: {message}", "运行器");
+            return new ScriptRunResult(manifest.Id, -1, WasCancelled: false, ErrorMessage: message)
                 { PreflightFailed = started == null, AssistantStartedAt = started, DesktopStartNotAttempted = !startAttempted };
         }
         finally
@@ -144,18 +146,28 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
                 }
             }
 
-            var handoff = new OfficialLauncher.DesktopHandoff(launch.OfficialLauncher);
+            var handoff = new OfficialLauncher.DesktopHandoff(launch.OfficialLauncher)
+                { ManagerWindow = () => Volatile.Read(ref _managerWindow), RequestedDay = manifest.RequestedDay };
             void Report(string message) => _logs.LogInfo(manifest.Id, message, "Runner");
-            var close = resume == null
-                ? await OfficialLauncher.PrepareHelperAsync(manifest.Id, launch.OfficialLauncher, psi,
-                    active.Cts.Token, Report, mainDesktop: true, handoff: handoff, hoyo: hoyo).ConfigureAwait(false)
-                : await resume.RestartAsync(psi, active.Cts.Token, Report).ConfigureAwait(false);
-            if (handoff.Requested is { } profile)
+            async Task<OfficialLauncher.CloseRequest?> PrepareAsync(CancellationToken token)
             {
-                var outcome = await OfficialLauncher.HandoffAsync(profile, CaptureWindowIdentity.FromHelper(psi),
-                    () => Volatile.Read(ref _managerWindow), active.Cts.Token, handoff.StartedAp).ConfigureAwait(false);
-                _logs.LogInfo(manifest.Id, Localization.Loc.Get($"Handoff_{outcome}"), "Runner");
+                var request = resume == null
+                    ? await OfficialLauncher.PrepareHelperAsync(manifest.Id, launch.OfficialLauncher, psi,
+                        token, Report, mainDesktop: true, handoff: handoff, hoyo: hoyo).ConfigureAwait(false)
+                    : await resume.RestartAsync(psi, token, Report, handoff.RequestedDay).ConfigureAwait(false);
+                if (handoff.Requested is { } profile)
+                {
+                    var outcome = await OfficialLauncher.HandoffAsync(profile, CaptureWindowIdentity.FromHelper(psi),
+                        handoff.ManagerWindow, token, handoff.StartedAp, handoff.RequestedDay).ConfigureAwait(false);
+                    _logs.LogInfo(manifest.Id, Localization.Loc.Get($"Handoff_{outcome}"), "Runner");
+                }
+                return request;
             }
+            preparing = handoff;
+            var close = manifest.RequestedDay is { } day
+                ? await day.PrepareAsync(PrepareAsync, active.Cts.Token).ConfigureAwait(false)
+                : await PrepareAsync(active.Cts.Token).ConfigureAwait(false);
+            preparing = null;
             var silver = resume != null ? null : OfficialLauncher.SilverRestart.Arm(manifest, launch.OfficialLauncher,
                 handoff.SilverOrigin, close?.OwnedSilver, _paths, _capturer != null ? capture : null, psi);
             var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
@@ -190,6 +202,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
             active.Cts.Token.ThrowIfCancellationRequested();
             resume?.Resume(psi, active.Cts.Token);
             active.Cts.Token.ThrowIfCancellationRequested();
+            manifest.RequestedDay?.Check();
             // A throw or a false return from Start is no longer proof of non-dispatch.
             startAttempted = true;
             if (!process.Start())
