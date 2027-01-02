@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using System.Security.Principal;
 using ScriptManager.Core.Models;
 
@@ -202,6 +203,7 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
             active.Cts.Token.ThrowIfCancellationRequested();
             resume?.Resume(psi, active.Cts.Token);
             active.Cts.Token.ThrowIfCancellationRequested();
+            BindRequestedDay(manifest, launch.OfficialLauncher, psi);
             manifest.RequestedDay?.Check();
             // A throw or a false return from Start is no longer proof of non-dispatch.
             startAttempted = true;
@@ -398,6 +400,26 @@ public sealed class MainDesktopScriptRunner : IScriptSessionRunner, IDisposable
         catch (Exception ex)
         {
             _logs.LogWarning(scriptId, $"Termination cleanup note: {ex.Message}", "Runner");
+        }
+    }
+
+    // A reset can fall between the last Check and process creation. The NTE helper
+    // compares the original request with its own birth day, even on a reused client.
+    internal static void BindRequestedDay(ScriptManifest manifest, OfficialLauncherProfile? launcher,
+        ProcessStartInfo helper)
+    {
+        if (launcher == null || !manifest.Id.Equals("ok-nte", StringComparison.OrdinalIgnoreCase)) return;
+        const string dateKey = "OK_MANAGER_REQUESTED_DAY", hourKey = "OK_MANAGER_RESET_HOUR";
+        if (manifest.RequestedDay is { } request)
+        {
+            helper.Environment[dateKey] = request.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            helper.Environment[hourKey] = request.ResetHour.ToString(CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            // An undated run must not inherit a request from the parent or the manifest.
+            helper.Environment.Remove(dateKey);
+            helper.Environment.Remove(hourKey);
         }
     }
 

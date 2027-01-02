@@ -9,6 +9,9 @@ public sealed class ProjectGameDay(DateOnly day, int resetHour, TimeProvider clo
 {
     private volatile bool _valid = DailyResetSchedule.GetLogicalDate(clock.GetUtcNow(), resetHour) == day;
 
+    internal DateOnly Date => day;
+    internal int ResetHour => resetHour;
+
     // Only descendants of this preparation (including the UIA worker) inherit its date.
     // Keep the check at the action boundary, after slow provider and image calls.
     private static readonly AsyncLocal<ProjectGameDay?> Pending = new();

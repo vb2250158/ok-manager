@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using ScriptManager.App.Services;
 using ScriptManager.App.ViewModels;
@@ -94,6 +95,55 @@ public sealed class ProjectQueueSelectionTests : IDisposable
         Assert.Equal(2, started.Count + failed.Count);
         Assert.Equal(before, JsonSerializer.Serialize(_state));
         Assert.Null(Select("okww", cards).Validate(cards[0]));
+    }
+
+    [Theory]
+    [InlineData("ok-nte", 5)]
+    [InlineData("ok-nte", 0)]
+    [InlineData("OK-NTE", 5)]
+    public void NteHelperKeepsTheExplicitDayAcrossProcessCreation(string id, int resetHour)
+    {
+        var card = Card(id);
+        _state.Scripts[card.Id].DailyResetHour = resetHour;
+        var clock = new Clock();
+        var reset = new DateTimeOffset(new DateTime(2027, 1, 2, resetHour, 0, 0, DateTimeKind.Local));
+        clock.Now = reset.AddTicks(-1);
+        Assert.True(QueueRunOptions.TryParse(["--run-projects", card.Id, "--game-day", "2027-01-01"], out var args));
+        var selection = new ProjectQueueSelection(args!, [card], _state, _paths, clock);
+        var day = Assert.IsType<ProjectGameDay>(selection.Validate(card));
+        var original = new ScriptManifest { Id = card.Id };
+        var manifest = original.ForGameDay(day);
+        var launcher = new OfficialLauncherProfile("NTELauncher.exe", "HTGame.exe");
+        var helper = new ProcessStartInfo();
+        const string dateKey = "OK_MANAGER_REQUESTED_DAY", hourKey = "OK_MANAGER_RESET_HOUR";
+        helper.Environment[dateKey] = "2027-01-02";
+        helper.Environment[hourKey] = "05";
+
+        MainDesktopScriptRunner.BindRequestedDay(manifest, launcher, helper);
+        day.Check();
+        clock.Now = reset;
+        Assert.Equal("2027-01-01", helper.Environment[dateKey]);
+        Assert.Equal(resetHour == 5 ? "5" : "0", helper.Environment[hourKey]);
+        Assert.Throws<InvalidOperationException>(() => day.Check());
+
+        MainDesktopScriptRunner.BindRequestedDay(original, launcher, helper);
+        Assert.False(helper.Environment.ContainsKey(dateKey));
+        Assert.False(helper.Environment.ContainsKey(hourKey));
+    }
+
+    [Fact]
+    public void RequestedDayLeavesUnboundAndOtherHelpersAlone()
+    {
+        var day = new ProjectGameDay(new DateOnly(2027, 1, 1), 5, new Clock());
+        var helper = new ProcessStartInfo();
+        helper.Environment["OK_MANAGER_RESET_HOUR"] = "unrelated";
+        helper.Environment.Remove("OK_MANAGER_REQUESTED_DAY");
+        MainDesktopScriptRunner.BindRequestedDay(new ScriptManifest { Id = "ok-nte" }.ForGameDay(day),
+            null, helper);
+        MainDesktopScriptRunner.BindRequestedDay(new ScriptManifest { Id = "okww" }.ForGameDay(day),
+            new OfficialLauncherProfile("launcher.exe", "client.exe"), helper);
+        Assert.Equal("unrelated", helper.Environment["OK_MANAGER_RESET_HOUR"]);
+        Assert.False(helper.Environment.ContainsKey("OK_MANAGER_REQUESTED_DAY"));
     }
 
     [Fact]
