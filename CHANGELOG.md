@@ -5,6 +5,7 @@ tagged version into the GitHub release notes, and OK-Manager shows it as the upd
 
 ## Unreleased · 0.1.71 fork
 
+- Fix a HoYoPlay startup stall when the Star Rail page exposes a Chromium window title. Both documents and the start buttons must still match the selected game.
 - When Silver Palace is already bound to ok-spa, prevent an accidental switch to MaaSP. Unbound installations keep the original MaaSP entry.
 - Recheck the active HoYoPlay game page and controls before starting or updating. For Wuthering Waves, avoid reopening the launcher during updates or after detecting the client while still allowing the same minimized window to be restored.
 - Project cards, missed runs, attempt counts and claim checks use the same local reset time. Projects without an explicit time inherit their existing claim profile before the global setting. Report cleanup preserves today's progress.

@@ -105,6 +105,59 @@ public sealed class OfficialLauncherHoyoTests
     }
 
     [Fact]
+    public void AChromiumTitleNeverIdentifiesAGameWithoutBothRoutedDocuments()
+    {
+        const string rail = "崩坏：星穹铁道";
+        const string title = "Chrome Legacy Window";
+        const string address = "https://hyp-api.mihoyo.com/hypfe/index.html?lang=zh-cn#/hkrpg_cn";
+        Assert.True(ForeignHoyoDocument(rail, title));
+        Assert.True(IsRailDocument(rail, title, address, 51));
+        Assert.True(IsRailDocument(rail, title, address.Replace("lang=zh-cn", "text=%E6%98%9F%E9%93%81"), 51));
+        Assert.True(IsRailDocument(rail, title, address.Replace("zh-cn", "zh%2Dcn"), 51));
+        Assert.True(IsRailDocument(rail, "", address.Replace("lang=zh-cn", "theme=dark&game=hkrpg_cn"), 0));
+        Assert.False(IsRailDocument("绝区零", title, address.Replace("hkrpg_cn", "nap_cn"), 51));
+        Assert.False(IsRailDocument(rail, title, null, 51));
+        Assert.False(IsRailDocument(rail, title, rail, 51));
+        Assert.False(IsRailDocument(rail, title + " ", address, 51));
+        Assert.False(IsRailDocument(rail, title.ToLowerInvariant(), address, 51));
+        Assert.False(IsRailDocument(rail, title, address, 0));
+        Assert.False(IsRailDocument(rail, "", address, 51));
+
+        var buttons = MirroredButtons().Select(b => b with { Page = rail }).ToArray();
+        var pair = Assert.IsType<HoyoPair>(MatchHoyoButtons(Profile with { SelectedGame = rail }, Host, buttons));
+        var native = new HoyoDocument(buttons[0].Document, Host.Pid, 51);
+        var mirror = new HoyoDocument(buttons[2].Document, Host.Pid, 0);
+        Assert.True(MatchesRailDocuments(pair, native, mirror));
+        Assert.True(MatchesRailDocuments(pair, native with { Handle = (int)Host.Handle }, mirror));
+        Assert.False(MatchesRailDocuments(pair, native, null));
+        Assert.False(MatchesRailDocuments(pair with { Mirror = null }, native, mirror));
+        Assert.False(MatchesRailDocuments(pair, native with { Id = "unrelated" }, mirror));
+        Assert.False(MatchesRailDocuments(pair, native, mirror with { Id = native.Id }));
+        Assert.False(MatchesRailDocuments(pair, native, mirror with { Pid = Host.Pid + 1 }));
+        Assert.False(MatchesRailDocuments(pair, native, mirror with { Handle = 51 }));
+    }
+
+    [Theory]
+    [InlineData("https://hyp-api.mihoyo.com/hypfe/index.html#/nap_cn")]
+    [InlineData("https://hyp-api.mihoyo.com/hypfe/index.html#/hkrpg_cn?game=nap_cn")]
+    [InlineData("https://hyp-api.mihoyo.com/hypfe/index.html#/hkr%70g_cn")]
+    [InlineData("https://hyp-api.mihoyo.com/else/../hypfe/index.html#/hkrpg_cn")]
+    [InlineData("https://hyp-api.mihoyo.com:443/hypfe/index.html#/hkrpg_cn")]
+    [InlineData("https://hyp-api.mihoyo.com/hypfe/index.html?game=nap_cn#/hkrpg_cn")]
+    [InlineData("https://hyp-api.mihoyo.com/hypfe/index.html?game=hkrpg_cn&gameBiz=nap_cn#/hkrpg_cn")]
+    [InlineData("https://hyp-api.mihoyo.com/hypfe/index.html?g%61me=hkrpg_cn#/hkrpg_cn")]
+    [InlineData("https://hyp-api.mihoyo.com/hypfe/index.html?game_id=%6Eap_cn#/hkrpg_cn")]
+    [InlineData("https://hyp-api.mihoyo.com/hypfe/index.html?redirect_uri=login#/hkrpg_cn")]
+    [InlineData("https://hyp-api.mihoyo.com/hypfe/index.html?theme=%252fnap_cn#/hkrpg_cn")]
+    [InlineData("https://hyp-api.mihoyo.com/hypfe/index.html?text=bad%2G#/hkrpg_cn")]
+    [InlineData("https://hyp-api.mihoyo.com/hypfe/index.html?GaMe=hkrpg_cn&game=hkrpg_cn#/hkrpg_cn")]
+    public void ARedirectOrConflictingGameDisqualifiesEitherDocument(string value)
+    {
+        Assert.False(IsRailDocument("崩坏：星穹铁道", "Chrome Legacy Window", value, 51));
+        Assert.False(IsRailDocument("崩坏：星穹铁道", "", value, 0));
+    }
+
+    [Fact]
     public async Task OneNativeDocumentAndItsAccessibilityMirrorInvokeOnlyOnce()
     {
         var buttons = MirroredButtons();

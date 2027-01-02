@@ -105,9 +105,52 @@ public static partial class OfficialLauncher
     private static string HoyoSource(AutomationElement node, string kind) =>
         kind + ":" + string.Join('.', node.GetRuntimeId());
 
-    private static bool HoyoAncestors(AutomationElement button, AutomationElement root, string game,
-        List<string> sources)
+    // A Chromium child window may expose its class name as a document title.
+    // This is never page identity. Only a verified pair of routed game documents can use it.
+    internal const string LegacyHoyoTitle = "Chrome Legacy Window";
+    internal sealed record HoyoDocument(string Id, int Pid, int Handle);
+
+    internal static bool IsRailDocument(string game, string name, string? value, int handle)
     {
+        const string origin = "https://hyp-api.mihoyo.com/hypfe/index.html";
+        const string route = "#/hkrpg_cn";
+        if (game != "崩坏：星穹铁道" || name != (handle == 0 ? "" : LegacyHoyoTitle) ||
+            value == null || !value.StartsWith(origin, StringComparison.Ordinal) ||
+            !value.EndsWith(route, StringComparison.Ordinal) || !IsGamePage(game, value)) return false;
+
+        // Only a literal key and game selector can identify the page. Allow encoded
+        // labels like a language name, never a second selector or nested destination.
+        var query = value[origin.Length..^route.Length];
+        if (query.Length == 0) return true;
+        if (query[0] != '?') return false;
+        var selected = false;
+        foreach (var field in query[1..].Split('&'))
+        {
+            var eq = field.IndexOf('=');
+            if (eq <= 0 || field[..eq].Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-'))) return false;
+            var key = field[..eq].Replace("_", "").Replace("-", "").ToLowerInvariant();
+            if (key is "game" or "gamebiz" or "gameid" or "product")
+            {
+                if (selected || field[(eq + 1)..] != "hkrpg_cn") return false;
+                selected = true;
+            }
+            if (key is "route" or "redirect" or "redirecturi" or "redirecturl" or "url" or "returnurl" or
+                "callback" or "next" or "target") return false;
+            if (Uri.UnescapeDataString(field[(eq + 1)..]).Any(c =>
+                !char.IsLetterOrDigit(c) && c is not ('_' or '-' or '.' or '~'))) return false;
+        }
+        return true;
+    }
+
+    internal static bool MatchesRailDocuments(HoyoPair pair, HoyoDocument native, HoyoDocument? mirror) =>
+        pair.Mirror is { } other && mirror is { Handle: 0 } && native.Handle != 0 &&
+        native.Pid == pair.Host.Pid && mirror.Pid == pair.Host.Pid &&
+        pair.First.Document == native.Id && other.First.Document == mirror.Id;
+
+    private static bool HoyoAncestors(AutomationElement button, AutomationElement root, string game,
+        List<string> sources, HoyoDocument? expected = null)
+    {
+        var matched = false;
         try
         {
             var walker = TreeWalker.RawViewWalker;
@@ -116,14 +159,26 @@ public static partial class OfficialLauncher
                 var parent = at.Current;
                 if (parent.ControlType == ControlType.Document)
                 {
-                    var name = parent.Name.Trim();
+                    var name = parent.Name;
                     var value = at.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern)
                         ? ((ValuePattern)pattern).Current.Value : null;
-                    if (parent.IsOffscreen || !parent.IsEnabled || ForeignHoyoDocument(game, name) ||
-                        ForeignHoyoDocument(game, value)) return false;
-                    sources.Add(HoyoSource(at, IsGamePage(game, value) ? "AncestorRoute" : "Ancestor"));
+                    if (parent.IsOffscreen || !parent.IsEnabled) return false;
+                    if (expected != null)
+                    {
+                        if (matched || Automation.Compare(at, root) ||
+                            expected.Pid != parent.ProcessId || expected.Handle != parent.NativeWindowHandle ||
+                            expected.Id != string.Join('.', at.GetRuntimeId()) ||
+                            !IsRailDocument(game, name, value, expected.Handle)) return false;
+                        matched = true;
+                        sources.Add(HoyoSource(at, "Rail:" + expected.Handle));
+                    }
+                    else
+                    {
+                        if (ForeignHoyoDocument(game, name.Trim()) || ForeignHoyoDocument(game, value)) return false;
+                        sources.Add(HoyoSource(at, IsGamePage(game, value) ? "AncestorRoute" : "Ancestor"));
+                    }
                 }
-                if (Automation.Compare(at, root)) return true;
+                if (Automation.Compare(at, root)) return expected == null || matched;
             }
             return false;
         }
@@ -131,7 +186,8 @@ public static partial class OfficialLauncher
     }
 
     private static Observation OnHoyoPage(OfficialLauncherProfile profile, Window host, List<string> sources,
-        Observation action, List<AutomationElement>? known, List<SelectionItemPattern>? selected)
+        Observation action, List<AutomationElement>? known, List<SelectionItemPattern>? selected,
+        bool recheckDocuments = false)
     {
         if (selected?.Any(tab => !tab.Current.IsSelected) == true)
             return new(Step.Wait, Reason: Loc.Get("HY_Page"));
@@ -141,9 +197,9 @@ public static partial class OfficialLauncher
             if (!HoyoWindowReady(host)) return null;
             try
             {
-                // Only the immediate final check retains the relevant nodes. It
-                // does not walk the full launcher again or start a polling loop.
-                var last = onlyKnown
+                // A title exception needs a fresh inventory, including newly inserted
+                // dialogs and documents. Ordinary pages only re-read known controls.
+                var last = onlyKnown && !recheckDocuments
                     ? InspectControls(profile, host, only: known)
                     : InspectControls(profile, host, remember: []);
                 return HoyoWindowReady(host) ? last : null;
@@ -180,7 +236,9 @@ public static partial class OfficialLauncher
         profile.UiLauncherPath is { } path && Path.GetFileName(path).Equals("HYP.exe", StringComparison.OrdinalIgnoreCase) &&
         host.Image.Equals(Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
 
-    private static HoyoButton? ReadHoyoButton(AutomationElement button)
+    private static HoyoButton? ReadHoyoButton(AutomationElement button) => ReadHoyoButton(button, null);
+
+    private static HoyoButton? ReadHoyoButton(AutomationElement button, HoyoDocument? expected)
     {
         var b = button.Current;
         if (b.ControlType != ControlType.Button || b.IsOffscreen || !b.IsEnabled || b.Name.Trim() != "开始游戏")
@@ -203,8 +261,11 @@ public static partial class OfficialLauncher
             var url = ((ValuePattern)pattern).Current.Value;
             var page = IsGamePage("绝区零", url) ? "绝区零" : IsGamePage("崩坏：星穹铁道", url) ? "崩坏：星穹铁道" : null;
             if (page == null) return null;
+            var id = string.Join('.', node.GetRuntimeId());
+            if (expected != null && (expected.Id != id || expected.Handle != doc.NativeWindowHandle ||
+                !IsRailDocument(page, doc.Name, url, expected.Handle))) return null;
             return new(b.ProcessId, string.Join('.', button.GetRuntimeId()), string.Join('.', group.GetRuntimeId()),
-                string.Join('.', node.GetRuntimeId()), page, b.BoundingRectangle, doc.BoundingRectangle,
+                id, page, b.BoundingRectangle, doc.BoundingRectangle,
                 BrowserPane(node, b.ProcessId));
         }
         return null;

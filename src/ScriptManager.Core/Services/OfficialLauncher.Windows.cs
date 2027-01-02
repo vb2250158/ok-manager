@@ -639,6 +639,9 @@ public static partial class OfficialLauncher
         var tabs = new List<Action>();
         var starts = new List<Action>();
         var hoyo = IsHoyoPage(profile, window) ? new List<AutomationElement>() : null;
+        HoyoDocument? native = null, mirror = null;
+        var documents = 0;
+        var shellBlocked = false;
         var updates = new List<Action>();
         var login = false;
         var silver = Path.GetFileName(profile.ClientPath).Equals(Games["ok-spa"].Client, StringComparison.OrdinalIgnoreCase);
@@ -667,7 +670,8 @@ public static partial class OfficialLauncher
             // either member, even if the launcher advertises only one (or no) Invoke pattern.
             var offscreen = control.IsOffscreen;
             if (offscreen && nte == null) continue;
-            var name = control.Name.Trim();
+            var title = control.Name;
+            var name = title.Trim();
             var nteUpdate = nte != null && IsNteUpdateLabel(profile, name);
             if (nte != null)
             {
@@ -700,8 +704,20 @@ public static partial class OfficialLauncher
                     { SilverWait = SilverStage.Update };
             if (profile.SelectedGame is { } selected)
             {
+                if (hoyo != null && selected == "崩坏：星穹铁道")
+                {
+                    shellBlocked |= name is "支付" or "确认支付" or "购买" or "确认购买" or "登录" or "验证码"
+                        or "更新" or "更新游戏" or "立即更新" or "开始更新" ||
+                        control.ControlType == ControlType.ProgressBar;
+                    if ((control.ControlType == ControlType.TabItem || name is "绝区零" or "原神") &&
+                        name.Replace(':', '：') != selected &&
+                        element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var otherTab) &&
+                        ((SelectionItemPattern)otherTab).Current.IsSelected)
+                        shellBlocked = true;
+                }
                 if (control.ControlType == ControlType.Document)
                 {
+                    documents++;
                     var value = element.TryGetCurrentPattern(ValuePattern.Pattern, out var patternValue)
                         ? ((ValuePattern)patternValue).Current.Value : null;
                     remember?.Add(element);
@@ -711,7 +727,15 @@ public static partial class OfficialLauncher
                     if (named) sources?.Add(HoyoSource(element, "Name"));
                     if (routed) sources?.Add(HoyoSource(element, "Route"));
                     activePage |= named || routed;
-                    otherPage |= ForeignHoyoDocument(selected, name) || ForeignHoyoDocument(selected, value);
+                    if (hoyo != null && routed && control.ProcessId == window.Pid &&
+                        IsRailDocument(selected, title, value, control.NativeWindowHandle))
+                    {
+                        var doc = new HoyoDocument(string.Join('.', element.GetRuntimeId()),
+                            control.ProcessId, control.NativeWindowHandle);
+                        if (doc.Handle == 0) mirror = doc;
+                        else native = doc;
+                    }
+                    else otherPage |= ForeignHoyoDocument(selected, name) || ForeignHoyoDocument(selected, value);
                 }
                 if (name.Replace(':', '：') == selected && element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var tab))
                 {
@@ -725,7 +749,11 @@ public static partial class OfficialLauncher
                             return new(Step.Wait, Reason: Localization.Loc.Get("HY_Page"));
                         sources?.Add(HoyoSource(element, "Tab"));
                     }
-                    else if (control.IsEnabled) tabs.Add(item.Select);
+                    else
+                    {
+                        shellBlocked = true;
+                        if (control.IsEnabled) tabs.Add(item.Select);
+                    }
                 }
             }
             if (silver && name == profile.UpdateButton) silverUpdateVisible = true;
@@ -803,21 +831,26 @@ public static partial class OfficialLauncher
         if (!login && nte != null && (nte.Count > 0 || updates.Count == 0))
             return ChooseNteAction(window, nte.Count, starts.Count, updates.Count, nteConflict || !IsNteHost(profile, window),
                 () => ReadNtePair(root, window, nte[0], nte[1]), nteExtras);
-        if (activePage && otherPage && !login)
+        if (!login && (activePage && otherPage || native != null && (documents != 2 || shellBlocked)))
             return new(Step.Wait, Reason: "等待共用启动器选中当前游戏");
         if (hoyo != null && !activePage && !otherPage && !login && tabs.Count == 0 &&
             starts.Count == 0 && updates.Count == 0 &&
             HoyoShellState(profile.HoyoVisual != null, controls.Count, blankHoyo) is { } shell)
             return shell;
         if (activePage && !otherPage && !login && updates.Count == 0 && hoyo?.Count is 2 or 4 &&
-            MatchHoyoButtons(profile, window, hoyo.Select(ReadHoyoButton).ToArray()) is { } pair)
+            MatchHoyoButtons(profile, window, hoyo.Select((button, index) =>
+                native == null ? ReadHoyoButton(button) :
+                    ReadHoyoButton(button, index < 2 ? native : mirror)).ToArray()) is { } pair)
         {
-            if (sources == null || !HoyoAncestors(hoyo[0], root, profile.SelectedGame!, sources) ||
-                (hoyo.Count == 4 && !HoyoAncestors(hoyo[2], root, profile.SelectedGame!, sources)))
+            if (sources == null || native != null && !MatchesRailDocuments(pair, native, mirror) ||
+                !HoyoAncestors(hoyo[0], root, profile.SelectedGame!, sources, native) ||
+                (hoyo.Count == 4 && !HoyoAncestors(hoyo[2], root, profile.SelectedGame!, sources, native == null ? null : mirror)))
                 return new(Step.Wait, Reason: Localization.Loc.Get("HY_Page"));
             return OnHoyoPage(profile, window, sources,
-                new(Step.Start, starts[0], Reason: "等待米哈游游戏窗口出现", LauncherOwner: window, Pair: pair), remember, finalTabs);
+                new(Step.Start, starts[0], Reason: "等待米哈游游戏窗口出现", LauncherOwner: window, Pair: pair),
+                remember, finalTabs, recheckDocuments: native != null);
         }
+        if (native != null && !login) return new(Step.Wait, Reason: Localization.Loc.Get("HY_Page"));
         var choice = ChooseAction(activePage && !otherPage, login, tabs, updates, starts);
         if (kuro != null && choice.Step == Step.Update) return choice with { LauncherOwner = window };
         if (profile.HandoffForeground && profile.UiLauncherPath == null && profile.StartButton == "启动游戏" &&
