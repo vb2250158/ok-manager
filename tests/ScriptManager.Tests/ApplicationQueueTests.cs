@@ -184,18 +184,26 @@ public sealed class ApplicationQueueTests : IAsyncLifetime
         Assert.All(entry.Items.Take(3), item => Assert.Equal(RunHistoryItemStatus.Failed, item.Status));
     }
 
-    [Fact]
-    public async Task CompleteReplayRecordsClaimAndSkipsOnlyWhileEvidenceSurvives()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompleteReplayRecordsClaimAndSkipsOnlyWhileEvidenceSurvives(bool explicitHour)
     {
         var hour = (DateTime.Now.Hour + 12) % 24;
-        var card = Add("ok-ap", hour);
+        var profile = explicitHour ? (hour + 1) % 24 : hour;
+        var card = Add("ok-ap", profile);
+        if (explicitHour)
+        {
+            card.DailyResetIndex = hour + 1;
+            _app.AppState.Scripts[card.Id].DailyResetHour = card.DailyResetHour;
+        }
         var folder = Path.Combine(_root.FullName, "custom", "claim-profiles");
         DailyClaimVerifierTests.SaveFrame(Path.Combine(folder, "before.png"), "pending");
         DailyClaimVerifierTests.SaveFrame(Path.Combine(folder, "after.png"), "claimed");
         static object Region(int x, string file = "after.png") => new { File = file, X = x, Y = 16, Width = 32, Height = 32 };
         File.WriteAllText(Path.Combine(folder, card.Id + ".json"), JsonSerializer.Serialize(new
         {
-            ScriptId = card.Id, ResetHour = hour, DailyTasks = new[] { "" },
+            ScriptId = card.Id, ResetHour = profile, DailyTasks = new[] { "" },
             Bindings = new[] { new
             {
                 TargetKey = "desktop:MainDesktop", Enabled = true, AccountKey = Guid.NewGuid().ToString("N"),
@@ -214,6 +222,8 @@ public sealed class ApplicationQueueTests : IAsyncLifetime
 
         await Run("RunQueueFromCommandAsync", Projects(card.Id));
         var row = Assert.Single(Assert.Single(_history.Load()).Items);
+        Assert.Equal(hour, row.ResetHour);
+        Assert.Equal(card.DailyResetHour, Assert.Single(_runner.Runs).ProjectResetHour);
         Assert.True(row.Completed, row.ClaimReason);
         Assert.True(row.ScreenshotMatched);
         Assert.Equal(1, _runner.CloseRequests);
@@ -454,12 +464,15 @@ public sealed class ApplicationQueueTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(4, false)]
-    [InlineData(5, true)]
-    public async Task HistoryUsesEachProjectsResetHour(int hour, bool due)
+    [InlineData(4, null, false)]
+    [InlineData(5, null, true)]
+    [InlineData(4, 4, true)]
+    [InlineData(5, 0, false)]
+    public async Task HistoryUsesEachProjectsResetHour(int hour, int? projectHour, bool due)
     {
         var card = Add("ok-nte", 5);
         _app.AppState.DailyResetHour = 4;
+        _app.AppState.Scripts[card.Id].DailyResetHour = projectHour;
         var slot = DateTime.Today.AddHours(hour);
         ConfigureSlot(card, $"0{hour}:00", skipCompleted: true);
         var earlier = new DateTimeOffset(DateTime.Today.AddHours(3));
@@ -476,6 +489,24 @@ public sealed class ApplicationQueueTests : IAsyncLifetime
         await Run("EvaluateScheduleAtAsync", false, new DateTimeOffset(slot));
         Assert.Equal(due, dispatched.Count == 1);
         Assert.Contains(_events, e => e.StartsWith(due ? "event=Requested " : "event=SucceededToday "));
+    }
+
+    [Fact]
+    public async Task EmptyScheduleLeavesProjectsAloneAtBothResets()
+    {
+        Add("ok-nte");
+        Add("okww", 4);
+        var state = _app.AppState;
+        state.QueueAutoRunMode = QueueAutoRunMode.Scheduled;
+        state.Scheduling.AdvancedMode = true;
+        state.Scheduling.Groups = [];
+        var before = JsonSerializer.Serialize(state);
+        foreach (var hour in new[] { 4, 5 })
+            await Run("EvaluateScheduleAtAsync", false, new DateTimeOffset(DateTime.Today.AddHours(hour)));
+        Assert.Empty(_runner.Runs);
+        Assert.Empty(_history.Load());
+        Assert.DoesNotContain(_events, line => line.StartsWith("event=Requested "));
+        Assert.Equal(before, JsonSerializer.Serialize(state));
     }
 
     private ScheduledRunTime ConfigureSlot(ScriptItemViewModel card, string time, bool skipCompleted = false)

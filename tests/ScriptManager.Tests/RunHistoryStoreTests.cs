@@ -41,7 +41,6 @@ public sealed class RunHistoryStoreTests : IAsyncLifetime
     public async Task PartialCleanupCannotRestoreAnOlderQueueResult()
     {
         var now = new DateTimeOffset(DateTime.Today.AddHours(12));
-        var day = DailyResetSchedule.GetLogicalDate(now);
         var dir = RunMonitor.NewReportDirectory(_paths, "test", now);
         Directory.CreateDirectory(dir);
         var report = Path.Combine(dir, "report.html");
@@ -58,25 +57,24 @@ public sealed class RunHistoryStoreTests : IAsyncLifetime
         }
         var state = new AppState { ClearedProgressAt = now, ClearedQueueTasks = [new("test", null, null)] };
         Assert.Equal((1, 0, 1), await _store.CleanAsync(ReportRange.All, now));
-        Assert.Equal(RunHistoryItemStatus.Succeeded, DailyResetSchedule.GetQueueProgress(_store.Load(now), day, state)["test"].Status);
+        Assert.Equal(RunHistoryItemStatus.Succeeded, DailyResetSchedule.GetQueueProgress(_store.Load(now), now, state)["test"].Status);
     }
 
     [Fact]
     public void ClearedQueueProgressPreservesTaskAndAccountOnlyForTodayUntilNextRun()
     {
         var now = DateTimeOffset.Now;
-        var day = DailyResetSchedule.GetLogicalDate(now);
         var state = new AppState { ClearedProgressAt = now, ClearedQueueTasks = [new("demo", "daily", "account")] };
-        var task = DailyResetSchedule.GetQueueProgress([], day, state)["demo"];
+        var task = DailyResetSchedule.GetQueueProgress([], now, state)["demo"];
         Assert.Equal(("daily", "account", RunHistoryItemStatus.Succeeded),
             (task.TaskName, task.March7thAccountKey, task.Status));
-        Assert.Empty(DailyResetSchedule.GetQueueProgress([], day.AddDays(1), state));
+        Assert.Empty(DailyResetSchedule.GetQueueProgress([], now.AddDays(1), state));
         var retry = new RunHistoryEntry
         {
             IsQueueRun = true, StartedAt = now,
             Items = [new() { ScriptId = "demo", Status = RunHistoryItemStatus.Failed }]
         };
-        Assert.Equal(RunHistoryItemStatus.Failed, DailyResetSchedule.GetQueueProgress([retry], day, state)["demo"].Status);
+        Assert.Equal(RunHistoryItemStatus.Failed, DailyResetSchedule.GetQueueProgress([retry], now, state)["demo"].Status);
     }
 
     [Fact]
@@ -551,7 +549,7 @@ public sealed class RunHistoryStoreTests : IAsyncLifetime
     public void DailyResetSchedule_GetLatestItemPerScriptForDay_PicksLatestWithinCurrentDayOnly()
     {
         var offset = TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026, 12, 2, 12, 0, 0));
-        var today = new DateOnly(2026, 12, 2);
+        var today = new DateTimeOffset(2026, 12, 2, 12, 0, 0, offset);
 
         var entries = new[]
         {
@@ -605,7 +603,7 @@ public sealed class RunHistoryStoreTests : IAsyncLifetime
             }
         };
 
-        var latest = DailyResetSchedule.GetLatestItemPerScriptForDay(entries, today, resetHour: 5);
+        var latest = DailyResetSchedule.GetLatestItemPerScriptForDay(entries, today, new AppState { DailyResetHour = 5 });
 
         Assert.Single(latest);
         Assert.False(latest.ContainsKey("maa"));

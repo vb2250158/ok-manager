@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using ScriptManager.Core.Models;
@@ -80,8 +81,87 @@ public static partial class OfficialLauncher
         Func<StartupOrigin, Window, bool> matches) =>
         IsNewClient(id, origin, client) && matches(origin!, client);
 
+    // Keep only the source type and UIA runtime IDs for two polls. Never retain
+    // a URL or a UIA node. A native selected tab may have no ancestor Document.
+    internal sealed record HoyoPageCheck(string Source, Func<Observation?> Read,
+        Func<Observation?>? ReadKnown = null, Func<bool>? SameWindow = null);
+
+    private static bool HoyoWindowReady(Window host)
+    {
+        var hwnd = host.Handle;
+        if (!IsOriginalOwner(host) || !IsWindowVisible(hwnd) || !IsWindowEnabled(hwnd) || IsIconic(hwnd)) return false;
+        var popup = GetLastActivePopup(hwnd);
+        return popup == hwnd || (popup != 0 && !IsWindowVisible(popup));
+    }
+
+    // A web dialog can appear after the last enumeration without disabling its parent.
+    private static bool HoyoHasDialog(AutomationElement root) =>
+        root.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+            new PropertyCondition(AutomationElement.IsOffscreenProperty, false),
+            new OrCondition(LauncherDialogButtons.Select(label =>
+                new PropertyCondition(AutomationElement.NameProperty, label)).ToArray()))) != null;
+
+    private static string HoyoSource(AutomationElement node, string kind) =>
+        kind + ":" + string.Join('.', node.GetRuntimeId());
+
+    private static bool HoyoAncestors(AutomationElement button, AutomationElement root, string game,
+        List<string> sources)
+    {
+        try
+        {
+            var walker = TreeWalker.RawViewWalker;
+            for (var at = walker.GetParent(button); at != null; at = walker.GetParent(at))
+            {
+                var parent = at.Current;
+                if (parent.ControlType == ControlType.Document)
+                {
+                    var name = parent.Name.Trim();
+                    var value = at.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern)
+                        ? ((ValuePattern)pattern).Current.Value : null;
+                    if (parent.IsOffscreen || !parent.IsEnabled || ForeignHoyoDocument(game, name) ||
+                        ForeignHoyoDocument(game, value)) return false;
+                    sources.Add(HoyoSource(at, IsGamePage(game, value) ? "AncestorRoute" : "Ancestor"));
+                }
+                if (Automation.Compare(at, root)) return true;
+            }
+            return false;
+        }
+        catch (Exception ex) when (ex is ElementNotAvailableException or COMException) { return false; }
+    }
+
+    private static Observation OnHoyoPage(OfficialLauncherProfile profile, Window host, List<string> sources,
+        Observation action, List<AutomationElement>? known, List<SelectionItemPattern>? selected)
+    {
+        if (selected?.Any(tab => !tab.Current.IsSelected) == true)
+            return new(Step.Wait, Reason: Loc.Get("HY_Page"));
+
+        Observation? Refresh(bool onlyKnown)
+        {
+            if (!HoyoWindowReady(host)) return null;
+            try
+            {
+                // Only the immediate final check retains the relevant nodes. It
+                // does not walk the full launcher again or start a polling loop.
+                var last = onlyKnown
+                    ? InspectControls(profile, host, only: known)
+                    : InspectControls(profile, host, remember: []);
+                return HoyoWindowReady(host) ? last : null;
+            }
+            catch (Exception ex) when (ex is ElementNotAvailableException or COMException) { return null; }
+        }
+        sources.Sort(StringComparer.Ordinal);
+        return action with { HoyoPage = new(string.Join(';', sources), () => Refresh(false),
+            known == null ? null : () => Refresh(true), () => HoyoWindowReady(host)) };
+    }
+
+    private static bool SameHoyoAction(Observation original, Observation? fresh) =>
+        fresh?.Invoke != null && original.Step == fresh.Step && original.LauncherOwner == fresh.LauncherOwner &&
+        original.Pair == fresh.Pair && original.Control == fresh.Control && original.HoyoPage != null &&
+        original.HoyoPage.Source == fresh.HoyoPage?.Source;
+
     // The one-button case also needs two matching observations. Never store a UIA object
-    // or document content across polls, and only use the second observation's callback.
+    // or document content across polls. Refresh the callback immediately before dispatch.
     internal sealed record HoyoControl(Window Host, Step Step, string? Runtime, Rect Bounds);
 
     internal static bool ForeignHoyoDocument(string selected, string? text) =>

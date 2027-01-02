@@ -300,4 +300,170 @@ public sealed class OfficialLauncherKuroUpdateTests
         Assert.Contains("stage=reentry-returned", run.Recovery.Snapshot);
         Assert.Equal(["i", "origin", "o"], run.Calls);
     }
+
+    [Fact]
+    public async Task AReusedKuroWindowMustActuallyRestoreBeforeReturningEnterAndHandingOffAHotpatch()
+    {
+        // No test event can advance a minimized window or manufacture a game before the action.
+        int poll = 0, update = 0, restore = 0, start = 0, root = 0, progress = 0;
+        bool minimized = false, started = false;
+        var trace = new KuroUpdate
+        {
+            Probe = () => KuroPresence.Absent,
+            CanRestore = h => h == Host && minimized
+        };
+        var game = new Window(30, 31, 130, "client");
+        var relay = new StartupRelay(21, 120, "relay");
+        var next = new Window(40, 41, 170, game.Image);
+        Observation Inspect()
+        {
+            Assert.True(++poll < 18, "the launcher never recovered");
+            Observation Busy() => new(Step.Wait, LauncherOwner: Host) { SilverWait = SilverStage.Update };
+            Observation Gap() => new(Step.Launch, () => root++);
+            Observation Read()
+            {
+                if (poll == 1) return Busy(); // Checking, not an Update request.
+                if (poll == 2 || poll == 5) return Gap();
+                if (update == 0) return new(Step.Update, () => update++, LauncherOwner: Host);
+                if (progress++ == 0) { minimized = true; return Busy(); }
+                if (minimized) return new(Step.Restore, () => { restore++; minimized = false; }, LauncherOwner: Host);
+                if (start == 0) return new(Step.Start, () => start++, LauncherOwner: Host) { Kuro = Anchor };
+                return new(Step.Ready, Client: game);
+            }
+            return trace.Observe(Read(), started);
+        }
+        var accepted = await WaitForClientAsync(Inspect, _ => Task.CompletedTask, _ => { }, default,
+            started: () => started = true);
+        Assert.Equal((1, 1, 1, 0), (update, restore, start, root));
+        Assert.Equal(game, accepted);
+        Assert.Null(trace.Anchor); // The first real update precludes a second modal update.
+        int checks = 0;
+        var verified = await VerifyStartupAsync(accepted, relay, new(0, "OK_MANAGER_RESTART 160 40 170 41", ""),
+            200, () => next, (window, old) =>
+            {
+                Assert.Equal(next, window);
+                Assert.Equal(game.Pid, old);
+                checks++;
+                return relay;
+            }, _ => Task.CompletedTask, default);
+        Assert.Equal(next, verified);
+        Assert.Equal(2, checks);
+        Assert.Equal((1, 1, 1, 0), (update, restore, start, root));
+    }
+
+    [Fact]
+    public void AGenericBusyLabelDoesNotConsumeEitherFirstActionOrTheModalAnchor()
+    {
+        var trace = new KuroUpdate();
+        trace.Observe(new(Step.Wait, LauncherOwner: Host) { SilverWait = SilverStage.Update }, false);
+        Assert.Null(trace.Observe(new(Step.Launch, () => { }), false).Invoke);
+        Assert.Null(trace.Observe(new(Step.Select, () => { }), false).Invoke);
+        var start = trace.Observe(new(Step.Start, () => { }, LauncherOwner: Host) { Kuro = Anchor }, false);
+        Assert.NotNull(start.Invoke);
+        Assert.Equal(Anchor, trace.Anchor);
+    }
+
+    [Fact]
+    public void OnlyTheOriginalVerifiedMinimizedWindowCanRestoreAfterUpdate()
+    {
+        var trace = new KuroUpdate { CanRestore = _ => true };
+        trace.Observe(new(Step.Update, () => { }, LauncherOwner: Host), false).Invoke!();
+        foreach (var other in new Window?[]
+            { null, Host with { Pid = 501 }, Host with { Created = 502 }, Host with { Handle = 503 }, Host with { Image = "other" } })
+            Assert.Null(trace.Observe(new(Step.Restore, () => { }, LauncherOwner: other), false).Invoke);
+        Assert.NotNull(trace.Observe(new(Step.Restore, () => { }, LauncherOwner: Host), false).Invoke);
+        var hidden = new KuroUpdate { CanRestore = _ => false };
+        Assert.Null(hidden.Observe(new(Step.Restore, () => { }, LauncherOwner: Host), false).Invoke);
+    }
+
+    [Theory]
+    [InlineData("session")]
+    [InlineData("access")]
+    [InlineData("unreadable")]
+    [InlineData("same-name")]
+    [InlineData("relay-only")]
+    public async Task UncertainProcessDefersThisPollWithoutSpendingTheFirstUpdate(string reason)
+    {
+        const string expected = @"C:\game\Client-Win64-Shipping.exe";
+        IEnumerable<string?> Uncertain() => reason switch
+        {
+            "session" => throw new InvalidOperationException(),
+            "access" => throw new System.ComponentModel.Win32Exception(),
+            "unreadable" => [null],
+            "same-name" => [@"C:\elsewhere\Client-Win64-Shipping.exe"],
+            _ => [@"C:\game\Wuthering Waves.exe"]
+        };
+        int poll = 0, update = 0, start = 0;
+        var trace = new KuroUpdate { Probe = () => ClassifyKuroClient(expected, poll < 4 ? Uncertain : () => []) };
+        var client = new Window(40, 41, 50, expected);
+        bool started = false;
+        Observation Inspect()
+        {
+            Assert.True(++poll < 11);
+            var result = trace.Observe(update == 0 ? new(Step.Update, () => update++, LauncherOwner: Host) :
+                start == 0 ? new(Step.Start, () => start++, LauncherOwner: Host) : new(Step.Ready, Client: client), started);
+            if (poll < 4)
+            {
+                Assert.Equal(Step.Wait, result.Step);
+                Assert.Null(result.Invoke);
+                Assert.False(result.ClientRunning);
+                Assert.Equal("[WW stage=no-call client=unknown]", trace.Snapshot);
+            }
+            return result;
+        }
+        var game = await WaitForClientAsync(Inspect, _ => Task.CompletedTask, _ => { }, default, () => started = true);
+        Assert.Equal(client, game);
+        Assert.Equal((1, 1), (update, start));
+    }
+
+    [Fact]
+    public void AConfirmedBoundProcessCannotAuthorizeAnotherRequestEvenAfterItDisappears()
+    {
+        const string path = @"C:\game\Client-Win64-Shipping.exe";
+        var first = true;
+        var trace = new KuroUpdate { Probe = () => ClassifyKuroClient(path,
+            () => first ? [null, path.ToLowerInvariant()] : []) };
+        Assert.True(trace.Observe(new(Step.Start, () => { }, LauncherOwner: Host), false).ClientRunning);
+        Assert.Contains("client=process", trace.Snapshot);
+        first = false;
+        foreach (var step in new[] { Step.Launch, Step.Restore, Step.Select, Step.Update, Step.Start })
+            Assert.Null(trace.Observe(new(step, () => { }, LauncherOwner: Host), false).Invoke);
+        Assert.Contains("client=process", trace.Snapshot);
+    }
+
+    private sealed class KuroClock : TimeProvider
+    {
+        internal DateTimeOffset Now = new(new DateTime(2027, 1, 2, 3, 59, 59, DateTimeKind.Local));
+        public override DateTimeOffset GetUtcNow() => Now.ToUniversalTime();
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task CancelAndDayResetDuringAProcessReadBlockTheAction(bool stop, bool restore)
+    {
+        using var cancel = new CancellationTokenSource();
+        var clock = new KuroClock();
+        var day = new ScriptManager.Core.Models.ProjectGameDay(new(2027, 1, 1), 4, clock);
+        int sent = 0;
+        var trace = new KuroUpdate
+        {
+            CanRestore = h => h == Host,
+            Probe = () =>
+            {
+                if (stop) cancel.Cancel();
+                else clock.Now = clock.Now.AddSeconds(2);
+                return KuroPresence.Absent;
+            }
+        };
+        trace.Observe(new(Step.Wait, LauncherOwner: Host) { SilverWait = SilverStage.Update }, false);
+        Task Run() => WaitForClientAsync(() => trace.Observe(new(restore ? Step.Restore : Step.Update,
+            () => sent++, LauncherOwner: Host), false), _ => throw new Exception(), _ => { }, cancel.Token,
+            requestedDay: day);
+        if (stop) await Assert.ThrowsAnyAsync<OperationCanceledException>(Run);
+        else await Assert.ThrowsAsync<InvalidOperationException>(Run);
+        Assert.Equal(0, sent);
+    }
 }

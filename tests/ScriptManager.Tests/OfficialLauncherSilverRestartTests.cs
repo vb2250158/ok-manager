@@ -232,6 +232,9 @@ public sealed class OfficialLauncherSilverRestartTests
             binding = withoutBom;
             Assert.Null(SilverRestart.Binding(paths, Scope with { AccountKey = Guid.NewGuid().ToString("N") }, Profile));
             Assert.Null(SilverRestart.Binding(paths, Scope with { ResetHour = 5 }, Profile));
+            Assert.Equal(binding, SilverRestart.Binding(paths, Scope with { ResetHour = 0 }, Profile, 0));
+            Assert.Null(SilverRestart.Binding(paths, Scope with { ResetHour = 5 }, Profile, 0));
+            Assert.Null(SilverRestart.Binding(paths, Scope with { AccountKey = "wrong", ResetHour = 0 }, Profile, 0));
             Assert.Null(SilverRestart.Binding(paths, Scope, Profile with { RestartAfterSilverUpdate = false }));
             File.AppendAllText(entry, "\npass");
             Assert.NotEqual(binding, SilverRestart.Binding(paths, Scope, Profile));

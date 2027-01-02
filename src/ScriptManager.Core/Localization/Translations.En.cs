@@ -70,7 +70,9 @@ internal static partial class Translations
         ["Scripts_AddCustomItem"] = "Custom script…",
         ["Scripts_GroupQueued"] = "In queue · {0}",
         ["Scripts_GroupNotQueued"] = "Not in queue · {0}",
-        ["Scripts_GroupDragHint"] = "Drag cards to reorder within a group; use a card's switch to move it between groups",
+        ["Scripts_GroupDragHint"] = "Drag cards to reorder or drop them between the queue and not-in-queue sections",
+        ["Scripts_DropToQueueHint"] = "Drop a project card here to add it to the queue",
+        ["Scripts_DropToUnqueuedHint"] = "Drop a project card here to remove it from the queue",
         ["Scripts_QueueToggleName"] = "In queue",
         ["Scripts_CheckAllUpdates"] = "Check All Updates",
         ["Scripts_UpdateAllFmt"] = "Update All ({0})",
@@ -293,6 +295,10 @@ internal static partial class Translations
         ["Queue_StartBlockedTip"] = "A project is running on its own. Start Queue is available again when it finishes",
         ["Queue_StopTip"] = "Stop the running project and cancel the rest of the queue",
         ["Scripts_QueueTimeoutTooltip"] = "Stop the task if it exceeds this time limit",
+        ["Scripts_ResetInherit"] = "Reset: global",
+        ["Scripts_ResetProfile"] = "Profile: {0}",
+        ["Scripts_ResetHour"] = "Reset: {0}",
+        ["Scripts_ResetTooltip"] = "Local reset time for daily progress, claim checks and once-a-day successes. An explicit time overrides the claim profile and global setting.",
         ["Scripts_QueueTimeoutNoLimit"] = "No timeout",
         ["Scripts_QueueTimeoutMinutes"] = "Timeout: {0} min",
         ["Scripts_QueueTimeoutHours"] = "Timeout: {0} hr",
@@ -584,7 +590,7 @@ internal static partial class Translations
         ["Settings_ScreenshotInterval"] = "Screenshot Interval",
         ["Settings_StuckThreshold"] = "Stuck Threshold",
         ["Settings_DailyResetTitle"] = "Daily Reset Hour",
-        ["Settings_DailyResetDesc"] = "Defines when a new logical day begins in local time for grouping reports and daily project status (default 05:00).",
+        ["Settings_DailyResetDesc"] = "Groups reports by local time and sets the default daily reset for projects. Override it under More on a project card.",
         ["Settings_GameGpuTitle"] = "Game GPU",
         ["Settings_GameGpuDesc"] = "Sets the Windows graphics preference of every supported game at once (Settings → System → Display → Graphics). It applies on the main desktop and in the Child Session, whichever launcher starts the game, from the game's next start. “Let Windows decide” renders each desktop's game on the GPU that drives that desktop's screen, so no frames are copied between GPUs. Checked when the app starts and when you change this option; a game is found once Windows has a preference for it or is running at that moment.",
         ["Settings_GameGpuUnchanged"] = "Don't change",

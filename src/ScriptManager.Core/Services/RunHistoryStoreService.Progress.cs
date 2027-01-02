@@ -73,7 +73,7 @@ public sealed partial class RunHistoryStoreService
         internal TargetProgress(RunHistoryStoreService store) => _store = store;
 
         public ScriptManifest Observe(ScriptManifest manifest, DailyAttemptScope scope,
-            Action<DateTimeOffset>? started = null)
+            Action<DateTimeOffset>? started = null, int? projectResetHour = null)
         {
             lock (_store._indexGate)
             {
@@ -89,7 +89,7 @@ public sealed partial class RunHistoryStoreService
             return manifest.WithStartReceipt(at =>
             {
                 if (Move(TargetStage.Preparing, TargetStage.Started, at)) started?.Invoke(at);
-            }, scope);
+            }, scope, projectResetHour);
         }
 
         public void Verifying() => Move(TargetStage.Started, TargetStage.Verifying, DateTimeOffset.Now);

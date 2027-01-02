@@ -26,7 +26,7 @@ public partial class ScriptsView : UserControl
     /// <summary>How long other cards take to slide aside, and the dropped card to settle.</summary>
     private static readonly TimeSpan SlideDuration = TimeSpan.FromMilliseconds(180);
 
-    /// <summary>Opacity of the cards in the other group (queued / not queued) while a card is dragged.</summary>
+    /// <summary>Opacity of the cards in the other group when cross-group dragging is disabled.</summary>
     private const double OtherGroupOpacity = 0.45;
 
     private ScriptItemViewModel? _pressedItem;
@@ -34,22 +34,17 @@ public partial class ScriptsView : UserControl
     private bool _dragging;
     private bool _settling;
     private DragSession? _session;
+    private TopLevel? _dragKeyTopLevel;
+    private IPointer? _capturedPointer;
 
     /// <summary>
     /// Card layout captured when a drag starts. The list itself is not changed while dragging: the dragged
-    /// card follows the pointer and the others slide aside with transforms; the order changes on drop.
+    /// card follows the pointer and the others slide aside with transforms; membership and order change on drop.
     /// </summary>
     private sealed class DragSession
     {
-        public required int From { get; init; }
-        /// <summary>First and last index the card can move to: its own group, queued or not queued.</summary>
-        public required int First { get; init; }
-        public required int Last { get; init; }
+        public required ProjectCardDragPlanner Planner { get; init; }
         public required Control[] Containers { get; init; }
-        public required double[] Tops { get; init; }
-        public required double[] Heights { get; init; }
-        public int Target { get; set; }
-        public double Offset { get; set; }
     }
 
     public ScriptsView()
@@ -82,7 +77,7 @@ public partial class ScriptsView : UserControl
         ProjectList.AddHandler(PointerPressedEvent, OnCardPressed, RoutingStrategies.Bubble);
         ProjectList.AddHandler(PointerMovedEvent, OnCardMoved, RoutingStrategies.Bubble);
         ProjectList.AddHandler(PointerReleasedEvent, OnCardReleased, RoutingStrategies.Bubble);
-        ProjectList.AddHandler(PointerCaptureLostEvent, (_, _) => Drop(), RoutingStrategies.Bubble);
+        ProjectList.AddHandler(PointerCaptureLostEvent, (_, _) => CancelDrag(), RoutingStrategies.Bubble);
     }
 
     private ScriptsViewModel? Vm => DataContext as ScriptsViewModel;
@@ -114,10 +109,17 @@ public partial class ScriptsView : UserControl
         }, DispatcherPriority.Loaded);
     }
 
-    // ---- drag to reorder ----
+    // ---- drag to reorder or move between queue and unqueued ----
 
     private void OnCardPressed(object? sender, PointerPressedEventArgs e)
     {
+        if (_dragging && e.GetCurrentPoint(ProjectList).Properties.IsRightButtonPressed)
+        {
+            CancelDrag();
+            e.Handled = true;
+            return;
+        }
+
         if (_settling || !e.GetCurrentPoint(ProjectList).Properties.IsLeftButtonPressed) return;
         if (e.Source is not Visual source || IsInsideInteractiveControl(source)) return;
 
@@ -138,7 +140,15 @@ public partial class ScriptsView : UserControl
         var vm = Vm;
         if (item is null || vm is null) return;
 
-        var position = e.GetPosition(ProjectList);
+        var point = e.GetCurrentPoint(ProjectList);
+        if (_dragging && point.Properties.IsRightButtonPressed)
+        {
+            CancelDrag();
+            e.Handled = true;
+            return;
+        }
+
+        var position = point.Position;
         if (!_dragging)
         {
             var delta = position - _pressPoint;
@@ -153,10 +163,12 @@ public partial class ScriptsView : UserControl
             _dragging = true;
             item.IsDragging = true;
             Cursor = new Cursor(StandardCursorType.SizeAll);
+            _capturedPointer = e.Pointer;
             e.Pointer.Capture(ProjectList);
+            AttachEscapeHandler();
         }
 
-        UpdateDrag(position.Y);
+        UpdateDrag(position);
         AutoScroll(e);
         e.Handled = true;
     }
@@ -165,10 +177,12 @@ public partial class ScriptsView : UserControl
     {
         var from = vm.Scripts.IndexOf(item);
         var count = vm.Scripts.Count;
-        if (from < 0) return null;
-        // Queued cards always stay in front, so a card only moves within its own group.
+        if (from < 0 || !vm.CanStartDrag(item)) return null;
+
+        var queuedCount = vm.Scripts.Count(s => s.IsInQueue);
+        var wasInQueue = item.IsInQueue;
+        var canCrossGroup = vm.CanDragAcrossQueue(item);
         var (first, last) = vm.GetDragRange(item);
-        if (last <= first) return null;
 
         var containers = new Control[count];
         var tops = new double[count];
@@ -187,56 +201,76 @@ public partial class ScriptsView : UserControl
             // Other cards slide with an eased transition; the dragged card follows the pointer directly.
             SetOffset(container, 0);
             if (i != from) container.Transitions = SlideTransitions();
-            // Dim the other group: those cards cannot be passed.
-            if (i < first || i > last) container.Opacity = OtherGroupOpacity;
+            // Only dim the other group when cross-group dragging is disallowed (e.g. running/busy card).
+            if (!canCrossGroup && (i < first || i > last)) container.Opacity = OtherGroupOpacity;
+        }
+
+        double? emptyQueueTop = null;
+        double? emptyQueueBottom = null;
+        if (canCrossGroup && queuedCount == 0 && EmptyQueueDropZone.IsVisible)
+        {
+            var zoneHeight = Math.Max(56, EmptyQueueDropZone.Bounds.Height);
+            if (EmptyQueueDropZone.TranslatePoint(new Point(0, 0), ProjectList) is { } zoneTopLeft)
+            {
+                emptyQueueTop = zoneTopLeft.Y;
+                emptyQueueBottom = zoneTopLeft.Y + zoneHeight;
+            }
+            else
+            {
+                emptyQueueTop = -(zoneHeight + 8);
+                emptyQueueBottom = -8;
+            }
+        }
+
+        double? emptyUnqueuedTop = null;
+        double? emptyUnqueuedBottom = null;
+        if (canCrossGroup && queuedCount == count)
+        {
+            EmptyUnqueuedDropZone.IsVisible = true;
+            var zoneHeight = Math.Max(56, EmptyUnqueuedDropZone.Bounds.Height);
+            emptyUnqueuedTop = tops[count - 1] + heights[count - 1] + 4;
+            emptyUnqueuedBottom = emptyUnqueuedTop.Value + zoneHeight;
         }
 
         containers[from].ZIndex = 1;
+        var planner = new ProjectCardDragPlanner(
+            from: from,
+            queuedCount: queuedCount,
+            wasInQueue: wasInQueue,
+            canCrossGroup: canCrossGroup,
+            pressY: _pressPoint.Y,
+            listWidth: ProjectList.Bounds.Width,
+            tops: tops,
+            heights: heights,
+            emptyQueueZoneTop: emptyQueueTop,
+            emptyQueueZoneBottom: emptyQueueBottom,
+            emptyUnqueuedZoneTop: emptyUnqueuedTop,
+            emptyUnqueuedZoneBottom: emptyUnqueuedBottom);
+
         return new DragSession
         {
-            From = from, Target = from, First = first, Last = last,
-            Containers = containers, Tops = tops, Heights = heights
+            Planner = planner,
+            Containers = containers
         };
     }
 
     /// <summary>Moves the dragged card with the pointer and slides the cards it has passed out of the way.</summary>
-    private void UpdateDrag(double pointerY)
+    private void UpdateDrag(Point pointer)
     {
         if (_session is not { } s) return;
 
-        var from = s.From;
-        var first = s.First;
-        var last = s.Last;
-        // Keep the card within its group.
-        var offset = Math.Clamp(pointerY - _pressPoint.Y,
-            s.Tops[first] - s.Tops[from],
-            s.Tops[last] + s.Heights[last] - s.Tops[from] - s.Heights[from]);
-        s.Offset = offset;
-        SetOffset(s.Containers[from], offset);
-
-        // Moving up, a card is passed once the dragged card's top edge crosses its middle; moving down, once
-        // the bottom edge does. (Comparing middles fails when cards differ in height: a taller card at the
-        // top of the list can never get its middle above a shorter card's.)
-        var top = s.Tops[from] + offset;
-        var bottom = top + s.Heights[from];
-        var target = from;
-        for (var i = first; i <= last; i++)
-        {
-            if (i == from) continue;
-            var otherMiddle = s.Tops[i] + s.Heights[i] / 2;
-            if (i < from && top < otherMiddle && target == from) target = i;
-            if (i > from && bottom > otherMiddle) target = i;
-        }
-        s.Target = target;
+        var planner = s.Planner;
+        planner.Update(pointer.X, pointer.Y);
+        SetOffset(s.Containers[planner.From], planner.DragOffset);
 
         for (var i = 0; i < s.Containers.Length; i++)
         {
-            if (i == from) continue;
-            var shift = target < from && i >= target && i < from ? s.Heights[from]
-                : target > from && i > from && i <= target ? -s.Heights[from]
-                : 0;
-            SetOffset(s.Containers[i], shift);
+            if (i == planner.From) continue;
+            SetOffset(s.Containers[i], planner.GetOtherCardOffset(i));
         }
+
+        EmptyQueueDropZone.Classes.Set("active", planner.IsOverEmptyQueueZone);
+        EmptyUnqueuedDropZone.Classes.Set("active", planner.IsOverEmptyUnqueuedZone);
     }
 
     /// <summary>
@@ -268,8 +302,14 @@ public partial class ScriptsView : UserControl
 
     private void OnCardReleased(object? sender, PointerReleasedEventArgs e)
     {
+        if (e.InitialPressMouseButton != MouseButton.Left)
+        {
+            if (_dragging) CancelDrag();
+            return;
+        }
+
         var wasDragging = _dragging;
-        Drop();
+        FinishDrag(commit: true);
         if (wasDragging)
         {
             e.Pointer.Capture(null);
@@ -277,11 +317,48 @@ public partial class ScriptsView : UserControl
         }
     }
 
+    private void OnDragKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && _dragging)
+        {
+            CancelDrag();
+            e.Handled = true;
+        }
+    }
+
+    private void AttachEscapeHandler()
+    {
+        DetachEscapeHandler();
+        _dragKeyTopLevel = TopLevel.GetTopLevel(this);
+        _dragKeyTopLevel?.AddHandler(KeyDownEvent, OnDragKeyDown, RoutingStrategies.Tunnel);
+    }
+
+    private void DetachEscapeHandler()
+    {
+        if (_dragKeyTopLevel is null) return;
+        _dragKeyTopLevel.RemoveHandler(KeyDownEvent, OnDragKeyDown);
+        _dragKeyTopLevel = null;
+    }
+
+    private void ResetDropZoneVisuals()
+    {
+        EmptyQueueDropZone.Classes.Set("active", false);
+        EmptyUnqueuedDropZone.Classes.Set("active", false);
+        EmptyUnqueuedDropZone.IsVisible = false;
+    }
+
+    private void CancelDrag()
+    {
+        var pointer = _capturedPointer;
+        FinishDrag(commit: false);
+        pointer?.Capture(null);
+    }
+
     /// <summary>
-    /// Ends a drag: the card glides into its slot, then the list is reordered and the transforms are cleared
-    /// in the same frame, so nothing jumps.
+    /// Ends a drag: the card glides into its slot (or back to its start on cancel/invalid drop),
+    /// then membership/order is committed and transforms are cleared in the same frame so nothing jumps.
     /// </summary>
-    private void Drop()
+    private void FinishDrag(bool commit)
     {
         var item = _pressedItem;
         var session = _session;
@@ -289,18 +366,29 @@ public partial class ScriptsView : UserControl
         _pressedItem = null;
         _session = null;
         _dragging = false;
+        _capturedPointer = null;
+        DetachEscapeHandler();
         if (!wasDragging || item is null || session is null) return;
 
         Cursor = null;
         _settling = true;
 
-        var from = session.From;
-        var target = session.Target;
-        var slotOffset = target > from
-            ? Enumerable.Range(from + 1, target - from).Sum(i => session.Heights[i])
-            : -Enumerable.Range(target, from - target).Sum(i => session.Heights[i]);
+        var planner = session.Planner;
+        if (!commit)
+        {
+            planner.Cancel();
+            for (var i = 0; i < session.Containers.Length; i++)
+            {
+                if (i != planner.From) SetOffset(session.Containers[i], 0);
+            }
+        }
 
-        var dragged = session.Containers[from];
+        var shouldApply = commit && planner.HasEffectiveChange;
+        var targetIndex = planner.TargetIndex;
+        var targetInQueue = planner.TargetInQueue;
+        var slotOffset = shouldApply ? planner.GetSettleOffset() : 0;
+
+        var dragged = session.Containers[planner.From];
         dragged.Transitions = SlideTransitions();
         SetOffset(dragged, slotOffset);
 
@@ -313,13 +401,13 @@ public partial class ScriptsView : UserControl
                 container.ZIndex = 0;
                 container.ClearValue(OpacityProperty);
             }
+            ResetDropZoneVisuals();
             item.IsDragging = false;
             _settling = false;
 
-            if (Vm is { } vm && target != from)
+            if (shouldApply && Vm is { } vm)
             {
-                vm.MoveProject(from, target);
-                _ = vm.SaveProjectOrderAsync();
+                _ = vm.CompleteProjectDragAsync(item, targetIndex, targetInQueue);
             }
         }, SlideDuration + TimeSpan.FromMilliseconds(20));
     }

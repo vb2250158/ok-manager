@@ -191,8 +191,8 @@ public class GroupScheduleTests
                 Result("B", RunHistoryItemStatus.Succeeded), Result("B", RunHistoryItemStatus.Failed)] },
             new() { IsQueueRun = false, Items = [Result("C", RunHistoryItemStatus.Succeeded)] }
         };
-        Assert.Equal("A", Assert.Single(GroupSchedulePlanner.SuccessfulProjects(entries, DateOnly.FromDateTime(Day), 5)));
-        Assert.Empty(GroupSchedulePlanner.SuccessfulProjects(entries, DateOnly.FromDateTime(Day.AddDays(1)), 5));
+        Assert.Equal("A", Assert.Single(GroupSchedulePlanner.SuccessfulProjects(entries, DateOnly.FromDateTime(Day), new AppState())));
+        Assert.Empty(GroupSchedulePlanner.SuccessfulProjects(entries, DateOnly.FromDateTime(Day.AddDays(1)), new AppState()));
     }
 
     [Fact]

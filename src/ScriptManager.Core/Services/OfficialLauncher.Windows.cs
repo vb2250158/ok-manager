@@ -24,6 +24,7 @@ public static partial class OfficialLauncher
         internal bool RequestsHoyoPage { get; init; }
         internal bool NoHoyoControls { get; init; }
         internal HoyoControl? Control { get; init; }
+        internal HoyoPageCheck? HoyoPage { get; init; }
         internal System.Windows.Rect? ApBounds { get; init; }
         internal bool ApIdleGroup { get; init; }
         internal Func<bool>? ReopenAp { get; init; }
@@ -63,7 +64,12 @@ public static partial class OfficialLauncher
         var binding = probe == null ? null : ResourceBinding.Capture(probe.Name);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         // A busy thread pool can deliver CancelAfter late. Check the same deadline before physical input.
-        var kuro = CanRecoverKuroUpdate(id, profile) ? new KuroUpdate() : null;
+        var kuro = CanRecoverKuroUpdate(id, profile) ? new KuroUpdate
+        {
+            Probe = () => ProbeKuroClient(profile),
+            CanRestore = host => host.Image.Equals(Path.GetFullPath(profile.UiLauncherPath!), StringComparison.OrdinalIgnoreCase)
+                && IsOriginalOwner(host) && IsWindowVisible(host.Handle) && IsIconic(host.Handle)
+        } : null;
         if (id is "zzz-od" or "m7a") hoyo ??= new HoyoProgress();
         var ap = id.Equals("ok-ap", StringComparison.OrdinalIgnoreCase) ? new ApProgress() : null;
         long? deadline = kuro != null || profile.WeGameVisual != null || profile.EndfieldPage != null ||
@@ -264,6 +270,7 @@ public static partial class OfficialLauncher
         Window? previous = null;
         HoyoPair? previousPair = null;
         HoyoControl? previousControl = null;
+        string? previousPage = null;
         var pageRequested = false;
         hoyo?.Begin();
         while (true)
@@ -310,7 +317,9 @@ public static partial class OfficialLauncher
                 return window;
             previous = current.Client;
             var stable = (current.Pair == null || previousPair == current.Pair) &&
-                (current.Control == null || previousControl == current.Control);
+                (current.Control == null || previousControl == current.Control) &&
+                (current.HoyoPage == null || previousPage == current.HoyoPage.Source);
+            previousPage = current.HoyoPage?.Source;
             previousControl = current.Control;
             previousPair = current.Pair;
             if (!stable) status(current.Control == null ? "复核米哈游启动器当前页和重叠按钮" : current.Reason);
@@ -351,17 +360,55 @@ public static partial class OfficialLauncher
                 token.ThrowIfCancellationRequested();
                 if (open()) sent.Add(Step.Launch);
             }
-            else if (current.Invoke != null && !sent.Contains(Step.Start) && sent.Add(current.Step))
+            else if (current.Invoke != null && !sent.Contains(Step.Start) && !sent.Contains(current.Step))
             {
                 // The client might appear while the UI provider is reading the
                 // launcher. Stop sending input even before it owns a window.
-                if (hoyo?.BoundClientRunning?.Invoke() == true)
+                bool ClientAppeared()
                 {
+                    if (hoyo?.BoundClientRunning?.Invoke() != true) return false;
                     hoyo.Observe(new(Step.Wait) { ClientRunning = true });
                     status(Localization.Loc.Get("HY_ProcessOnly"));
+                    return true;
+                }
+                if (ClientAppeared())
+                {
                     await delay(token).ConfigureAwait(false);
                     continue;
                 }
+                if (current.HoyoPage is { } page)
+                {
+                    void CheckTime()
+                    {
+                        CheckLaunchDeadline(token, hoyo?.Deadline, Environment.TickCount64);
+                        requestedDay?.Check();
+                    }
+                    Observation? Verify(Func<Observation?> read)
+                    {
+                        var next = read();
+                        CheckTime();
+                        if (ClientAppeared()) return null;
+                        CheckTime();
+                        return SameHoyoAction(current, next) ? next : null;
+                    }
+
+                    // One full refresh after the process lookup, then only the
+                    // observed controls. Never recurse or invoke an old callback.
+                    CheckTime();
+                    var fresh = Verify(page.Read);
+                    if (fresh?.HoyoPage?.ReadKnown is { } readKnown) fresh = Verify(readKnown);
+                    if (fresh == null || page.SameWindow?.Invoke() == false)
+                    {
+                        previousControl = null;
+                        previousPair = null;
+                        previousPage = null;
+                        if (hoyo?.Seen != true) status(Localization.Loc.Get("HY_Page"));
+                        await delay(token).ConfigureAwait(false);
+                        continue;
+                    }
+                    current = fresh;
+                }
+                sent.Add(current.Step);
                 pageRequested |= current.RequestsHoyoPage;
                 if (current.Step == Step.Start && current.LauncherOwner is { } host) starting?.Invoke(host);
                 token.ThrowIfCancellationRequested();
@@ -369,7 +416,7 @@ public static partial class OfficialLauncher
                 requestedDay?.Check();
                 hoyo?.Mark(current.Step, HoyoAction.Attempted);
                 token.ThrowIfCancellationRequested();
-                current.Invoke();
+                current.Invoke!();
                 hoyo?.Mark(current.Step, HoyoAction.Submitted);
                 if (current.Step == Step.Update && current.Nte != null)
                     (nte ??= new NteProgress()).UpdateSent = true;
@@ -561,7 +608,10 @@ public static partial class OfficialLauncher
                 "msedgewebview2.exe"), StringComparison.OrdinalIgnoreCase);
     }
 
-    private static Observation InspectControls(OfficialLauncherProfile profile, Window window, bool releaseOnly = false)
+    private static readonly string[] LauncherDialogButtons = ["确认支付", "购买", "同意", "确定"];
+
+    private static Observation InspectControls(OfficialLauncherProfile profile, Window window, bool releaseOnly = false,
+        List<AutomationElement>? remember = null, List<AutomationElement>? only = null)
     {
         KuroPage? kuro = null;
         if (profile.UiLauncherPath is { } ui && Path.GetFileName(ui).Equals("launcher_main.exe", StringComparison.OrdinalIgnoreCase))
@@ -583,6 +633,7 @@ public static partial class OfficialLauncher
         var apIdle = profile.RecoverStaleApLauncher;
         var apGroup = false;
         var activePage = profile.SelectedGame == null;
+        var sources = profile.SelectedGame is "绝区零" or "崩坏：星穹铁道" ? new List<string>() : null;
         AutomationElement? hoyoAction = null;
         var otherPage = false;
         var tabs = new List<Action>();
@@ -598,7 +649,11 @@ public static partial class OfficialLauncher
         var nte = RequiresNtePair(profile) ? new List<AutomationElement>() : null;
         List<System.Windows.Rect>? nteExtras = null;
         var nteConflict = false;
-        var controls = releaseOnly ? SilverReleaseFrame(root) : root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+        if (only != null && HoyoHasDialog(root))
+            return new(Step.Wait, Reason: "等待官方启动器对话框关闭");
+        var finalTabs = only == null ? null : new List<SelectionItemPattern>();
+        System.Collections.ICollection controls = only is not null ? only :
+            releaseOnly ? SilverReleaseFrame(root) : root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
         // The visual fallback can only replace an empty accessibility shell. A real page,
         // actionable control or uncertain provider must remain on the ordinary UIA route.
         var blankHoyo = hoyo != null && controls.Count is > 0 and <= 7;
@@ -637,24 +692,39 @@ public static partial class OfficialLauncher
                 return new(Step.Wait, Reason: "等待白银之城启动器对话框关闭") { SilverWait = SilverStage.Dialog };
             if (name is "服务器维护中" or "游戏维护中" or "停服维护中" or "维护中" or "正在维护")
                 throw new InvalidOperationException("游戏维护中，已跳过该项。");
-            if (control.ControlType == ControlType.Button && name is "确认支付" or "购买" or "同意" or "确定")
+            if (control.ControlType == ControlType.Button && LauncherDialogButtons.Contains(name))
                 return new(Step.Wait, Reason: "等待官方启动器对话框关闭");
             if (System.Text.RegularExpressions.Regex.IsMatch(name,
                     @"^(?:正在)?(?:更新|下载|校验|解压|安装|检查)(?:中|进度|[ .…0-9%])"))
-                return new(Step.Wait, Reason: "等待官方更新完成") { SilverWait = SilverStage.Update };
+                return new(Step.Wait, Reason: "等待官方更新完成", LauncherOwner: kuro == null ? null : window)
+                    { SilverWait = SilverStage.Update };
             if (profile.SelectedGame is { } selected)
             {
                 if (control.ControlType == ControlType.Document)
                 {
                     var value = element.TryGetCurrentPattern(ValuePattern.Pattern, out var patternValue)
                         ? ((ValuePattern)patternValue).Current.Value : null;
-                    activePage |= name == selected || IsGamePage(selected, name) || IsGamePage(selected, value);
+                    remember?.Add(element);
+                    var usable = sources == null || control.IsEnabled;
+                    var named = usable && (name == selected || IsGamePage(selected, name));
+                    var routed = usable && IsGamePage(selected, value);
+                    if (named) sources?.Add(HoyoSource(element, "Name"));
+                    if (routed) sources?.Add(HoyoSource(element, "Route"));
+                    activePage |= named || routed;
                     otherPage |= ForeignHoyoDocument(selected, name) || ForeignHoyoDocument(selected, value);
                 }
                 if (name.Replace(':', '：') == selected && element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var tab))
                 {
                     var item = (SelectionItemPattern)tab;
-                    if (item.Current.IsSelected) activePage = true;
+                    if (item.Current.IsSelected && (sources == null || control.IsEnabled))
+                    {
+                        activePage = true;
+                        remember?.Add(element);
+                        finalTabs?.Add(item);
+                        if (only != null && !HoyoAncestors(element, root, selected, []))
+                            return new(Step.Wait, Reason: Localization.Loc.Get("HY_Page"));
+                        sources?.Add(HoyoSource(element, "Tab"));
+                    }
                     else if (control.IsEnabled) tabs.Add(item.Select);
                 }
             }
@@ -714,7 +784,11 @@ public static partial class OfficialLauncher
                 apGroup = target != element;
             }
             if (name == profile.StartButton) hoyo?.Add(target);
-            if (profile.SelectedGame != null) hoyoAction = target;
+            if (profile.SelectedGame != null)
+            {
+                hoyoAction = target;
+                remember?.Add(target);
+            }
             (name == profile.UpdateButton ? updates : starts).Add(((InvokePattern)pattern).Invoke);
         }
         if (kuro != null && !login && !kuro.Ready(GameGpuPreferenceService.QueryImagePath))
@@ -737,8 +811,15 @@ public static partial class OfficialLauncher
             return shell;
         if (activePage && !otherPage && !login && updates.Count == 0 && hoyo?.Count is 2 or 4 &&
             MatchHoyoButtons(profile, window, hoyo.Select(ReadHoyoButton).ToArray()) is { } pair)
-            return new(Step.Start, starts[0], Reason: "等待米哈游游戏窗口出现", LauncherOwner: window, Pair: pair);
+        {
+            if (sources == null || !HoyoAncestors(hoyo[0], root, profile.SelectedGame!, sources) ||
+                (hoyo.Count == 4 && !HoyoAncestors(hoyo[2], root, profile.SelectedGame!, sources)))
+                return new(Step.Wait, Reason: Localization.Loc.Get("HY_Page"));
+            return OnHoyoPage(profile, window, sources,
+                new(Step.Start, starts[0], Reason: "等待米哈游游戏窗口出现", LauncherOwner: window, Pair: pair), remember, finalTabs);
+        }
         var choice = ChooseAction(activePage && !otherPage, login, tabs, updates, starts);
+        if (kuro != null && choice.Step == Step.Update) return choice with { LauncherOwner = window };
         if (profile.HandoffForeground && profile.UiLauncherPath == null && profile.StartButton == "启动游戏" &&
             Path.GetFileName(profile.ClientPath).Equals("AzurPromilia.exe", StringComparison.OrdinalIgnoreCase) &&
             choice.Step == Step.Wait && starts.Count == 0 && updates.Count == 0 && controls.Count is > 0 and <= 16 &&
@@ -763,6 +844,12 @@ public static partial class OfficialLauncher
                 button.Name.Trim() != (choice.Step == Step.Start ? profile.StartButton : profile.UpdateButton))
                 return new(Step.Wait, Reason: "等待唯一可操作的官方更新或开始按钮");
             choice = choice with { Control = new(window, choice.Step, string.Join('.', id), bounds) };
+            if (sources != null)
+            {
+                if (!HoyoAncestors(hoyoAction, root, profile.SelectedGame!, sources))
+                    return new(Step.Wait, Reason: Localization.Loc.Get("HY_Page"));
+                choice = OnHoyoPage(profile, window, sources, choice, remember, finalTabs);
+            }
         }
         return choice.Step == Step.Start ? choice with
         {

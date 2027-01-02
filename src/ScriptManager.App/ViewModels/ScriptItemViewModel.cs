@@ -155,6 +155,7 @@ public partial class ScriptItemViewModel : ViewModelBase
         _savedRunTask = state?.QueueTask ?? state?.RunTask;
         _savedMarch7thLabel = state?.March7thTaskLabel;
         _savedAccount = state?.March7thAccount;
+        _dailyResetHour = state?.DailyResetHour;
         var initialTimeout = QueueTimeout.Resolve(state?.QueueTimeoutMinutes);
         _queueTimeoutOptions = BuildQueueTimeoutOptions();
         _selectedQueueTimeoutOption = _queueTimeoutOptions.First(o => o.Minutes == initialTimeout);
@@ -243,6 +244,8 @@ public partial class ScriptItemViewModel : ViewModelBase
             ResolutionOptions = BuildResolutionOptions(currentResize, cap);
             SelectedResolutionOption = ResolutionOptions.First(o => o.Resolution == currentResize);
 
+            OnPropertyChanged(nameof(DailyResetOptions));
+            OnPropertyChanged(nameof(DailyResetIndex));
             var currentTimeout = _selectedQueueTimeoutOption.Minutes;
             QueueTimeoutOptions = BuildQueueTimeoutOptions();
             SelectedQueueTimeoutOption = QueueTimeoutOptions.First(o => o.Minutes == currentTimeout);
@@ -955,6 +958,28 @@ public partial class ScriptItemViewModel : ViewModelBase
     }
 
     public bool ShowTaskPicker => QueueTaskOptions.Count > 1 || HasOneTimeTasks || (IsMarch7th && IsInstalled);
+
+    public IReadOnlyList<string> DailyResetOptions =>
+        [DailyClaimVerifier.ProfileResetHour(_paths, Id) is { } profileHour
+            ? Loc.Format("Scripts_ResetProfile", DailyResetSchedule.FormatResetHour(profileHour))
+            : Loc.Get("Scripts_ResetInherit"),
+         .. Enumerable.Range(0, 24).Select(hour => Loc.Format("Scripts_ResetHour", DailyResetSchedule.FormatResetHour(hour)))];
+
+    private int? _dailyResetHour;
+    public int? DailyResetHour => _dailyResetHour;
+
+    // Index zero inherits the profile or global hour. Ignore transient deselection on language changes.
+    public int DailyResetIndex
+    {
+        get => (_dailyResetHour ?? -1) + 1;
+        set
+        {
+            if (IsRefreshingQueueOptions || value is < 0 or > 24 || value == DailyResetIndex) return;
+            _dailyResetHour = value == 0 ? null : value - 1;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DailyResetHour));
+        }
+    }
 
     // ---- Queue: per-project run timeout dropdown ----
 

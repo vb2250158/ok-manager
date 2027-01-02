@@ -25,6 +25,19 @@ public static class DailyResetSchedule
         return DateOnly.FromDateTime(shifted);
     }
 
+    public static int GetProjectHour(AppState state, string id) =>
+        state.Scripts.GetValueOrDefault(id)?.DailyResetHour ?? NormalizeResetHour(state.DailyResetHour);
+
+    public static DateOnly GetProjectDate(AppState state, string id, DateTimeOffset timestamp) =>
+        GetLogicalDate(timestamp, GetProjectHour(state, id));
+
+    public static bool SameProjectDay(AppState state, string id, DateTimeOffset first, DateTimeOffset second,
+        Func<string, int>? resetHourFor = null)
+    {
+        var hour = resetHourFor?.Invoke(id) ?? GetProjectHour(state, id);
+        return GetLogicalDate(first, hour) == GetLogicalDate(second, hour);
+    }
+
     public static string FormatResetHour(int resetHour) => $"{NormalizeResetHour(resetHour):D2}:00";
 
     public static string FormatDayHeader(DateOnly logicalDate, DateOnly currentLogicalDate)
@@ -49,14 +62,11 @@ public static class DailyResetSchedule
         return datePart;
     }
 
-    /// <summary>
-    /// Finds the latest recorded <see cref="RunHistoryItem"/> per script within <paramref name="logicalDate"/>.
-    /// </summary>
     public static Dictionary<string, RunHistoryItem> GetLatestItemPerScriptForDay(
-        IEnumerable<RunHistoryEntry> entries,
-        DateOnly logicalDate,
-        int resetHour = DefaultResetHour)
+        IEnumerable<RunHistoryEntry> entries, DateTimeOffset now, AppState state, Func<string, int>? resetHourFor = null)
     {
+        // A profile can live on disk. Read at most once per project for this history pass.
+        var hours = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var latest = new Dictionary<string, RunHistoryItem>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var entry in entries)
@@ -70,7 +80,9 @@ public static class DailyResetSchedule
                     continue;
 
                 var itemTime = item.StartedAt != default ? item.StartedAt : entry.StartedAt;
-                if (GetLogicalDate(itemTime, resetHour) != logicalDate)
+                if (!hours.TryGetValue(item.ScriptId, out var hour))
+                    hours[item.ScriptId] = hour = resetHourFor?.Invoke(item.ScriptId) ?? GetProjectHour(state, item.ScriptId);
+                if (GetLogicalDate(itemTime, hour) != GetLogicalDate(now, hour))
                     continue;
 
                 if (!latest.TryGetValue(item.ScriptId, out var existing) ||
@@ -85,17 +97,16 @@ public static class DailyResetSchedule
     }
 
     public static Dictionary<string, RunHistoryItem> GetQueueProgress(
-        IEnumerable<RunHistoryEntry> entries, DateOnly day, AppState state)
+        IEnumerable<RunHistoryEntry> entries, DateTimeOffset now, AppState state, Func<string, int>? resetHourFor = null)
     {
-        var cleared = state.ClearedProgressAt;
-        var hasSnapshot = cleared.HasValue && GetLogicalDate(cleared.Value, state.DailyResetHour) == day;
         // A locked report may keep an older entry in history. Only newer runs override the snapshot.
         var latest = GetLatestItemPerScriptForDay(entries.Where(e => e.IsQueueRun &&
-            (!hasSnapshot || e.StartedAt >= cleared)), day, state.DailyResetHour);
-        if (hasSnapshot)
+            (state.ClearedProgressAt is null || e.StartedAt >= state.ClearedProgressAt)), now, state, resetHourFor);
+        if (state.ClearedProgressAt is { } cleared)
         {
             foreach (var task in state.ClearedQueueTasks)
             {
+                if (!SameProjectDay(state, task.ScriptId, cleared, now, resetHourFor)) continue;
                 // Any run after cleanup supersedes the saved marker, even on failure.
                 latest.TryAdd(task.ScriptId, new RunHistoryItem
                 {
@@ -110,11 +121,10 @@ public static class DailyResetSchedule
     public static void PreserveQueueProgress(IReadOnlyList<RunHistoryEntry> history, DateTimeOffset now, AppState state,
         Func<string, int>? resetHourFor = null)
     {
-        var day = GetLogicalDate(now, state.DailyResetHour);
-        var queued = GetQueueProgress(history, day, state);
+        var queued = GetQueueProgress(history, now, state, resetHourFor);
         // Read the prior snapshot before replacing its date, including on repeated cleanups.
         state.ClearedSuccessfulProjects = [.. GroupSchedulePlanner.SuccessfulProjects(
-            history, now, state, resetHourFor ?? (_ => state.DailyResetHour))];
+            history, now, state, resetHourFor ?? (id => GetProjectHour(state, id)))];
         state.ClearedAttempts = DailyAttemptPolicy.PreserveCounts(history, state.ClearedAttempts, now);
         state.ClearedQueueTasks = queued.Values
             .Where(item => item.Status == RunHistoryItemStatus.Succeeded)

@@ -122,6 +122,9 @@ public sealed class ScriptManifest
     internal DailyAttemptScope? DispatchScope { get; private set; }
 
     [JsonIgnore]
+    internal int? ProjectResetHour { get; private set; }
+
+    [JsonIgnore]
     internal ProjectGameDay? RequestedDay { get; private set; }
 
     public ScriptManifest ForGameDay(ProjectGameDay day)
@@ -131,10 +134,12 @@ public sealed class ScriptManifest
         return copy;
     }
 
-    internal ScriptManifest WithStartReceipt(Action<DateTimeOffset> handler, DailyAttemptScope? scope = null)
+    internal ScriptManifest WithStartReceipt(Action<DateTimeOffset> handler, DailyAttemptScope? scope = null,
+        int? projectResetHour = null)
     {
         var copy = (ScriptManifest)MemberwiseClone();
         copy.DispatchScope = scope;
+        copy.ProjectResetHour = projectResetHour;
         copy.AssistantStarted = at =>
         {
             // Observing a receipt must not unwind Process.Start or the pipe reader.

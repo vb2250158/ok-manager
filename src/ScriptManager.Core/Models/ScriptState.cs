@@ -93,6 +93,13 @@ public sealed class InstalledScriptState
     /// </summary>
     public int? QueueTimeoutMinutes { get; set; }
 
+    /// <summary>Local hour for daily status and scheduled successes. Null inherits the claim profile, then the global reset.</summary>
+    public int? DailyResetHour
+    {
+        get;
+        set => field = value is >= 0 and <= 23 ? value : null;
+    }
+
     /// <summary>When true, check for and apply updates for this project automatically before a task or queue run.</summary>
     public bool AutoUpdateBeforeQueue { get; set; }
 

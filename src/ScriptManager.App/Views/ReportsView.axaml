@@ -66,6 +66,15 @@
 
         <!-- 按日分组的运行历史列表 -->
         <ScrollViewer IsVisible="{Binding HasRuns}">
+            <ScrollViewer.Styles>
+                <!-- Fluent2 自动隐藏时默认让内容跨到滚动条列。保留该列的实际宽度和悬停展开效果。 -->
+                <Style Selector="ScrollViewer[AllowAutoHide=True] /template/ ScrollContentPresenter#PART_ContentPresenter">
+                    <Setter Property="Grid.ColumnSpan" Value="1" />
+                </Style>
+                <Style Selector="ScrollViewer /template/ ScrollBar#PART_VerticalScrollBar:vertical">
+                    <Setter Property="Margin" Value="8,1,1,1" />
+                </Style>
+            </ScrollViewer.Styles>
             <ItemsControl ItemsSource="{Binding DayGroups}">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:ReportDayGroupViewModel">

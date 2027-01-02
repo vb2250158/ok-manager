@@ -53,14 +53,14 @@ public sealed class ProjectQueueSelection
             var card = lookup[id].Single();
             var task = card.RunTaskStateValue;
             var day = request.GameDay is { } date
-                ? new ProjectGameDay(date, ResetHour(id), clock ?? TimeProvider.System) : null;
+                ? new ProjectGameDay(date, ResetHour(card.Id), clock ?? TimeProvider.System) : null;
             _selected.Add(id, new(card, task, card.InstallDirectory, AccountFor(card), day));
             steps.Add([new(card.Id, task)]); // Empty is a configured default workflow. Null would follow edits.
         }
         Flow = new(Loc.Format("Main_ProjectList", steps.Count), steps);
     }
 
-    private int ResetHour(string id) => DailyClaimVerifier.ResolveResetHour(_paths, id, _state.DailyResetHour);
+    private int ResetHour(string id) => DailyClaimVerifier.ResolveResetHour(_paths, id, _state);
 
     private string? AccountFor(ScriptItemViewModel card)
     {

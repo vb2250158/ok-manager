@@ -80,7 +80,8 @@ public sealed class QueueOutcomeTests : IDisposable
         Assert.False(shared.CheckDeadline(123, false).Failed);
     }
 
-    private sealed class Runner(LogHubService logs, string[] lines, bool stayOpen, bool manual, ExecutionSessionMode mode, bool stderr) : IScriptSessionRunner
+    private sealed class Runner(LogHubService logs, string[] lines, bool stayOpen, bool manual, ExecutionSessionMode mode, bool stderr,
+        Action? finish = null, int exitCode = 0) : IScriptSessionRunner
     {
         public ExecutionSessionMode SessionMode => mode;
         public bool IsRunning(string scriptId) => false;
@@ -101,8 +102,72 @@ public sealed class QueueOutcomeTests : IDisposable
             }
             Assert.False(cancellationToken.IsCancellationRequested);
             logs.Log(manifest.Id, LogLevelKind.StdOut, "child:stdout", "cleanup finished");
-            return new(manifest.Id, 0, manual);
+            finish?.Invoke();
+            return new(manifest.Id, exitCode, manual);
         }
+    }
+
+    [Theory]
+    [InlineData(ExecutionSessionMode.MainDesktop)]
+    [InlineData(ExecutionSessionMode.ChildSession)]
+    public async Task MaaSp_QueueUsesFinalResultOfCurrentInstance(ExecutionSessionMode mode)
+    {
+        var gui = Load("maasp");
+        var queue = ManifestService.CreateQueueRunManifest(gui);
+        var directory = _paths.ResolveInstallDirectory(gui);
+        Directory.CreateDirectory(Path.Combine(directory, "config"));
+        var history = Directory.CreateDirectory(Path.Combine(directory, "history")).FullName;
+        File.WriteAllText(Path.Combine(directory, "config", "mxu-MaaSilverPalace.json"), """
+            {"settings":{"autoStartInstanceId":"a"},"instances":[{"id":"a","name":"日常"},{"id":"b","name":"备用 2"}]}
+            """);
+        var selected = MaaInstanceService.AppendInstanceArgument(queue.Arguments, "备用 2");
+
+        void Save(string id, string outcome, int days = 0)
+        {
+            var now = DateTimeOffset.UtcNow.AddDays(days);
+            File.WriteAllText(Path.Combine(history, id + ".json"), System.Text.Json.JsonSerializer.Serialize(
+                new[] { new { id = "run", startedAt = now, endedAt = now, result = outcome } }));
+        }
+
+        async Task Check(string scenario, int code, bool failed, string? args = null, bool manual = false,
+            bool interactive = false, bool preTask = false)
+        {
+            void Finish()
+            {
+                if (scenario.StartsWith("no-history", StringComparison.Ordinal))
+                {
+                    File.Delete(Path.Combine(history, "a.json"));
+                    return;
+                }
+                Save("a", scenario == "failed-default" ? "failed" : "succeeded");
+                Save("b", scenario is "failed" or "stale" ? "failed" : "succeeded", scenario == "stale" ? -1 : 0);
+            }
+            string[] lines = preTask ? ["预任务执行失败：预任务退出码：1"] :
+                scenario == "no-history-retry" ? ["Tasker.Task.Failed", "Tasker.Task.Succeeded"] :
+                scenario is "no-history-failed" or "recovered" ? ["Tasker.Task.Failed"] : [];
+            var runner = new Runner(_logs, lines, preTask, manual, mode, false, Finish, code);
+            var coordinator = new ScriptExecutionCoordinator([runner], _logs, _paths,
+                () => new RunMonitorOptions(TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(5)));
+            var result = await coordinator.RunAsync(interactive ? gui : queue, mode, args);
+            Assert.Equal(preTask ? -1 : code, result.ExitCode);
+            Assert.Equal(manual ? RunHistoryItemStatus.Cancelled :
+                failed ? RunHistoryItemStatus.Failed : RunHistoryItemStatus.Succeeded, result.GetHistoryStatus());
+            Assert.Equal(failed, File.ReadAllText(result.ReportPath!).Contains("运行失败"));
+        }
+
+        await Check("succeeded", 0, false);
+        await Check("failed", 0, true, preTask: true);
+        await Check("failed", 7, true, selected);
+        await Check("failed", 0, true, selected);
+        await Check("failed-default", 0, true);
+        await Check("failed", 0, false); // Only the other instance failed.
+        await Check("stale", 0, false, selected);
+        await Check("failed-default", 0, false, interactive: true);
+        await Check("failed-default", 0, false, manual: true);
+        await Check("no-history-failed", 0, true);
+        await Check("no-history-retry", 0, false);
+        await Check("recovered", 0, false); // Saved success outweighs a partial log.
+        await Check("succeeded", 0, false, selected);
     }
 
     private Task<ScriptRunResult> Run(ScriptManifest manifest, string[] lines, bool stayOpen = false, bool manual = false,
@@ -170,9 +235,8 @@ public sealed class QueueOutcomeTests : IDisposable
         });
         await store.IndexReady;
         var history = store.Load(now);
-        var day = DailyResetSchedule.GetLogicalDate(now);
-        list.ApplyDailyRunStatus(DailyResetSchedule.GetLatestItemPerScriptForDay(history, day),
-            DailyResetSchedule.GetQueueProgress(history, day, state));
+        list.ApplyDailyRunStatus(DailyResetSchedule.GetLatestItemPerScriptForDay(history, now, state),
+            DailyResetSchedule.GetQueueProgress(history, now, state));
         Assert.Equal(QueueItemStatus.Failed, card.QueueStatus);
         Assert.False(card.IsQueueCompleted);
     }

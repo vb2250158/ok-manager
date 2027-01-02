@@ -49,6 +49,7 @@ public sealed class ScriptExecutionCoordinator
 
         var monitor = StartMonitor(manifest, mode, argumentsOverride);
         var maaProgress = StartMaaOutcomeWatcher(manifest);
+        var maaSpHistory = MaaSpRunHistory.Start(manifest, _paths, argumentsOverride);
         using var completion = CompletionWatcher.TryStart(manifest, cancellationToken, _logs);
         ScriptRunResult result;
         try
@@ -91,6 +92,14 @@ public sealed class ScriptExecutionCoordinator
             _logs.LogInfo(manifest.Id, "已按完成标志结束脚本，本次运行视为成功。", "调度器");
             result = result with { ExitCode = 0, WasCancelled = false, ErrorMessage = null };
         }
+        else if (result is { ExitCode: 0, WasCancelled: false, ErrorMessage: null } &&
+                 !cancellationToken.IsCancellationRequested &&
+                 (maaSpHistory?.Failed() ?? completion?.MaaSpTaskFailed) == true)
+        {
+            const string error = "MaaSP 本次运行的 MXU 任务失败。";
+            _logs.LogError(manifest.Id, error, "调度器");
+            result = result with { ErrorMessage = error };
+        }
         else if (!result.WasCancelled && result.ErrorMessage is null && !cancellationToken.IsCancellationRequested &&
                  maaProgress?.ReadFailureSummary(DateTimeOffset.Now.AddSeconds(5)) is { } maaError)
         {
@@ -124,6 +133,8 @@ public sealed class ScriptExecutionCoordinator
         private readonly System.Text.RegularExpressions.Regex? _failurePattern;
         private readonly BetterGiOneDragonService.AttemptFailures? _attempts;
         private int _matched;
+        private volatile bool _maaSpTaskFailed;
+        public bool MaaSpTaskFailed => _maaSpTaskFailed;
         private string? _failureLine;
 
         private CompletionWatcher(
@@ -189,6 +200,16 @@ public sealed class ScriptExecutionCoordinator
                 !string.Equals(entry.ScriptId, _manifest.Id, StringComparison.OrdinalIgnoreCase))
                 return;
 
+            // Some launchers forward raw MXU callbacks. Never interrupt retries, and only
+            // use the last terminal callback if no aggregate result was saved at exit.
+            if (_manifest.IsQueueRun && _manifest.Id == "maasp")
+            {
+                switch (entry.Message.Trim())
+                {
+                    case "Tasker.Task.Failed": _maaSpTaskFailed = true; break;
+                    case "Tasker.Task.Succeeded": _maaSpTaskFailed = false; break;
+                }
+            }
             var failed = IsMatch(_failurePattern, entry.Message);
             if (_attempts?.Observe(entry.Message, failed) == true) return;
             if (failed)

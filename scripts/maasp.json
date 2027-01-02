@@ -1,0 +1,50 @@
+{
+  "id": "maasp",
+  "name": "MaaSP（白银之城）",
+  "description": "《白银之城》自动化助手，支持日常、红藤秘弈、咖啡工坊、历练清体力和悬赏缉录。请先在 MaaSP 中配置任务与自动执行实例。",
+  "nameI18n": {
+    "en": "MaaSP (Silver Palace)",
+    "zh-Hant": "MaaSP（白銀之城）"
+  },
+  "descriptionI18n": {
+    "en": "Automation assistant for Silver Palace. Supports daily tasks, Scarlet Gambit, Coffeehouse, stamina farming and bounties. Configure tasks and the autostart instance in MaaSP first.",
+    "zh-Hant": "《白銀之城》自動化助手，支援日常、紅藤秘弈、咖啡工坊、歷練清體力和懸賞緝錄。請先在 MaaSP 中設定任務與啟動時自動執行的實例。"
+  },
+  "category": "游戏自动化",
+  "icon": "icons/maasp.png",
+  "homepageUrl": "https://github.com/ArsvineZhu/MaaSilverPalace",
+  "officialWebsiteUrl": "https://maasp.arsvine.com/",
+  "sources": [
+    {
+      "type": "MirrorChyan",
+      "resourceId": "MaaSilverPalace",
+      "channel": "stable",
+      "os": "win",
+      "arch": "x86_64",
+      "packageExtension": ".zip",
+      "installerType": "Archive",
+      "stripTopLevelDirectory": true
+    },
+    {
+      "type": "GitHubRelease",
+      "repo": "ArsvineZhu/MaaSilverPalace",
+      "assetPattern": "MaaSilverPalace-win-x86_64-*.zip",
+      "includePrereleases": false,
+      "installerType": "Archive",
+      "stripTopLevelDirectory": true
+    }
+  ],
+  "installDirectory": "installed/maasp",
+  "executable": "MaaSilverPalace.exe",
+  "arguments": "",
+  "queueArguments": "--autostart --quit-after-run",
+  "queueFailurePattern": "任务启动失败|任務啟動失敗|Failed to start tasks|(?:预任务执行失败|任务启动异常)[：:].*预任务退出码[：:]\\s*-?[1-9]\\d*\\b",
+  "workingDirectory": "",
+  "outputEncoding": "utf-8",
+  "gameWindow": {
+    "process": "SilverPalaceClient-Win64-Shipping.exe"
+  },
+  "requiresAdmin": true,
+  "supportsChildSession": true,
+  "defaultSessionMode": "MainDesktop"
+}

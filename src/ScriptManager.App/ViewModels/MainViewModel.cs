@@ -54,7 +54,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private ScriptItemViewModel? _runOnly;
     private DispatcherTimer? _dayRolloverTimer;
     private DispatcherTimer? _autoRunTimer;
-    private DateOnly _lastLogicalDate;
+    private DateTimeOffset _lastDayCheck;
     private bool _allowOnStartAutoRun = true;
     private bool _isAutoRunCheckActive;
     /// <summary>Set while started plans still prepare and cannot take in further ones.</summary>
@@ -512,11 +512,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         SettingsVm.ConfirmGameGpuHandler = (title, message, confirmText) =>
             ShowConfirmHandler?.Invoke(title, message, confirmText) ?? Task.FromResult(true);
         ApplyGameGpuPreference(userChanged: false); // in the background: games whose setting Windows reset, new installs
-        SettingsVm.DailyResetHourChanged += _ =>
-        {
-            _lastLogicalDate = DailyResetSchedule.GetLogicalDate(DateTimeOffset.Now, AppState.DailyResetHour);
-            ReportsVm.Regroup();
-        };
+        SettingsVm.DailyResetHourChanged += _ => ReportsVm.Regroup();
+        ScriptsVm.DailyResetHourChanged += RefreshDailyStatus;
         ReportsVm.CleanupCompleted = async () =>
         {
             var changed = false;
@@ -543,11 +540,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         ReportsVm.HistoryUpdated += entries =>
         {
             _history = entries;
-            if (QueueVm.IsQueueRunning) return;
-            var today = DailyResetSchedule.GetLogicalDate(DateTimeOffset.Now, AppState.DailyResetHour);
-            var latestToday = DailyResetSchedule.GetLatestItemPerScriptForDay(entries, today, AppState.DailyResetHour);
-            var latestQueued = DailyResetSchedule.GetQueueProgress(entries, today, AppState);
-            ScriptsVm.ApplyDailyRunStatus(latestToday, latestQueued);
+            RefreshDailyStatus();
         };
 
         QueueVm.RunQueueHandler = () => RunQueueFromUiAsync(null);
@@ -1196,8 +1189,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private IEnumerable<RunHistoryItem> AttemptHistory() =>
         DispatchHistory(DateTimeOffset.Now).SelectMany(entry => entry.Items);
 
-    private DailyClaimResult VerifyClaim(RunHistoryItem item, DailyAttemptScope scope) =>
-        DailyClaimVerifier.Verify(item, scope.AccountKey, scope.GameDay, scope.ResetHour, Paths);
+    private DailyClaimResult VerifyClaim(RunHistoryItem item, DailyAttemptScope scope, int? projectResetHour) =>
+        DailyClaimVerifier.Verify(item, scope.AccountKey, scope.GameDay, scope.ResetHour, Paths, projectResetHour);
 
     /// <param name="isAutomatic">Started by a schedule or on start-up rather than by the user.</param>
     /// <param name="only">
@@ -1555,7 +1548,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 var marchAccount = script.UsesMarch7thAdb(planTarget) ? null : script.March7thAccount;
                 DailyAttemptScope ScopeFor(ExecutionTarget target, DateTimeOffset when) =>
                     DailyAttemptPolicy.Resolve(Paths, script.Id, taskName, QueueAttempt.KeyFor(target),
-                        marchAccountKey, AppState.DailyResetHour, when);
+                        marchAccountKey, AppState, when);
 
                 var selectedCount = targets.Count;
                 if (options is { Filtered: true })
@@ -1564,8 +1557,9 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     {
                         var history = AttemptHistory().ToArray(); // Do not enumerate live UI lists off-thread.
                         var cleared = AppState.ClearedAttempts;
+                        var projectResetHour = AppState.Scripts.GetValueOrDefault(script.Id)?.DailyResetHour;
                         return Task.Run(() => DailyAttemptPolicy.ShouldSkip(
-                            options, scope, history, cleared, now, item => VerifyClaim(item, scope)));
+                            options, scope, history, cleared, now, item => VerifyClaim(item, scope, projectResetHour)));
                     });
                     gameDay?.Check();
                     skippedTargets += filtered.Skipped.Count;
@@ -1648,6 +1642,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     using var progress = _runHistoryStore.BeginTarget(script.Manifest, targetStartedAt, marchAccountKey);
                     using var stopProgress = scriptCt.Register(progress.Dispose);
                     DailyAttemptScope? requested = null;
+                    int? dispatchedResetHour = null;
                     ScriptManifest OnDispatch(ScriptManifest manifest)
                     {
                         selection?.Validate(script);
@@ -1656,6 +1651,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         // Freeze the requested account before launch. The helper's receipt determines the day.
                         targetStartedAt = DateTimeOffset.Now;
                         requested = ScopeFor(target, targetStartedAt);
+                        dispatchedResetHour = AppState.Scripts.GetValueOrDefault(script.Id)?.DailyResetHour;
                         if (gameDay != null)
                         {
                             gameDay.Check(requested.ResetHour);
@@ -1663,7 +1659,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         }
                         return progress.Observe(manifest, requested, scheduledLog is not null && batchSlot is { } slot
                             ? at => scheduledLog.AssistantStarted(slot, attempt.Id, capturedTargetIndex + 1, at)
-                            : null);
+                            : null, dispatchedResetHour);
                     }
 
                     ScriptRunResult result;
@@ -1792,7 +1788,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         // A failure proof expires quickly. Check it before reading a potentially long replay.
                         if (itemStatus == RunHistoryItemStatus.Failed)
                             release = result.CloseClaimedClientAsync(row, scriptCt);
-                        var claim = await Task.Run(() => DailyAttemptPolicy.VerifySafely(row, item => VerifyClaim(item, scope)));
+                        var claim = await Task.Run(() => DailyAttemptPolicy.VerifySafely(row,
+                            item => VerifyClaim(item, scope, dispatchedResetHour)));
                         row.Completed = claim.Completed;
                         row.ScreenshotMatched = claim.ScreenshotMatched;
                         row.ClaimReason = claim.Reason;
@@ -2870,25 +2867,39 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         CurrentPage = AboutVm;
     }
 
+    private void RefreshDailyStatus()
+    {
+        if (QueueVm.IsQueueRunning) return;
+        var now = DateTimeOffset.Now;
+        ScriptsVm.ApplyDailyRunStatus(
+            DailyResetSchedule.GetLatestItemPerScriptForDay(_history, now, AppState, ProjectResetHour),
+            DailyResetSchedule.GetQueueProgress(_history, now, AppState, ProjectResetHour));
+    }
+
     private void StartDayRolloverMonitor()
     {
-        _lastLogicalDate = DailyResetSchedule.GetLogicalDate(DateTimeOffset.Now, AppState.DailyResetHour);
+        _lastDayCheck = DateTimeOffset.Now;
         _dayRolloverTimer?.Stop();
         _dayRolloverTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
         _dayRolloverTimer.Tick += (_, _) =>
         {
-            var currentDay = DailyResetSchedule.GetLogicalDate(DateTimeOffset.Now, AppState.DailyResetHour);
-            if (currentDay != _lastLogicalDate)
+            var previous = _lastDayCheck;
+            var now = DateTimeOffset.Now;
+            _lastDayCheck = now;
+            if (DailyResetSchedule.GetLogicalDate(now, AppState.DailyResetHour) !=
+                DailyResetSchedule.GetLogicalDate(previous, AppState.DailyResetHour))
             {
-                _lastLogicalDate = currentDay;
                 _allowOnStartAutoRun = true;
                 ReportsVm.Regroup();
             }
+            else if ((previous.Date != now.Date || previous.Hour != now.Hour) &&
+                ScriptsVm.Scripts.Any(item => !DailyResetSchedule.SameProjectDay(AppState, item.Id, previous, now, ProjectResetHour)))
+                RefreshDailyStatus();
         };
         _dayRolloverTimer.Start();
     }
 
-    private int ProjectResetHour(string id) => DailyClaimVerifier.ResolveResetHour(Paths, id, AppState.DailyResetHour);
+    private int ProjectResetHour(string id) => DailyClaimVerifier.ResolveResetHour(Paths, id, AppState);
 
     private HashSet<string> CompletedProjects(DateTimeOffset now) =>
         GroupSchedulePlanner.SuccessfulProjects(DispatchHistory(now), now, AppState, ProjectResetHour);

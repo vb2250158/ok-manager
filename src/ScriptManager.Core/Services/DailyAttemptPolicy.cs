@@ -10,9 +10,18 @@ public static class DailyAttemptPolicy
     internal const string DesktopStartNotAttempted = "desktop-start-not-attempted";
 
     public static DailyAttemptScope Resolve(AppPaths paths, string scriptId, string? taskName, string targetKey,
-        string? march7thAccountKey, int defaultResetHour, DateTimeOffset now)
+        string? march7thAccountKey, int defaultResetHour, DateTimeOffset now) =>
+        ResolveAtHour(paths, scriptId, taskName, targetKey, march7thAccountKey,
+            DailyClaimVerifier.ResolveResetHour(paths, scriptId, defaultResetHour), now);
+
+    public static DailyAttemptScope Resolve(AppPaths paths, string scriptId, string? taskName, string targetKey,
+        string? march7thAccountKey, AppState state, DateTimeOffset now) =>
+        ResolveAtHour(paths, scriptId, taskName, targetKey, march7thAccountKey,
+            DailyClaimVerifier.ResolveResetHour(paths, scriptId, state), now);
+
+    private static DailyAttemptScope ResolveAtHour(AppPaths paths, string scriptId, string? taskName, string targetKey,
+        string? march7thAccountKey, int hour, DateTimeOffset now)
     {
-        var hour = DailyClaimVerifier.ResolveResetHour(paths, scriptId, defaultResetHour);
         var account = DailyClaimVerifier.ResolveAccountKey(paths, scriptId, targetKey, march7thAccountKey);
         return new(scriptId, taskName, targetKey, account, DailyResetSchedule.GetLogicalDate(now, hour), hour);
     }

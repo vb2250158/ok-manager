@@ -318,6 +318,7 @@ public partial class ScriptsViewModel : ViewModelBase
     /// <summary>Fired when the user changes a project's queue membership.</summary>
     public event Action<ScriptItemViewModel>? QueueItemSelectionChanged;
     public event Action<string>? ProjectRemoved;
+    public event Action? DailyResetHourChanged;
 
     /// <summary>Projects included in the queue, in card order.</summary>
     public IReadOnlyList<ScriptItemViewModel> QueuedScripts => Scripts.Where(s => s.IsInQueue).ToList();
@@ -325,9 +326,14 @@ public partial class ScriptsViewModel : ViewModelBase
     private void UpdateQueueCount()
     {
         Queue.QueuedCount = Scripts.Count(s => s.IsInQueue);
+        OnPropertyChanged(nameof(ShowEmptyQueueDropZone));
     }
 
     private bool _clearingQueue;
+    private bool _applyingDragDrop;
+
+    /// <summary>True when there are projects in the list but none are queued, so an empty-queue drop target is shown.</summary>
+    public bool ShowEmptyQueueDropZone => HasProjects && Queue.QueuedCount == 0;
 
     /// <summary>Keep selections by default. Only remove projects whose targets all succeeded.</summary>
     public async Task ClearFinishedQueueEntriesAsync(IEnumerable<RunHistoryItem> items)
@@ -411,12 +417,17 @@ public partial class ScriptsViewModel : ViewModelBase
             switch (e.PropertyName)
             {
                 case nameof(ScriptItemViewModel.IsInQueue):
-                    if (_clearingQueue) break;
+                    if (_clearingQueue || _applyingDragDrop) break;
                     UpdateQueueCount();
                     QueueItemSelectionChanged?.Invoke(item);
                     // After the switch has finished handling its click, not in the middle of it.
                     Dispatcher.UIThread.Post(() => _ = PlaceByQueueAsync(item));
                     await SaveScriptStateAsync(item);
+                    break;
+                case nameof(ScriptItemViewModel.DailyResetHour):
+                    if (item.IsRefreshingQueueOptions) break;
+                    await SaveScriptStateAsync(item);
+                    DailyResetHourChanged?.Invoke();
                     break;
                 case nameof(ScriptItemViewModel.SelectedQueueTaskOption):
                 case nameof(ScriptItemViewModel.SelectedMarch7thAccount):
@@ -461,6 +472,7 @@ public partial class ScriptsViewModel : ViewModelBase
 
         OnPropertyChanged(nameof(HasProjects));
         OnPropertyChanged(nameof(HasNoProjects));
+        OnPropertyChanged(nameof(ShowEmptyQueueDropZone));
         OnPropertyChanged(nameof(HasAvailableProjects));
         OnPropertyChanged(nameof(HasNoAvailableProjects));
         ApplyAvailableProjectFilter();
@@ -1002,11 +1014,26 @@ public partial class ScriptsViewModel : ViewModelBase
         }
     }
 
-    /// <summary>The range of indexes a card can be dragged within: its own group (queued or not queued).</summary>
+    /// <summary>The range of indexes a card can be dragged within when membership cannot change: its own group.</summary>
     public (int First, int Last) GetDragRange(ScriptItemViewModel item)
     {
         var queued = QueuedCount();
         return item.IsInQueue ? (0, queued - 1) : (queued, Scripts.Count - 1);
+    }
+
+    /// <summary>
+    /// Whether this card can change queue membership via drag-and-drop.
+    /// Matches the queue toggle switch's <see cref="ScriptItemViewModel.CanEditRunSettings"/> eligibility rule.
+    /// </summary>
+    public bool CanDragAcrossQueue(ScriptItemViewModel item) => item.CanEditRunSettings;
+
+    /// <summary>Whether dragging this card can either change queue membership or reorder within its group.</summary>
+    public bool CanStartDrag(ScriptItemViewModel item)
+    {
+        if (Scripts.IndexOf(item) < 0) return false;
+        if (CanDragAcrossQueue(item)) return true;
+        var (first, last) = GetDragRange(item);
+        return last > first;
     }
 
     /// <summary>Moves a card while it is dragged; <see cref="SaveProjectOrderAsync"/> stores the order when dropped.</summary>
@@ -1016,13 +1043,71 @@ public partial class ScriptsViewModel : ViewModelBase
         Scripts.Move(from, to);
     }
 
-    /// <summary>Saves the card order, which is also the order the queue runs in.</summary>
-    public async Task SaveProjectOrderAsync()
+    /// <summary>
+    /// Applies a completed card drag: reorders within a group or moves across the queue boundary.
+    /// Enforces the same eligibility, membership state, notifications, and persistence as the queue toggle.
+    /// </summary>
+    public async Task<bool> CompleteProjectDragAsync(ScriptItemViewModel item, int targetIndex, bool targetInQueue)
+    {
+        var from = Scripts.IndexOf(item);
+        if (from < 0) return false;
+
+        var wasInQueue = item.IsInQueue;
+        var membershipChanged = wasInQueue != targetInQueue;
+        if (membershipChanged && !CanDragAcrossQueue(item)) return false;
+
+        var queuedCount = QueuedCount();
+        var (minIndex, maxIndex) = (wasInQueue, targetInQueue) switch
+        {
+            (true, true) => (0, queuedCount - 1),
+            (false, false) => (queuedCount, Scripts.Count - 1),
+            (false, true) => (0, queuedCount),
+            (true, false) => (queuedCount - 1, Scripts.Count - 1)
+        };
+        if (targetIndex < minIndex || targetIndex > maxIndex) return false;
+        if (!membershipChanged && targetIndex == from) return false;
+
+        _applyingDragDrop = true;
+        try
+        {
+            if (membershipChanged)
+            {
+                item.IsQueueEnabled = targetInQueue;
+            }
+            if (from != targetIndex)
+            {
+                Scripts.Move(from, targetIndex);
+            }
+        }
+        finally
+        {
+            _applyingDragDrop = false;
+        }
+
+        UpdateQueueCount();
+        RefreshGroupHeaders();
+        if (membershipChanged)
+        {
+            QueueItemSelectionChanged?.Invoke(item);
+            ApplyScriptState(item);
+        }
+        ApplyProjectOrder();
+        await _stateStore.SaveAsync(_appState);
+        return true;
+    }
+
+    private void ApplyProjectOrder()
     {
         var shown = Scripts.Select(s => s.Id).ToList();
         // Keep ids whose manifest is missing right now, so they come back if it returns.
         var hidden = _appState.AddedProjectIds.Where(id => !shown.Contains(id, StringComparer.OrdinalIgnoreCase));
         _appState.AddedProjectIds = shown.Concat(hidden).ToList();
+    }
+
+    /// <summary>Saves the card order, which is also the order the queue runs in.</summary>
+    public async Task SaveProjectOrderAsync()
+    {
+        ApplyProjectOrder();
         await _stateStore.SaveAsync(_appState);
     }
 
@@ -1108,7 +1193,7 @@ public partial class ScriptsViewModel : ViewModelBase
         }
     }
 
-    public async Task SaveScriptStateAsync(ScriptItemViewModel item)
+    private void ApplyScriptState(ScriptItemViewModel item)
     {
         var state = GetOrCreateState(item.Id);
         state.InstalledVersion = item.InstalledVersion;
@@ -1123,8 +1208,13 @@ public partial class ScriptsViewModel : ViewModelBase
         state.QueueTask = item.QueueTaskStateValue;
         state.QueueResize = item.QueueResizeStateValue;
         state.QueueTimeoutMinutes = item.QueueTimeoutStateValue;
+        state.DailyResetHour = item.DailyResetHour;
         state.AutoUpdateBeforeQueue = item.CanDownload && item.AutoUpdateBeforeQueue;
+    }
 
+    public async Task SaveScriptStateAsync(ScriptItemViewModel item)
+    {
+        ApplyScriptState(item);
         await _stateStore.SaveAsync(_appState);
     }
 }

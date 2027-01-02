@@ -117,6 +117,62 @@ public sealed class ProjectQueueSelectionTests : IDisposable
     }
 
     [Fact]
+    public void ExplicitMidnightOverridesTheClaimProfileForDatedRunsAndAttemptScopes()
+    {
+        _state.DailyResetHour = 4;
+        var card = Card("ok-nte");
+        Bind(card.Id, "", resetHour: 5);
+        var clock = new Clock();
+        clock.Now = clock.Now.AddMinutes(245); // 04:00 on January 2
+        var saved = _state.Scripts[card.Id];
+        DailyAttemptScope Scope() =>
+            DailyAttemptPolicy.Resolve(_paths, card.Id, "", "desktop:MainDesktop", null, _state, clock.Now);
+        Assert.Equal(5, Scope().ResetHour);
+        Assert.Equal(new DateOnly(2027, 1, 1), Scope().GameDay);
+        Assert.Contains("05:00", card.DailyResetOptions[0]);
+        saved.DailyResetHour = 0;
+        Assert.Equal(0, Scope().ResetHour);
+        Assert.Equal(new DateOnly(2027, 1, 2), Scope().GameDay);
+        Assert.True(QueueRunOptions.TryParse(["--run-projects", card.Id, "--game-day", "2027-01-02"], out var options));
+        var selection = new ProjectQueueSelection(options!, [card], _state, _paths, clock);
+        Assert.NotNull(selection.Validate(card));
+        saved.DailyResetHour = null;
+        Assert.Throws<InvalidOperationException>(() => selection.Validate(card));
+        Assert.Equal(5, Scope().ResetHour);
+        Bind(card.Id, "");
+        Assert.Equal(4, Scope().ResetHour);
+    }
+
+    [Theory]
+    [InlineData(3, 59, 4, 0, null, true)]
+    [InlineData(3, 59, 4, 59, null, true)]
+    [InlineData(4, 59, 5, 0, null, false)]
+    [InlineData(3, 59, 4, 0, 4, false)]
+    [InlineData(4, 59, 5, 0, 0, true)]
+    public void ProgressAndCleanupAgreeWithPlanDay(int startHour, int minute, int nowHour, int nowMinute,
+        int? projectHour, bool active)
+    {
+        _state.DailyResetHour = 4;
+        var card = Card("ok-nte");
+        Bind(card.Id, "", resetHour: 5);
+        _state.Scripts[card.Id].DailyResetHour = projectHour;
+        int Reset(string id) => DailyClaimVerifier.ResolveResetHour(_paths, id, _state);
+        var start = new DateTimeOffset(new DateTime(2027, 1, 2, startHour, minute, 0, DateTimeKind.Local));
+        var now = new DateTimeOffset(new DateTime(2027, 1, 2, nowHour, nowMinute, 0, DateTimeKind.Local));
+        var row = new RunHistoryItem { ScriptId = card.Id, StartedAt = start, EndedAt = start,
+            Status = RunHistoryItemStatus.Succeeded };
+        RunHistoryEntry[] history = [new() { StartedAt = start, EndedAt = start, IsQueueRun = true, Items = [row] }];
+        Assert.Equal(active, DailyResetSchedule.GetLatestItemPerScriptForDay(history, now, _state, Reset).ContainsKey(card.Id));
+        Assert.Equal(active, DailyResetSchedule.GetQueueProgress(history, now, _state, Reset).ContainsKey(card.Id));
+        Assert.Equal(active, GroupSchedulePlanner.SuccessfulProjects(history, now, _state, Reset).Contains(card.Id));
+        DailyResetSchedule.PreserveQueueProgress(history, start, _state, Reset);
+        DailyResetSchedule.PreserveQueueProgress([], now, _state, Reset);
+        Assert.Equal(active, DailyResetSchedule.GetQueueProgress([], now, _state, Reset).ContainsKey(card.Id));
+        Assert.Equal(active, GroupSchedulePlanner.SuccessfulProjects([], now, _state, Reset).Contains(card.Id));
+        Assert.Equal(active, _state.ClearedQueueTasks.Any(t => t.ScriptId == card.Id));
+    }
+
+    [Fact]
     public async Task OneStepPerSelectedProjectInRequestedOrderEvenOutsideTheQueue()
     {
         var omitted = Card("okww", "DailyTask");
@@ -304,8 +360,8 @@ public sealed class ProjectQueueSelectionTests : IDisposable
             StartedAt = now, IsQueueRun = ProjectQueueSelection.TracksQueueProgress(false, list),
             Items = [new() { ScriptId = selected.Id, StartedAt = now, Status = RunHistoryItemStatus.Succeeded }]
         };
-        Assert.True(DailyResetSchedule.GetLatestItemPerScriptForDay([entry], day, _state.DailyResetHour).ContainsKey(selected.Id));
-        Assert.Empty(DailyResetSchedule.GetQueueProgress([entry], day, _state));
+        Assert.True(DailyResetSchedule.GetLatestItemPerScriptForDay([entry], now, _state).ContainsKey(selected.Id));
+        Assert.Empty(DailyResetSchedule.GetQueueProgress([entry], now, _state));
         Assert.Empty(GroupSchedulePlanner.SuccessfulProjects([entry], day, _state));
         Assert.True(ProjectQueueSelection.TracksQueueProgress(false, null));
         Assert.False(ProjectQueueSelection.TracksQueueProgress(true, null));

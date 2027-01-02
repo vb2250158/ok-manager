@@ -32,8 +32,14 @@ public static class DailyClaimVerifier
         }
     }
 
+    public static int? ProfileResetHour(AppPaths paths, string scriptId) => Load(paths, scriptId)?.ResetHour;
+
     public static int ResolveResetHour(AppPaths paths, string scriptId, int fallbackHour) =>
-        Load(paths, scriptId)?.ResetHour ?? DailyResetSchedule.NormalizeResetHour(fallbackHour);
+        ProfileResetHour(paths, scriptId) ?? DailyResetSchedule.NormalizeResetHour(fallbackHour);
+
+    // Preserve existing installations without copying a private profile into the project settings.
+    public static int ResolveResetHour(AppPaths paths, string scriptId, AppState state) =>
+        state.Scripts.GetValueOrDefault(scriptId)?.DailyResetHour ?? ResolveResetHour(paths, scriptId, state.DailyResetHour);
 
     public static string? ResolveAccountKey(AppPaths paths, string scriptId, string targetKey, string? march7thAccountKey)
     {
@@ -124,7 +130,7 @@ public static class DailyClaimVerifier
     }
 
     public static DailyClaimResult Verify(RunHistoryItem item, string? accountKey, DateOnly gameDay,
-        int resetHour, AppPaths paths)
+        int resetHour, AppPaths paths, int? projectResetHour = null)
     {
         try
         {
@@ -143,7 +149,8 @@ public static class DailyClaimVerifier
 
             var profile = Load(paths, item.ScriptId, item.StartedAt);
             var binding = Binding(profile, item.TargetKey, item.March7thAccountKey);
-            if (profile is null || binding?.AccountKey != accountKey || (profile.ResetHour ?? resetHour) != resetHour)
+            if (profile is null || binding?.AccountKey != accountKey ||
+                (projectResetHour ?? profile.ResetHour ?? resetHour) != resetHour)
                 return Unknown("profile-changed");
             if (profile.DailyTasks is null || !profile.DailyTasks.Contains(item.TaskName ?? "", StringComparer.Ordinal))
                 return Unknown("daily-task-unverified");

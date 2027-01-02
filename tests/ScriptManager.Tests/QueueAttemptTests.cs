@@ -106,7 +106,7 @@ public sealed class QueueAttemptTests
         var entry = new RunHistoryEntry { StartedAt = Start, IsQueueRun = true, Items = items };
         var state = new AppState();
         Assert.Empty(GroupSchedulePlanner.SuccessfulProjects([entry], Day, state));
-        Assert.NotEqual(Succeeded, DailyResetSchedule.GetQueueProgress([entry], Day, state)["maa"].Status);
+        Assert.NotEqual(Succeeded, DailyResetSchedule.GetQueueProgress([entry], Start, state)["maa"].Status);
         DailyResetSchedule.PreserveQueueProgress([entry], Start.AddMinutes(5), state);
         Assert.Empty(GroupSchedulePlanner.SuccessfulProjects([], Day, state));
     }
@@ -121,11 +121,11 @@ public sealed class QueueAttemptTests
             new RunHistoryItem { ScriptId = "demo", Status = Succeeded, EndedAt = Start.AddMinutes(1) });
         var entry = new RunHistoryEntry { IsQueueRun = true, Items = [main, child] };
         Assert.NotEqual(main.TargetKey, child.TargetKey);
-        var card = DailyResetSchedule.GetLatestItemPerScriptForDay([entry], Day)["demo"];
+        var card = DailyResetSchedule.GetLatestItemPerScriptForDay([entry], Start, new AppState())["demo"];
         Assert.Equal(Failed, card.Status);
         Assert.Equal("failed", card.ErrorMessage);
         Assert.Equal(Succeeded, child.Status);
-        Assert.Empty(GroupSchedulePlanner.SuccessfulProjects([entry], Day, 5));
+        Assert.Empty(GroupSchedulePlanner.SuccessfulProjects([entry], Day, new AppState()));
     }
 
     [Fact]
@@ -138,8 +138,8 @@ public sealed class QueueAttemptTests
             IsQueueRun = true, StartedAt = start,
             Items = [Result(attempt, "0", Succeeded, start), Result(attempt, "1", Succeeded, start.AddMinutes(2))]
         };
-        Assert.Contains("maa", GroupSchedulePlanner.SuccessfulProjects([entry], Day.AddDays(-1), 5));
-        Assert.Empty(GroupSchedulePlanner.SuccessfulProjects([entry], Day, 5));
+        Assert.Contains("maa", GroupSchedulePlanner.SuccessfulProjects([entry], Day.AddDays(-1), new AppState()));
+        Assert.Empty(GroupSchedulePlanner.SuccessfulProjects([entry], Day, new AppState()));
     }
 
     [Fact]
@@ -162,7 +162,7 @@ public sealed class QueueAttemptTests
                     Result(next, "0", Failed, Start.AddMinutes(1))]
             }, now);
             var history = store.ReadCleanupHistory();
-            Assert.Equal(Failed, DailyResetSchedule.GetQueueProgress(history, Day, state)["maa"].Status);
+            Assert.Equal(Failed, DailyResetSchedule.GetQueueProgress(history, now, state)["maa"].Status);
             DailyResetSchedule.PreserveQueueProgress(history, now, state);
             Assert.Empty(state.ClearedQueueTasks);
             await new StateStoreService(paths).SaveAsync(state);
@@ -193,8 +193,8 @@ public sealed class QueueAttemptTests
             StartedAt = Start, IsQueueRun = false,
             Items = [Result(new QueueAttempt(Start, 1), "0", Succeeded)]
         };
-        Assert.Empty(GroupSchedulePlanner.SuccessfulProjects([entry, single], Day, 5));
+        Assert.Empty(GroupSchedulePlanner.SuccessfulProjects([entry, single], Day, new AppState()));
         entry.Items.RemoveAt(0);
-        Assert.Contains("maa", GroupSchedulePlanner.SuccessfulProjects([entry], Day, 5));
+        Assert.Contains("maa", GroupSchedulePlanner.SuccessfulProjects([entry], Day, new AppState()));
     }
 }

@@ -103,6 +103,7 @@ public static partial class OfficialLauncher
         private readonly StartupOrigin _origin;
         private readonly Window _client;
         private readonly DailyAttemptScope _scope;
+        private readonly int? _projectResetHour;
         private readonly AppPaths _paths;
         private readonly long _generation;
         private readonly string _binding;
@@ -115,10 +116,11 @@ public static partial class OfficialLauncher
         private SilverSession? _owned;
 
         private SilverRestart(OfficialLauncherProfile profile, StartupOrigin origin, Window client,
-            DailyAttemptScope scope, AppPaths paths, long generation, string binding)
+            DailyAttemptScope scope, AppPaths paths, long generation, string binding, int? projectResetHour)
         {
             (_profile, _origin, _client, _scope, _paths, _generation, _binding) =
                 (profile, origin, client, scope, paths, generation, binding);
+            _projectResetHour = projectResetHour;
             _reply = new(client, Guid.NewGuid().ToString("N"));
         }
 
@@ -137,10 +139,11 @@ public static partial class OfficialLauncher
             !string.IsNullOrWhiteSpace(scope.AccountKey) && DailyResetSchedule.GetLogicalDate(now, scope.ResetHour) == scope.GameDay;
 
         // Keep the private entry points and both binding files out of reports.
-        internal static string? Binding(AppPaths paths, DailyAttemptScope scope, OfficialLauncherProfile profile)
+        internal static string? Binding(AppPaths paths, DailyAttemptScope scope, OfficialLauncherProfile profile,
+            int? projectResetHour = null)
         {
             if (DailyClaimVerifier.ResolveDailyDesktopAccount(paths, "ok-spa", scope.TaskName!, null) != scope.AccountKey ||
-                DailyClaimVerifier.ResolveResetHour(paths, "ok-spa", scope.ResetHour) != scope.ResetHour) return null;
+                (projectResetHour ?? DailyClaimVerifier.ResolveResetHour(paths, "ok-spa", scope.ResetHour)) != scope.ResetHour) return null;
             var root = Path.Combine(paths.BaseDirectory, "custom");
             using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             foreach (var file in new[] { "official-launchers/ok-spa.json", "claim-profiles/ok-spa.json",
@@ -183,8 +186,9 @@ public static partial class OfficialLauncher
                     DesktopInputs.SoleRun() is not { } generation || !WeGameRecovery.IsGameDesktop() ||
                     FindBoundClient(profile, out _) is not { } client || !IsNewClient("ok-spa", origin, client) ||
                     !CaptureWindowIdentity.FromHelper(helper).Matches(client.Pid, client.Handle, client.Created, client.Image) ||
-                    Binding(paths, scope, profile) is not { } binding) return null;
-                var restart = new SilverRestart(profile, origin, client, scope, paths, generation, binding);
+                    Binding(paths, scope, profile, manifest.ProjectResetHour) is not { } binding) return null;
+                var restart = new SilverRestart(profile, origin, client, scope, paths, generation, binding,
+                    manifest.ProjectResetHour);
                 if (!restart.SameChain(origin, client) || Bootstraps() is not [var boot]) return null;
                 restart._originalBoot = boot;
                 restart._owned = owned;
@@ -212,7 +216,7 @@ public static partial class OfficialLauncher
         {
             token.ThrowIfCancellationRequested();
             if (DesktopInputs.SoleRun() != _generation || !WeGameRecovery.IsGameDesktop() ||
-                binding && Binding(_paths, _scope, _profile) != _binding ||
+                binding && Binding(_paths, _scope, _profile, _projectResetHour) != _binding ||
                 DailyResetSchedule.GetLogicalDate(DateTimeOffset.Now, _scope.ResetHour) != _scope.GameDay) throw SilverStopped();
             token.ThrowIfCancellationRequested();
             if (Environment.TickCount64 >= _deadline) throw new TimeoutException("白银之城更新后等待新窗口超时。");

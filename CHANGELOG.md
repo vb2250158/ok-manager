@@ -3,7 +3,11 @@
 Each release has a `## vX.Y.Z (YYYY-MM-DD)` section. The release workflow copies the section of the
 tagged version into the GitHub release notes, and OK-Manager shows it as the update notes.
 
-## Unreleased · 0.1.69 fork
+## Unreleased · 0.1.71 fork
+
+- When Silver Palace is already bound to ok-spa, prevent an accidental switch to MaaSP. Unbound installations keep the original MaaSP entry.
+- Recheck the active HoYoPlay game page and controls before starting or updating. For Wuthering Waves, avoid reopening the launcher during updates or after detecting the client while still allowing the same minimized window to be restored.
+- Project cards, missed runs, attempt counts and claim checks use the same local reset time. Projects without an explicit time inherit their existing claim profile before the global setting. Report cleanup preserves today's progress.
 
 - Keep manual `--run-projects` requests separate from the saved queue and its power action. Apply explicit skip options per target, count confirmed helper starts and verify reward screenshots against the replay.
 - Recheck scheduled tasks after update checks and between plan steps. Use each project's reset hour and keep the original time on each scheduled run.
@@ -15,6 +19,16 @@ tagged version into the GitHub release notes, and OK-Manager shows it as the upd
 - For Zenless Zone Zero and Honkai: Star Rail, choose the game page once and recheck the selected game and launcher controls before starting or updating.
 - For Azur Promilia, recognize a verified launcher upgrade in the same installation folder. Keep the saved entry and wait for an idle desktop before requesting focus.
 - For Wuthering Waves, a failed main desktop launch can show which launcher action ran and whether the manager saw the client process or window.
+
+## v0.1.71 (2027-01-02)
+
+- Project cards on the Scripts page can now be dragged directly into or out of the execution queue at the drop position, including into empty groups.
+
+## v0.1.70 (2027-01-02)
+
+- Added MaaSP for Silver Palace, with installation and automatic updates from MirrorChyan or GitHub, optional Child Session support, and accurate queue result detection. Thanks to @ArsvineZhu (#169).
+- Each project can now override the global daily reset hour under **More** on its project card. The per-project reset time is used consistently for daily status, "succeed once per day" deduplication, and missed-plan catch-up.
+- Fixed the scrollbar on the Reports page overlapping daily group statistics and card borders.
 
 ## v0.1.69 (2027-01-01)
 

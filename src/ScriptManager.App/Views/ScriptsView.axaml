@@ -157,6 +157,20 @@
             <Setter Property="Width" Value="NaN" />
             <Setter Property="Margin" Value="0,10,0,0" />
         </Style>
+        <Style Selector="Border.queue-drop-zone">
+            <Setter Property="Background" Value="{DynamicResource ProjectFooter}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ProjectFieldStroke}" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="MinHeight" Value="56" />
+            <Setter Property="Padding" Value="14,12" />
+            <Setter Property="Opacity" Value="0.85" />
+        </Style>
+        <Style Selector="Border.queue-drop-zone.active">
+            <Setter Property="Background" Value="{DynamicResource ProjectAction}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+            <Setter Property="Opacity" Value="1" />
+        </Style>
     </UserControl.Styles>
 
     <Grid>
@@ -247,7 +261,18 @@
 
             <!-- 项目列表卡片 -->
             <ScrollViewer Classes="project-list" Classes.loading="{Binding IsLoading}" IsVisible="{Binding HasProjects}" Padding="0,0,14,0">
-                <!-- 拖动卡片可调整顺序（队列也按此顺序执行），见 ScriptsView.axaml.cs -->
+                <StackPanel>
+                <!-- 空队列拖放区：当队列为空时可直接将下方项目卡片拖入此处加入队列 -->
+                <Border x:Name="EmptyQueueDropZone"
+                        Classes="queue-drop-zone"
+                        IsVisible="{Binding ShowEmptyQueueDropZone}"
+                        Margin="0,4,0,8">
+                    <TextBlock Text="{Binding [Scripts_DropToQueueHint], Source={x:Static loc:Loc.Instance}}"
+                               Classes="muted"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center" />
+                </Border>
+                <!-- 拖动卡片可调整顺序，或在「队列中」与「未加入队列」之间拖放，见 ScriptsView.axaml.cs -->
                 <ItemsControl x:Name="ProjectList" ItemsSource="{Binding Scripts}">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:ScriptItemViewModel">
@@ -542,6 +567,11 @@
                                                           SelectedItem="{Binding SelectedQueueTimeoutOption}"
                                                           AutomationProperties.Name="{Binding [Scripts_QueueTimeoutTooltip], Source={x:Static loc:Loc.Instance}}"
                                                           ToolTip.Tip="{Binding [Scripts_QueueTimeoutTooltip], Source={x:Static loc:Loc.Instance}}" />
+                                                <ComboBox MinWidth="140" VerticalAlignment="Center"
+                                                          ItemsSource="{Binding DailyResetOptions}"
+                                                          SelectedIndex="{Binding DailyResetIndex, Mode=TwoWay}"
+                                                          AutomationProperties.Name="{Binding [Settings_DailyResetTitle], Source={x:Static loc:Loc.Instance}}"
+                                                          ToolTip.Tip="{Binding [Scripts_ResetTooltip], Source={x:Static loc:Loc.Instance}}" />
                                                 <ComboBox Width="140"
                                                           VerticalAlignment="Center"
                                                           IsVisible="{Binding ShowResolution}"
@@ -623,6 +653,17 @@
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
+                <!-- 全部项目都在队列中时，拖动队列卡片到此区域可移出队列 -->
+                <Border x:Name="EmptyUnqueuedDropZone"
+                        Classes="queue-drop-zone"
+                        IsVisible="False"
+                        Margin="0,4,0,8">
+                    <TextBlock Text="{Binding [Scripts_DropToUnqueuedHint], Source={x:Static loc:Loc.Instance}}"
+                               Classes="muted"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center" />
+                </Border>
+                </StackPanel>
             </ScrollViewer>
         </DockPanel>
 

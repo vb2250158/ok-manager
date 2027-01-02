@@ -44,6 +44,10 @@ public static partial class OfficialLauncher
         private KuroFrame? _previous;
         private uint _input;
         private bool _updated, _progress;
+        private Window? _updatingHost;
+        private bool _busy;
+        internal Func<KuroPresence>? Probe { get; init; }
+        internal Func<Window, bool>? CanRestore { get; init; }
 
         // One poller. A timeout snapshots these fixed codes without waiting for UIA.
         private volatile string _stage = "no-call";
@@ -61,6 +65,34 @@ public static partial class OfficialLauncher
         {
             Seen(state.Client, state.ClientRunning);
             if (started) return state;
+            // Generic "checking" or download text bars a second root, not a real first Update.
+            if (state.Step == Step.Wait && state.SilverWait == SilverStage.Update)
+            {
+                _busy = true;
+                _updatingHost ??= state.LauncherOwner;
+            }
+            if (state.Invoke != null)
+            {
+                if (_client is "process" or "window") return new(Step.Wait, Reason: "等待鸣潮游戏窗口出现");
+                if ((_busy && state.Step is Step.Launch or Step.Select) || (_updated && state.Step == Step.Update))
+                    return new(Step.Wait, Reason: "等待鸣潮官方更新完成");
+                // Recheck after the UIA read. Do not consume an attempt for an unverified process.
+                if (Probe?.Invoke() is { } seen && seen != KuroPresence.Absent)
+                {
+                    Anchor = null;
+                    _client = seen == KuroPresence.Bound ? "process" : "unknown";
+                    return new(Step.Wait, Reason: "复核鸣潮游戏进程") { ClientRunning = seen == KuroPresence.Bound };
+                }
+                if (state.Step == Step.Restore && (state.LauncherOwner is not { } owner ||
+                    _busy && _updatingHost != owner || CanRestore?.Invoke(owner) == false))
+                    return new(Step.Wait, Reason: "复核鸣潮启动器窗口");
+                if (state.Step == Step.Update)
+                {
+                    _busy = true;
+                    _updatingHost = state.LauncherOwner;
+                }
+            }
+            if (state.Step == Step.Update && state.Invoke == null) return state;
             Track(state);
             if (state.Step is not (Step.Start or Step.Update) || state.Invoke is not { } send) return state;
             return state with { Invoke = () => Invoke(state.Step == Step.Start ? "entry" : "update", send) };
@@ -175,22 +207,46 @@ public static partial class OfficialLauncher
         return new(KuroPhase.Prompt, modal, main, title, body);
     }
 
-    // Client images can momentarily be unreadable. A same-name process in this session still rules out a retry.
-    private static bool KuroClientAbsent(OfficialLauncherProfile profile)
+    internal enum KuroPresence { Uncertain, Absent, Bound }
+
+    // Only the bound client in this session is a lasting observation. A helper, an
+    // unreadable image or a different installation blocks this poll and is checked again.
+    internal static KuroPresence ClassifyKuroClient(string expected, Func<IEnumerable<string?>> images)
     {
-        using var self = Process.GetCurrentProcess();
-        foreach (var image in new[] { profile.ClientPath, "Wuthering Waves.exe" })
+        var result = KuroPresence.Absent;
+        try
         {
-            var processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(image));
-            try
+            foreach (var path in images())
             {
-                if (processes.Any(p => p.SessionId == self.SessionId)) return false;
+                if (string.Equals(path, expected, StringComparison.OrdinalIgnoreCase)) return KuroPresence.Bound;
+                result = KuroPresence.Uncertain;
             }
-            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { return false; }
-            finally { foreach (var process in processes) process.Dispose(); }
         }
-        return true;
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or
+            ArgumentException or UnauthorizedAccessException) { return KuroPresence.Uncertain; }
+        return result;
     }
+
+    private static KuroPresence ProbeKuroClient(OfficialLauncherProfile profile)
+    {
+        IEnumerable<string?> Images()
+        {
+            using var self = Process.GetCurrentProcess();
+            foreach (var image in new[] { profile.ClientPath, "Wuthering Waves.exe" })
+            {
+                var processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(image));
+                try
+                {
+                    foreach (var p in processes)
+                        if (p.SessionId == self.SessionId) yield return GameGpuPreferenceService.QueryImagePath(p.Id);
+                }
+                finally { foreach (var process in processes) process.Dispose(); }
+            }
+        }
+        return ClassifyKuroClient(Path.GetFullPath(profile.ClientPath), Images);
+    }
+
+    private static bool KuroClientAbsent(OfficialLauncherProfile profile) => ProbeKuroClient(profile) == KuroPresence.Absent;
 
     internal static bool SameKuroWindow(KuroAnchor anchor, Window? host, nint foreground, long created,
         string? renderer, bool noClient) =>

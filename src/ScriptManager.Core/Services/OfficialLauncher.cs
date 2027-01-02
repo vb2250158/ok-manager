@@ -62,7 +62,7 @@ public static partial class OfficialLauncher
             var bound = id switch
             {
                 "nkas" => "custom-ok-nikke-cn",
-                "ok-sp" or "ok-sp-xicheng-z" => "ok-spa",
+                "ok-sp" or "ok-sp-xicheng-z" or "maasp" => "ok-spa",
                 "maaend" => "ok-end-field",
                 _ => null
             };

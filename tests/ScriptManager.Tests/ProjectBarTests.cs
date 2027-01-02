@@ -33,6 +33,40 @@ public sealed class ProjectBarTests : IDisposable
         new(_paths, new ManifestService(_paths), new StateStoreService(_paths), state,
             new QueueViewModel(new PowerCountdownViewModel()));
 
+    [Fact]
+    public async Task ProjectResetPickerPersistsMidnightAndCanReturnToInheritance()
+    {
+        var state = new AppState { DailyResetHour = 4, AddedProjectIds = [_manifest.Id] };
+        var list = CreateList(state);
+        list.ApplyManifests(new([_manifest], []));
+        var item = Assert.Single(list.Scripts);
+        Assert.Equal(25, item.DailyResetOptions.Count);
+        Assert.Null(item.DailyResetHour);
+        var at = new DateTimeOffset(new DateTime(2026, 12, 15, 2, 0, 0, DateTimeKind.Local));
+        var today = DateOnly.FromDateTime(at.LocalDateTime);
+        Assert.Equal(today.AddDays(-1), DailyResetSchedule.GetProjectDate(state, item.Id, at));
+
+        var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        list.DailyResetHourChanged += () => saved.TrySetResult();
+        item.DailyResetIndex = 1;
+        await saved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var store = new StateStoreService(_paths);
+        var loaded = store.Load();
+        var restored = new ScriptItemViewModel(_manifest, loaded.Scripts[item.Id], _paths);
+        restored.RefreshLocalization();
+        Assert.Equal(0, restored.DailyResetHour);
+        Assert.Equal(today, DailyResetSchedule.GetProjectDate(loaded, item.Id, at));
+
+        saved = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        item.DailyResetIndex = 0;
+        await saved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        loaded = store.Load();
+        Assert.Null(loaded.Scripts[item.Id].DailyResetHour);
+        Assert.Equal(today.AddDays(-1), DailyResetSchedule.GetProjectDate(loaded, item.Id, at));
+        loaded.DailyResetHour = 1;
+        Assert.Equal(today, DailyResetSchedule.GetProjectDate(loaded, item.Id, at));
+    }
+
     [Theory]
     [InlineData("OK-WW（鸣潮自动化）", "OK-WW", "鸣潮自动化")]
     [InlineData("OK-WW (Wuthering Waves)", "OK-WW", "Wuthering Waves")]

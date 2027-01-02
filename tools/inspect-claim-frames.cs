@@ -89,7 +89,7 @@ static int InspectReceipts(string[] args)
             var native = id == March7thQueueArguments.ScriptId ? saved.March7thAccount : null;
             LocalPath(root, $"custom/claim-profiles/{id}.json");
             var account = DailyClaimVerifier.ResolveDailyDesktopAccount(paths, id, task, native);
-            var scope = DailyAttemptPolicy.Resolve(paths, id, task, target, native, state.DailyResetHour, now);
+            var scope = DailyAttemptPolicy.Resolve(paths, id, task, target, native, state, now);
             if (account is null || scope.AccountKey != account) return new("binding-unavailable");
             if (scope.GameDay != day) return new("scope-changed");
 
@@ -113,7 +113,8 @@ static int InspectReceipts(string[] args)
             foreach (var row in selected.OrderByDescending(r => r.EndedAt))
             {
                 var claim = DailyAttemptPolicy.VerifySafely(row,
-                    r => DailyClaimVerifier.Verify(r, account, day, scope.ResetHour, paths));
+                    r => DailyClaimVerifier.Verify(r, account, day, scope.ResetHour, paths,
+                        state.Scripts.GetValueOrDefault(id)?.DailyResetHour));
                 if (DailyAttemptPolicy.ShouldSkip(new(SkipIfDone: true), scope, [row], [], now, _ => claim))
                     return new("verified", count, scope, unfinished);
                 image |= claim is { ScreenshotMatched: true, Reason: "process-not-verified" };
@@ -137,7 +138,7 @@ static int InspectReceipts(string[] args)
             if (row.Scope is { } s && (DailyResetSchedule.GetLogicalDate(end, s.ResetHour) != day ||
                 DailyClaimVerifier.ResolveDailyDesktopAccount(paths, ids[i], s.TaskName!,
                     ids[i] == March7thQueueArguments.ScriptId ? March7thQueueArguments.Current : null) != s.AccountKey ||
-                DailyClaimVerifier.ResolveResetHour(paths, ids[i], state.DailyResetHour) != s.ResetHour))
+                DailyClaimVerifier.ResolveResetHour(paths, ids[i], state) != s.ResetHour))
                 results[i] = new("scope-changed");
         }
         for (int i = 0; i < results.Length; i++)

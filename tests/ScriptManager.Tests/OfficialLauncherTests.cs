@@ -43,6 +43,29 @@ public sealed class OfficialLauncherTests : IDisposable
         Assert.Contains("本体", new AppPaths(_root.FullName).ResolveLaunch(custom).Error);
     }
 
+    [Theory]
+    [InlineData("maasp", false, true)]
+    [InlineData("maasp", true, true)]
+    [InlineData("MaaSP", true, true)]
+    [InlineData("ok-sp", true, true)]
+    [InlineData("ok-sp-xicheng-z", false, true)]
+    [InlineData("maasp-local", true, false)]
+    public void SilverPalaceAlternativesCannotReplaceABoundAssistant(string id, bool queued, bool alternative)
+    {
+        var paths = new AppPaths(_root.FullName);
+        var manifest = new ScriptManifest { Id = id, Executable = "MaaSilverPalace.exe", IsQueueRun = queued };
+        var arguments = queued ? "--autostart --quit-after-run" : "";
+        var original = paths.ResolveSessionLaunch(manifest, arguments);
+        Assert.Null(original.Error);
+        Assert.False(Supports(id));
+
+        Bind("ok-spa", new(Local("Launcher.exe"), Local("SilverPalaceClient-Win64-Shipping.exe")));
+        var resolved = paths.ResolveSessionLaunch(manifest, arguments);
+        if (alternative) Assert.Contains("未绑定", resolved.Error);
+        else Assert.Null(resolved.Error);
+        Assert.Equal(original.ExecutablePath, resolved.ExecutablePath);
+    }
+
     [Fact]
     public void SilverPalaceVersionedWindowHostIsOnlyAnObservationTarget()
     {

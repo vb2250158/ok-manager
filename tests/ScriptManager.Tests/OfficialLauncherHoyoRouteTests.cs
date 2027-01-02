@@ -13,6 +13,190 @@ public sealed class OfficialLauncherHoyoRouteTests
     private static readonly Rectangle Label = new(1560, 931, 108, 36);
 
     [Theory]
+    [InlineData("Start", false)]
+    [InlineData("Update", false)]
+    [InlineData("Start", true)]
+    [InlineData("Update", true)]
+    public async Task RecheckHoyoActionAfterClientLookup(string name, bool recovers)
+    {
+        var step = Enum.Parse<Step>(name);
+        var calls = new List<int>();
+        var n = 0;
+        var reads = 0;
+        var checkedAt = 0;
+        var progress = new HoyoProgress { BoundClientRunning = () => { checkedAt = n; return false; } };
+        Observation Poll()
+        {
+            var sample = ++n;
+            if (n is 5 or 6) return Ready;
+            if (n > 6) throw new InvalidOperationException();
+            var action = new Observation(step, () => calls.Add(-sample), LauncherOwner: Host)
+            {
+                Control = new(Host, step, "42.1", new(1560, 931, 108, 36))
+            };
+            Observation Fresh()
+            {
+                Assert.Equal(sample, checkedAt);
+                reads++;
+                return action with
+                {
+                    HoyoPage = new(recovers && sample > 2 ? "Tab+Route" : "Tab", () => throw new InvalidOperationException()),
+                    Invoke = () => calls.Add(sample)
+                };
+            }
+            return action with { HoyoPage = new("Tab+Route", Fresh) };
+        }
+        Assert.Equal(Client, await WaitForClientAsync(Poll, _ => Task.CompletedTask, _ => { },
+            default, hoyo: progress));
+        Assert.Equal(2, reads);
+        Assert.Equal(recovers ? [4] : Array.Empty<int>(), calls);
+        var receipt = step == Step.Start ? progress.Receipt!.Start : progress.Receipt!.Update;
+        Assert.Equal(recovers ? HoyoAction.Submitted : HoyoAction.NotAttempted, receipt);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExpiryOrCancellationInsideTheLastReadDoesNotSubmit(bool cancel)
+    {
+        using var cts = new CancellationTokenSource();
+        var progress = new HoyoProgress();
+        var calls = 0;
+        var reads = 0;
+        var sample = new Observation(Step.Start, () => calls++, LauncherOwner: Host)
+        {
+            Control = new(Host, Step.Start, "42.1", new(1560, 931, 108, 36))
+        };
+        Observation Read()
+        {
+            reads++;
+            if (cancel) cts.Cancel();
+            else progress.Deadline = Environment.TickCount64;
+            return sample with { HoyoPage = new("Tab", Read) };
+        }
+        var current = sample with { HoyoPage = new("Tab", Read) };
+        var n = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WaitForClientAsync(
+            () => ++n <= 2 ? current : throw new InvalidOperationException(),
+            _ => Task.CompletedTask, _ => { }, cts.Token, hoyo: progress));
+        Assert.Equal(1, reads);
+        Assert.Equal(0, calls);
+        Assert.Equal(HoyoAction.NotAttempted, progress.Receipt!.Start);
+    }
+
+    [Theory]
+    [InlineData("Start")]
+    [InlineData("Update")]
+    public async Task AClientSeenOnlyDuringFinalInspectionPreventsLaterRetries(string name)
+    {
+        var step = Enum.Parse<Step>(name);
+        var calls = 0;
+        var lookups = 0;
+        var n = 0;
+        var running = false;
+        var progress = new HoyoProgress { BoundClientRunning = () => { lookups++; return running; } };
+        var sample = new Observation(step, () => calls++, LauncherOwner: Host)
+        {
+            Control = new(Host, step, "42.1", new(1560, 931, 108, 36))
+        };
+        Observation Read()
+        {
+            running = true;
+            return sample with { HoyoPage = new("Tab", Read, () => throw new InvalidOperationException()) };
+        }
+        Observation Poll()
+        {
+            if (++n is 5 or 6) return Ready;
+            if (n > 6) throw new InvalidOperationException();
+            if (n == 3) Assert.Equal(HoyoClient.ProcessSeen, progress.Receipt!.Client);
+            running = false;
+            return sample with { HoyoPage = new("Tab", Read) };
+        }
+        Assert.Equal(Client, await WaitForClientAsync(Poll, _ => Task.CompletedTask, _ => { }, default, hoyo: progress));
+        Assert.Equal(2, lookups);
+        Assert.Equal(0, calls);
+        Assert.Equal(HoyoAction.NotAttempted, progress.Receipt!.Start);
+        Assert.Equal(HoyoAction.NotAttempted, progress.Receipt!.Update);
+    }
+
+    private sealed class HoyoClock : TimeProvider
+    {
+        internal DateTimeOffset Now = new(new DateTime(2027, 1, 2, 3, 59, 59, DateTimeKind.Local));
+        public override DateTimeOffset GetUtcNow() => Now.ToUniversalTime();
+    }
+
+    [Theory]
+    [InlineData("refresh")]
+    [InlineData("process")]
+    [InlineData("button")]
+    public async Task DoNotSubmitIfTheGameDayChangesAtTheActionBoundary(string edge)
+    {
+        var clock = new HoyoClock();
+        var day = new ProjectGameDay(new(2027, 1, 1), 4, clock);
+        var n = 0;
+        var calls = 0;
+        var checks = 0;
+        void Tick(string point)
+        {
+            if (edge == point) clock.Now = clock.Now.AddSeconds(2);
+        }
+        var progress = new HoyoProgress
+        {
+            BoundClientRunning = () => { if (++checks == 2) Tick("process"); return false; }
+        };
+        var sample = new Observation(Step.Start, () => calls++, LauncherOwner: Host)
+        {
+            Control = new(Host, Step.Start, "42.1", new(1560, 931, 108, 36))
+        };
+        Observation Read()
+        {
+            Tick("refresh");
+            return sample with { HoyoPage = new("Tab", Read, Button) };
+        }
+        Observation Button()
+        {
+            Tick("button");
+            return sample with { HoyoPage = new("Tab", Read) };
+        }
+        var current = sample with { HoyoPage = new("Tab", Read) };
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => WaitForClientAsync(
+            () => ++n <= 2 ? current : Ready, _ => Task.CompletedTask, _ => { }, default,
+            hoyo: progress, requestedDay: day));
+        Assert.Contains("2027-01-01", error.Message);
+        Assert.Equal(2, n);
+        Assert.Equal(0, calls);
+        Assert.Equal(HoyoAction.NotAttempted, progress.Receipt!.Start);
+    }
+
+    [Fact]
+    public async Task ChangingButtonOrPageIsNotASecondConfirmation()
+    {
+        var shared = new Observation(Step.Start, () => { }, LauncherOwner: Host)
+        {
+            HoyoPage = new("Tab", () => null),
+            Control = new(Host, Step.Start, "42.1", new(1560, 931, 108, 36))
+        };
+        var n = 0;
+        var calls = new List<int>();
+        Observation Poll()
+        {
+            var frame = ++n;
+            if (frame is 5 or 6) return Ready;
+            if (frame > 6) throw new InvalidOperationException();
+            var source = frame == 1 ? "Tab+Route" : "Tab";
+            Observation? Read() => shared with
+            {
+                Control = frame == 3 ? shared.Control! with { Runtime = "other" } : shared.Control,
+                Invoke = () => calls.Add(frame)
+            };
+            return shared with { HoyoPage = new(source, Read) };
+        }
+        Assert.Equal(Client, await WaitForClientAsync(Poll, _ => Task.CompletedTask, _ => { },
+            default, hoyo: new()));
+        Assert.Empty(calls);
+    }
+
+    [Theory]
     [InlineData("LLLLCC", "L")]
     [InlineData("LMTTCC", "LT")]
     [InlineData("MLTTCC", "MT")]

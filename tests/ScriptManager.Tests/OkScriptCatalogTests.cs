@@ -77,6 +77,7 @@ public sealed class OkScriptCatalogTests : IDisposable
     [InlineData("ok-kes", new[] { "ok-kes-win32-China-setup.exe", "ok-kes-win32-online-setup.exe" }, "ok-kes-win32-China-setup.exe")]
     [InlineData("ok-sp", new[] { "ok-sp-win32-Standard-setup-0.2.0-http-update.exe", "ok-sp-win32-Standard-setup-0.2.0.exe", "ok-sp-win32-Standard-full-v0.2.0.zip", "ok-sp-win32-Standard-update.json" }, "ok-sp-win32-Standard-full-v0.2.0.zip")]
     [InlineData("ok-sp-xicheng-z", new[] { "ok-sp-win32-Windows-setup-0.0.30-http-update.exe", "ok-sp-win32-Windows-full-v0.0.30.zip" }, "ok-sp-win32-Windows-full-v0.0.30.zip")]
+    [InlineData("maasp", new[] { "MaaSilverPalace-Setup-win-x86_64-1.1.3.zip", "MaaSilverPalace-linux-x86_64-1.1.3.zip", "MaaSilverPalace-win-x86_64-1.1.3.zip" }, "MaaSilverPalace-win-x86_64-1.1.3.zip")]
     [InlineData("ok-spa", new[] { "ok-spa-win32-Global-setup-0.15.3.exe", "ok-spa-win32-Global-patch-v0.15.2-v0.15.3.zip", "ok-spa-win32-Global-full-v0.15.3.zip" }, "ok-spa-win32-Global-full-v0.15.3.zip")]
     [InlineData("ok-star-resonance", new[] { "ok-star-resonance-win32-China-setup.exe", "ok-star-resonance-win32-Global-setup.exe", "ok-star-resonance-win32.zip" }, "ok-star-resonance-win32-China-setup.exe")]
     [InlineData("ok-onmyoji", new[] { "ok-Onmyoji-win32-China-setup.exe", "ok-Onmyoji-win32-Global-setup.exe", "ok-Onmyoji-win32-online-setup.exe" }, "ok-Onmyoji-win32-China-setup.exe")]

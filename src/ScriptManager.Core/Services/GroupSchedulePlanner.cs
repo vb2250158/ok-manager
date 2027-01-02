@@ -118,13 +118,17 @@ public sealed record ScheduledBatch(DateTime Slot, IReadOnlyList<ScheduleGroup> 
     /// What counts as already done. A run caught up after the daily reset belongs to the day it runs on,
     /// and also skips what succeeded on the day it was planned for, as it would have done on time.
     /// </summary>
-    public Func<string, DateTime, bool> DoneBy(Func<DateOnly, IReadOnlySet<string>> successful, DateTimeOffset now, int resetHour)
+    public Func<string, DateTime, bool> DoneBy(Func<DateOnly, IReadOnlySet<string>> successful, DateTimeOffset now, AppState state)
     {
-        DateOnly Day(DateTimeOffset time) => DailyResetSchedule.GetLogicalDate(time, resetHour);
-        var today = Day(now);
-        var done = Groups.Select(plan => Day(new DateTimeOffset(SlotOf(plan)))).Append(today).Distinct()
-            .ToDictionary(day => day, successful);
-        return (id, slot) => done[today].Contains(id) || done[Day(new DateTimeOffset(slot))].Contains(id);
+        // Cache by logical date, resolving both timestamps with the project's own reset.
+        var done = new Dictionary<DateOnly, IReadOnlySet<string>>();
+        bool Completed(string id, DateTimeOffset time)
+        {
+            var day = DailyResetSchedule.GetProjectDate(state, id, time);
+            if (!done.TryGetValue(day, out var ids)) done[day] = ids = successful(day);
+            return ids.Contains(id);
+        }
+        return (id, slot) => Completed(id, now) || Completed(id, new DateTimeOffset(slot));
     }
 
     private static IEnumerable<PlanTasks> TimelineSteps(ScheduleGroup plan, DateTime slot) =>
@@ -269,14 +273,12 @@ public static class GroupSchedulePlanner
             t.ActiveTimeOfDay == fired.TimeOfDay) && IsFinalSlot(settings, fired);
     }
 
-    public static HashSet<string> SuccessfulProjects(IEnumerable<RunHistoryEntry> history, DateOnly day, AppState state)
-    {
-        var completed = SuccessfulProjects(history, day, state.DailyResetHour);
-        if (state.ClearedProgressAt is { } cleared &&
-            DailyResetSchedule.GetLogicalDate(cleared, state.DailyResetHour) == day)
-            completed.UnionWith(state.ClearedSuccessfulProjects);
-        return completed;
-    }
+    public static HashSet<string> SuccessfulProjects(IEnumerable<RunHistoryEntry> history, DateOnly day, AppState state) =>
+        SuccessfulAttempts(history, state).Where(a => DailyResetSchedule.GetProjectDate(state, a.Id, a.Start) == day)
+            .Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    public static HashSet<string> SuccessfulProjects(IEnumerable<RunHistoryEntry> history, DateTimeOffset now, AppState state) =>
+        SuccessfulProjects(history, now, state, id => DailyResetSchedule.GetProjectHour(state, id));
 
     public static HashSet<string> SuccessfulProjects(IEnumerable<RunHistoryEntry> history, DateOnly day, int resetHour)
         => SuccessfulAttempts(history).Where(a => DailyResetSchedule.GetLogicalDate(a.Start, resetHour) == day)
@@ -302,13 +304,11 @@ public static class GroupSchedulePlanner
                 completed.Add(id);
         }
 
-        foreach (var (id, start) in SuccessfulAttempts(history)) Check(id, start);
-        if (state.ClearedProgressAt is { } cleared)
-            foreach (var id in state.ClearedSuccessfulProjects) Check(id, cleared);
+        foreach (var (id, start) in SuccessfulAttempts(history, state)) Check(id, start);
         return completed;
     }
 
-    private static IEnumerable<(string Id, DateTimeOffset Start)> SuccessfulAttempts(IEnumerable<RunHistoryEntry> history)
+    private static IEnumerable<(string Id, DateTimeOffset Start)> SuccessfulAttempts(IEnumerable<RunHistoryEntry> history, AppState? state = null)
     {
         foreach (var entry in history.Where(e => e.IsQueueRun))
         foreach (var result in QueueAttempt.Results(entry.Items))
@@ -316,5 +316,7 @@ public static class GroupSchedulePlanner
             if (result.Status == RunHistoryItemStatus.Succeeded)
                 yield return (result.ScriptId, result.StartedAt == default ? entry.StartedAt : result.StartedAt);
         }
+        if (state?.ClearedProgressAt is { } cleared)
+            foreach (var id in state.ClearedSuccessfulProjects) yield return (id, cleared);
     }
 }

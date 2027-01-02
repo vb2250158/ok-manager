@@ -196,6 +196,128 @@ public class ScheduleCatchUpTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LateSuccessExpiresAtEachProjectResetEvenAfterCleanup(bool clearReports)
+    {
+        var state = new AppState { DailyResetHour = 5 };
+        var plans = new List<ScheduleGroup>();
+        foreach (var hour in new[] { 0, 4, 5 })
+        {
+            var id = $"game{hour}";
+            state.Scripts[id] = new InstalledScriptState { ScriptId = id, DailyResetHour = hour };
+            var plan = Plan(id, id, $"{hour:D2}:00", "06:00");
+            plan.SkipCompleted = true;
+            plans.Add(plan);
+        }
+        var settings = Settings([.. plans]);
+        var history = new List<RunHistoryEntry>();
+
+        string[] Dispatch(DateTime at, bool catchUp = false)
+        {
+            var batch = GroupSchedulePlanner.FindDue(settings, at)!;
+            Assert.Equal(catchUp, batch.IsCatchUp);
+            var done = batch.DoneBy(day => GroupSchedulePlanner.SuccessfulProjects(history, day, state), at, state);
+            var ids = batch.BuildFlows(done, _ => true).SelectMany(f => f.Projects).Select(p => p.Id).ToArray();
+            batch.MarkFired();
+            if (ids.Length > 0)
+                history.Add(new RunHistoryEntry
+                {
+                    IsQueueRun = true, StartedAt = at,
+                    Items = ids.Select(id => new RunHistoryItem
+                    {
+                        ScriptId = id, StartedAt = at, Status = RunHistoryItemStatus.Succeeded
+                    }).ToList()
+                });
+            return ids;
+        }
+
+        // All three times were missed. The 04:00 game starts after the global reset.
+        Assert.Equal(["game0", "game4", "game5"], Dispatch(Day.AddHours(5).AddMinutes(10), true));
+        if (clearReports)
+        {
+            DailyResetSchedule.PreserveQueueProgress(history, Day.AddHours(5.5), state);
+            history.Clear();
+        }
+        Assert.Empty(Dispatch(Day.AddHours(6)));
+        var tomorrow = Day.AddDays(1);
+        foreach (var hour in new[] { 0, 4, 5 })
+        {
+            var at = tomorrow.AddHours(hour);
+            var id = $"game{hour}";
+            Assert.Equal(3, DailyResetSchedule.GetQueueProgress(history, at.AddSeconds(-1), state).Count);
+            var progress = DailyResetSchedule.GetQueueProgress(history, at, state);
+            Assert.Equal(2, progress.Count);
+            Assert.DoesNotContain(id, progress.Keys);
+            if (!clearReports)
+                Assert.Equal(progress.Keys.Order(), DailyResetSchedule.GetLatestItemPerScriptForDay(history, at, state).Keys.Order());
+            Assert.Equal([id], Dispatch(at));
+            if (clearReports) DailyResetSchedule.PreserveQueueProgress(history, at.AddMinutes(1), state);
+        }
+        Assert.Empty(Dispatch(tomorrow.AddHours(6)));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void CatchUpAcrossOwnResetCountsOnActualStartDay(int hour)
+    {
+        var state = new AppState { DailyResetHour = 8 };
+        state.Scripts["game"] = new() { DailyResetHour = hour };
+        var reset = Day.AddHours(hour);
+        var plan = Plan("daily", "game", reset.AddMinutes(-10).ToString("HH:mm"), reset.AddMinutes(20).ToString("HH:mm"));
+        plan.SkipCompleted = true;
+        var settings = Settings(plan);
+        var late = reset.AddMinutes(10);
+        var batch = GroupSchedulePlanner.FindDue(settings, late)!;
+        Assert.True(batch.IsCatchUp);
+        Assert.Equal(reset.AddMinutes(-10), batch.Slot);
+        var history = new List<RunHistoryEntry>();
+        IReadOnlySet<string> Successes(DateOnly day) => GroupSchedulePlanner.SuccessfulProjects(history, day, state);
+        Assert.Single(batch.BuildFlows(batch.DoneBy(Successes, late, state), _ => true));
+        batch.MarkFired();
+        history.Add(new RunHistoryEntry
+        {
+            IsQueueRun = true, StartedAt = late,
+            Items = [new() { ScriptId = "game", Status = RunHistoryItemStatus.Succeeded }]
+        });
+        var retry = reset.AddMinutes(20);
+        var next = GroupSchedulePlanner.FindDue(settings, retry)!;
+        Assert.Empty(next.BuildFlows(next.DoneBy(Successes, retry, state), _ => true));
+        var tomorrow = retry.AddDays(1);
+        next = GroupSchedulePlanner.FindDue(settings, tomorrow)!;
+        Assert.Single(next.BuildFlows(next.DoneBy(Successes, tomorrow, state), _ => true));
+    }
+
+    [Fact]
+    public void CatchUpChecksBothDaysUsingEachProjectsResetWithinOneSlot()
+    {
+        var state = new AppState { DailyResetHour = 5 };
+        var plan = Plan("shared", "midnight", "03:50");
+        plan.SkipCompleted = true;
+        var ids = new[] { "midnight", "four", "five", "inherited" };
+        foreach (var id in ids) plan.Times[0].Tasks.Projects[id] = null;
+        state.Scripts["midnight"] = new() { DailyResetHour = 0 };
+        state.Scripts["four"] = new() { DailyResetHour = 4 };
+        state.Scripts["five"] = new() { DailyResetHour = 5 };
+        var now = Day.AddHours(5.5);
+        var history = new RunHistoryEntry
+        {
+            IsQueueRun = true, StartedAt = Day.AddHours(-1),
+            Items = ids.Select(id => new RunHistoryItem
+            {
+                ScriptId = id, Status = RunHistoryItemStatus.Succeeded
+            }).ToList()
+        };
+        var batch = GroupSchedulePlanner.FindDue(Settings(plan), now)!;
+        var done = batch.DoneBy(day => GroupSchedulePlanner.SuccessfulProjects([history], day, state), now, state);
+        // At 03:50 only the midnight project had entered a new game day since 23:00.
+        Assert.Equal("midnight", Assert.Single(Assert.Single(batch.BuildFlows(done, _ => true)).Projects).Id);
+        Assert.Empty(GroupSchedulePlanner.SuccessfulProjects([history], new DateTimeOffset(now), state));
+    }
+
+    [Theory]
     [InlineData(-4, false)] // succeeded on the planned day, before the reset
     [InlineData(6, false)]  // already succeeded today
     [InlineData(-30, true)] // an older success does not count
@@ -209,7 +331,8 @@ public class ScheduleCatchUpTests
         var at = new DateTimeOffset(Day.AddHours(successHour));
         RunHistoryEntry[] history = [new() { IsQueueRun = true, StartedAt = at,
             Items = [new() { ScriptId = "A", StartedAt = at, Status = RunHistoryItemStatus.Succeeded }] }];
-        var done = batch.DoneBy(day => GroupSchedulePlanner.SuccessfulProjects(history, day, 5), new DateTimeOffset(now), 5);
+        var state = new AppState { DailyResetHour = 5 };
+        var done = batch.DoneBy(day => GroupSchedulePlanner.SuccessfulProjects(history, day, state), new DateTimeOffset(now), state);
         Assert.Equal(runs, batch.BuildFlows(done, _ => true).Count > 0);
         plan.SkipCompleted = false;
         Assert.NotEmpty(batch.BuildFlows(done, _ => true));
